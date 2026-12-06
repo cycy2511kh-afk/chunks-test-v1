@@ -2,9 +2,12 @@ import { expect, test } from '@playwright/test';
 import {
   ADMIN_PASSWORD,
   ADMIN_USERNAME,
+  assertHiddenMetricsAbsent,
   assertLiveBoardFitsViewport,
   assertNoHorizontalOverflow,
+  assertStudentMutationGuarded,
   attemptLoginExpectError,
+  backToOverview,
   createStudent,
   createTeacherAccount,
   deactivateAccountsAsAdmin,
@@ -17,6 +20,7 @@ import {
   gotoLogin,
   launchLiveSession,
   loginAs,
+  openAttemptHistory,
   resetAccountPassword,
   saveSessionViaSummary,
   scorePrimary,
@@ -74,14 +78,22 @@ test.describe('Tier 4 — Real-World Classroom Scenarios (390x844 Mobile)', () =
     await saveSessionViaSummary(page);
     await assertNoHorizontalOverflow(page);
 
-    await expect(getKpiCard(page, 'Average Performance')).toContainText('5 att');
-    await expect(getKpiCard(page, 'Purple Mastery')).toContainText('20.0%');
-    await expect(getKpiCard(page, 'Clarification Rate')).toContainText('40.0%');
-    await expect(getKpiCard(page, 'Awareness Recovery')).toContainText('50.0%');
+    await expect(page.getByText(/5 finalized\s*·\s*N_total = 8/i)).toBeVisible();
+    await expect(getKpiCard(page, 'RFC')).toContainText('37.5%');
+    await expect(getKpiCard(page, '%c (Avg %x)')).toContainText('50.3%');
     await expect(getKpiCard(page, 'Chunks Count (n_count)')).toContainText('2');
-    const historySection = getAttemptHistorySection(page);
+    await expect(getKpiCard(page, 'Max Chunks (n_depth_max)')).toContainText('3');
+    await expect(getKpiCard(page, 'Avg Chunks (n_depth_avg)')).toContainText('2.00');
+    await expect(getKpiCard(page, '%n')).toContainText('60.0%');
+    await expect(getKpiCard(page, '%N')).toContainText('1.33');
+    await expect(page.getByRole('heading', { name: 'Probe Outcome Distribution (Indigo vs Yellow)' })).toBeVisible();
+    await assertHiddenMetricsAbsent(page);
+    await expect(getAttemptHistorySection(page)).toHaveCount(0);
+
+    const historySection = await openAttemptHistory(page);
     await expect(historySection.getByText(/Green\s*→\s*Blue\s*→\s*Indigo/)).toBeVisible();
     await expect(historySection.getByText(/Green\s*→\s*Yellow/)).toBeVisible();
+    await backToOverview(page);
 
     await page.reload();
     await expect(
@@ -138,9 +150,14 @@ test.describe('Tier 4 — Real-World Classroom Scenarios (390x844 Mobile)', () =
 
     await saveSessionViaSummary(page);
     await page.getByLabel('Select Student').selectOption('all');
-    await expect(getKpiCard(page, 'Average Performance')).toContainText('3 att');
-    await expect(getKpiCard(page, 'RFC')).toContainText('0.000');
+    await expect(page.getByText(/3 finalized\s*·\s*N_total = 6/i)).toBeVisible();
+    await expect(getKpiCard(page, 'RFC')).toContainText('0.0%');
+    await expect(getKpiCard(page, '%c (Avg %x)')).toContainText('78.0%');
     await expect(getKpiCard(page, 'Max Chunks (n_depth_max)')).toContainText('4');
+    await expect(page.getByRole('heading', { name: 'Question Record Tube Chart' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Probe Outcome Distribution (Indigo vs Yellow)' })).toBeVisible();
+    await assertHiddenMetricsAbsent(page);
+    await assertNoHorizontalOverflow(page);
 
     await deleteSessionInAnalysis(page, title);
     await switchMobileSection(page, 'My Students');
@@ -148,7 +165,7 @@ test.describe('Tier 4 — Real-World Classroom Scenarios (390x844 Mobile)', () =
     await deleteStudent(page, s2);
   });
 
-  test('Scenario 3: Multi-Session Longitudinal Student Tracking, Trend & Dynamic ACN Comparison', async ({
+  test('Scenario 3: Multi-Session Longitudinal Student Tracking, Restored Chunks-LMS Charts & Overview/History Split', async ({
     page,
   }) => {
     const teacher = uniqueId('s3_long');
@@ -182,30 +199,41 @@ test.describe('Tier 4 — Real-World Classroom Scenarios (390x844 Mobile)', () =
     const scopeGroup = page.getByRole('group', { name: 'Time scope filter' });
     await scopeGroup.getByRole('button', { name: 'All Sessions' }).click();
 
-    await expect(page.getByText('Session-by-Session Trend (RFC & %c)')).toBeVisible();
-    await expect(getBySessionSummaryRow(page, sess1)).toBeVisible();
-    await expect(getBySessionSummaryRow(page, sess2)).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Question Record Tube Chart' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: '7-Color Record Mix by Session' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: '%c by Session' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Result Color Distribution' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Probe Outcome Distribution (Indigo vs Yellow)' })).toBeVisible();
+    await expect(getBySessionSummaryRow(page, sess1)).toContainText('100.0%');
+    await expect(getBySessionSummaryRow(page, sess2)).toContainText('0.0%');
+    await assertHiddenMetricsAbsent(page);
+    await assertNoHorizontalOverflow(page);
 
-    // Dynamic ACN comparison across presets
-    const acnCard = getKpiCard(page, 'Dynamic ACN');
-    const acnGroup = acnCard.getByRole('group', { name: 'Dynamic ACN preset' });
-    const v2Completed = await acnCard.innerText();
-    await acnGroup.getByRole('button', { name: 'v2_fixed49' }).click();
-    const v2Fixed49 = await acnCard.innerText();
-    await acnGroup.getByRole('button', { name: 'v1_legacy' }).click();
-    const v1Legacy = await acnCard.innerText();
-    expect(v2Completed).not.toEqual(v2Fixed49);
-    expect(v1Legacy).toContain('3.000');
+    // Interactive %c by Session grouping & view mode controls
+    await page.locator('#charts-group-mode').selectOption('session');
+    await page.getByRole('button', { name: 'Line chart', exact: true }).click();
+    await page.getByRole('button', { name: 'List view', exact: true }).click();
+    await expect(page.getByRole('table').filter({ hasText: '%c' }).first()).toBeVisible();
+    await page.getByRole('button', { name: 'Bar chart', exact: true }).click();
+
+    // Overview vs Attempt History on-demand split
+    await expect(getAttemptHistorySection(page)).toHaveCount(0);
+    const historySection = await openAttemptHistory(page);
+    await expect(historySection.getByText(/Green\s*→\s*Blue\s*→\s*Indigo/)).toBeVisible();
+    await backToOverview(page);
 
     // Single session vs Date Range
     await scopeGroup.getByRole('button', { name: 'Single Session' }).click();
     const sessionSelect = page.getByLabel('Select session');
     const opt1 = await sessionSelect.locator('option', { hasText: sess1 }).getAttribute('value');
     await sessionSelect.selectOption(opt1!);
-    await expect(getKpiCard(page, 'Purple Mastery')).toContainText('0.0%');
+    await expect(getKpiCard(page, 'RFC')).toContainText('100.0%');
+    await expect(getKpiCard(page, '%c (Avg %x)')).toContainText('8.5%');
 
     await scopeGroup.getByRole('button', { name: 'Date Range' }).click();
-    await expect(getKpiCard(page, 'Average Performance')).toContainText('4 att');
+    await expect(page.getByText(/4 finalized\s*·\s*N_total = 6/i)).toBeVisible();
+    await expect(getKpiCard(page, 'RFC')).toContainText('33.3%');
+    await expect(getKpiCard(page, '%c (Avg %x)')).toContainText('53.0%');
 
     await scopeGroup.getByRole('button', { name: 'All Sessions' }).click();
     await deleteSessionInAnalysis(page, sess1);
@@ -386,5 +414,98 @@ test.describe('Tier 4 — Real-World Classroom Scenarios (390x844 Mobile)', () =
     await deleteStudent(page, stu);
     await signOutMobile(page);
     await assertNoHorizontalOverflow(page);
+  });
+
+  test('Scenario 7: Admin Cross-Teacher Roster & Analysis Filtering with Strict Teacher Scoping', async ({
+    page,
+  }) => {
+    test.slow();
+    const teacherA = uniqueId('s7_ta');
+    const teacherB = uniqueId('s7_tb');
+    const pass = 'RoleAccess123!';
+    const stuA = uniqueLabel('RoleStuA');
+    const stuB = uniqueLabel('RoleStuB');
+    const sessA = uniqueLabel('RoleSessA');
+    const sessB = uniqueLabel('RoleSessB');
+    createdAccounts.push(teacherA, teacherB);
+
+    await loginAs(page, ADMIN_USERNAME, ADMIN_PASSWORD);
+    await createTeacherAccount(page, { name: 'Role Teacher A', username: teacherA, password: pass });
+    await createTeacherAccount(page, { name: 'Role Teacher B', username: teacherB, password: pass });
+    await signOutMobile(page);
+
+    await loginAs(page, teacherA, pass);
+    await expect(page.locator('#students-teacher-select')).toHaveCount(0);
+    await createStudent(page, stuA);
+    await launchLiveSession(page, [stuA], sessA);
+    await scorePrimary(page, stuA, 'Green');
+    await scoreProbe(page, stuA, 'Blue');
+    await scoreProbe(page, stuA, 'Indigo');
+    await saveSessionViaSummary(page);
+    await expect(page.locator('#analysis-teacher-select')).toHaveCount(0);
+    await signOutMobile(page);
+
+    await loginAs(page, teacherB, pass);
+    await expect(page.getByText(stuA)).toHaveCount(0);
+    await createStudent(page, stuB);
+    await launchLiveSession(page, [stuB], sessB);
+    await scorePrimary(page, stuB, 'Red');
+    await saveSessionViaSummary(page);
+    await expect(page.getByText(sessA)).toHaveCount(0);
+    await signOutMobile(page);
+
+    // Admin views both teachers' students and sessions and filters by teacher
+    await loginAs(page, ADMIN_USERNAME, ADMIN_PASSWORD);
+    await switchMobileWorkspace(page, 'Teacher');
+
+    const stuFilter = page.locator('#students-teacher-select');
+    await expect(stuFilter).toBeVisible();
+    await expect(getStudentCard(page, stuA)).toBeVisible();
+    await expect(getStudentCard(page, stuB)).toBeVisible();
+    await assertStudentMutationGuarded(getStudentCard(page, stuA), stuA);
+    await assertStudentMutationGuarded(getStudentCard(page, stuB), stuB);
+
+    const optTA = await stuFilter.locator('option', { hasText: teacherA }).getAttribute('value');
+    await stuFilter.selectOption(optTA!);
+    await expect(getStudentCard(page, stuA)).toBeVisible();
+    await expect(page.getByText(stuB)).toHaveCount(0);
+
+    // Click Analysis directly from Teacher A's student card
+    await getStudentCard(page, stuA).getByRole('button', { name: 'Analysis' }).click();
+    await expect(page.getByRole('heading', { name: `Analysis · ${stuA}` })).toBeVisible();
+    await expect(getKpiCard(page, 'RFC')).toContainText('0.0%');
+    await expect(getKpiCard(page, 'Max Chunks (n_depth_max)')).toContainText('3');
+    await assertHiddenMetricsAbsent(page);
+
+    // Switch #analysis-teacher-select to Teacher B and All Teachers
+    const anaFilter = page.locator('#analysis-teacher-select');
+    await expect(anaFilter).toBeVisible();
+    const anaOptTB = await anaFilter.locator('option', { hasText: teacherB }).getAttribute('value');
+    await anaFilter.selectOption(anaOptTB!);
+    await expect(getBySessionSummaryRow(page, sessB)).toBeVisible();
+    await expect(getKpiCard(page, 'RFC')).toContainText('100.0%');
+    await expect(
+      getBySessionSummaryRow(page, sessB).getByRole('button', { name: `Delete ${sessB}`, exact: true }),
+    ).toHaveCount(0);
+
+    await anaFilter.selectOption('all');
+    await expect(getBySessionSummaryRow(page, sessA)).toBeVisible();
+    await expect(getBySessionSummaryRow(page, sessB)).toBeVisible();
+    await assertNoHorizontalOverflow(page);
+
+    // Cleanup via each owning teacher
+    await signOutMobile(page);
+    await loginAs(page, teacherA, pass);
+    await switchMobileSection(page, 'Analysis');
+    await deleteSessionInAnalysis(page, sessA);
+    await switchMobileSection(page, 'My Students');
+    await deleteStudent(page, stuA);
+    await signOutMobile(page);
+
+    await loginAs(page, teacherB, pass);
+    await switchMobileSection(page, 'Analysis');
+    await deleteSessionInAnalysis(page, sessB);
+    await switchMobileSection(page, 'My Students');
+    await deleteStudent(page, stuB);
   });
 });

@@ -57,7 +57,10 @@ export default function App() {
     null
   );
 
-  // Analysis filter state
+  // Analysis & teacher filter state
+  const [selectedTeacherId, setSelectedTeacherId] = useState<string | 'all'>(
+    'all'
+  );
   const [analysisStudentId, setAnalysisStudentId] = useState<string | 'all'>(
     'all'
   );
@@ -74,16 +77,22 @@ export default function App() {
     setWorkspace('teacher');
     setAdminView('accounts');
     setTeacherView('students');
+    setSelectedTeacherId('all');
     setAnalysisStudentId('all');
     setAnalysisTimeScope('all');
     setAnalysisSessionId('');
   }, []);
 
   const hydrateUserWorkspace = useCallback(async (user: UserAccount) => {
+    const isAdminUser = user.role === 'admin';
     const [students, sessions, adminData] = await Promise.all([
-      dataStore.listStudents(user.id),
-      dataStore.listSessions(user.id),
-      user.role === 'admin'
+      isAdminUser
+        ? dataStore.listStudents()
+        : dataStore.listStudents(user.id),
+      isAdminUser
+        ? dataStore.listSessions()
+        : dataStore.listSessions(user.id),
+      isAdminUser
         ? Promise.all([
             dataStore.listAccounts(),
             dataStore.listAccountStudentCounts(),
@@ -96,9 +105,10 @@ export default function App() {
     setAllSessions(sessions);
     setAccounts(adminData[0]);
     setAccountStudentCounts(adminData[1]);
-    setWorkspace(user.role === 'admin' ? 'admin' : 'teacher');
+    setWorkspace(isAdminUser ? 'admin' : 'teacher');
     setAdminView('accounts');
     setTeacherView('students');
+    setSelectedTeacherId('all');
     setAnalysisStudentId('all');
     setAnalysisTimeScope('all');
     setAnalysisSessionId('');
@@ -153,16 +163,58 @@ export default function App() {
     };
   }, [hydrateUserWorkspace, resetSessionState]);
 
-  // Teacher-scoped data strictly filtered by currentUser.id
-  const teacherStudents = useMemo(() => {
+  const isAdmin = currentUser?.role === 'admin';
+
+  // Strictly current-user-owned data for Live Observe & SessionLauncher
+  const ownStudents = useMemo(() => {
     if (!currentUser) return [];
     return allStudents.filter((s) => s.teacherId === currentUser.id);
   }, [allStudents, currentUser]);
 
-  const teacherSessions = useMemo(() => {
+  const ownSessions = useMemo(() => {
     if (!currentUser) return [];
     return allSessions.filter((s) => s.teacherId === currentUser.id);
   }, [allSessions, currentUser]);
+
+  // Deterministic teacher filter options for Admin: every teacher account OR any account owning >= 1 student or session
+  const filterableTeachers = useMemo(() => {
+    if (!currentUser || currentUser.role !== 'admin') return [];
+    const ownerIds = new Set<string>();
+    for (const student of allStudents) ownerIds.add(student.teacherId);
+    for (const session of allSessions) ownerIds.add(session.teacherId);
+    return accounts.filter(
+      (acc) => acc.role === 'teacher' || ownerIds.has(acc.id)
+    );
+  }, [accounts, allSessions, allStudents, currentUser]);
+
+  const teacherStudentCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const student of allStudents) {
+      counts[student.teacherId] = (counts[student.teacherId] ?? 0) + 1;
+    }
+    return counts;
+  }, [allStudents]);
+
+  const effectiveTeacherId = isAdmin ? selectedTeacherId : currentUser?.id;
+
+  // Role- & filter-scoped data for MyStudentsView, AnalysisView, and navigation badges
+  const visibleStudents = useMemo(() => {
+    if (!currentUser) return [];
+    if (currentUser.role !== 'admin') {
+      return allStudents.filter((s) => s.teacherId === currentUser.id);
+    }
+    if (effectiveTeacherId === 'all') return allStudents;
+    return allStudents.filter((s) => s.teacherId === effectiveTeacherId);
+  }, [allStudents, currentUser, effectiveTeacherId]);
+
+  const visibleSessions = useMemo(() => {
+    if (!currentUser) return [];
+    if (currentUser.role !== 'admin') {
+      return allSessions.filter((s) => s.teacherId === currentUser.id);
+    }
+    if (effectiveTeacherId === 'all') return allSessions;
+    return allSessions.filter((s) => s.teacherId === effectiveTeacherId);
+  }, [allSessions, currentUser, effectiveTeacherId]);
 
   const handleSignIn = useCallback(
     async (
@@ -279,15 +331,20 @@ export default function App() {
     [verifyOrEvictOnAuthError]
   );
 
-  // Teacher-scoped student handlers
+  // Student handlers (preserve Admin read-all scope on refresh)
   const handleCreateStudent = useCallback(
     async (name: string): Promise<Student | null> => {
       if (!currentUser || !name.trim()) return null;
+      const listScopeId =
+        currentUser.role === 'admin' ? undefined : currentUser.id;
       try {
         const created = await dataStore.createStudent(currentUser.id, name);
-        const nextStudents = await dataStore.listStudents(currentUser.id);
+        const nextStudents = await dataStore.listStudents(listScopeId);
         setAllStudents(nextStudents);
         if (currentUser.role === 'admin') {
+          setSelectedTeacherId((prev) =>
+            prev !== 'all' && prev !== currentUser.id ? currentUser.id : prev
+          );
           void refreshAdminSnapshot().catch(() => undefined);
         }
         return created;
@@ -302,9 +359,11 @@ export default function App() {
   const handleRenameStudent = useCallback(
     async (studentId: string, newName: string) => {
       if (!currentUser) return;
+      const listScopeId =
+        currentUser.role === 'admin' ? undefined : currentUser.id;
       try {
         await dataStore.renameStudent(studentId, newName);
-        const nextStudents = await dataStore.listStudents(currentUser.id);
+        const nextStudents = await dataStore.listStudents(listScopeId);
         setAllStudents(nextStudents);
       } catch (err) {
         await verifyOrEvictOnAuthError(err);
@@ -317,11 +376,13 @@ export default function App() {
   const handleDeleteStudent = useCallback(
     async (studentId: string) => {
       if (!currentUser) return;
+      const listScopeId =
+        currentUser.role === 'admin' ? undefined : currentUser.id;
       try {
         await dataStore.deleteStudent(studentId);
         const [nextStudents, nextSessions] = await Promise.all([
-          dataStore.listStudents(currentUser.id),
-          dataStore.listSessions(currentUser.id),
+          dataStore.listStudents(listScopeId),
+          dataStore.listSessions(listScopeId),
         ]);
         setAllStudents(nextStudents);
         setAllSessions(nextSessions);
@@ -337,12 +398,12 @@ export default function App() {
     [currentUser, refreshAdminSnapshot, verifyOrEvictOnAuthError]
   );
 
-  // Start full-screen Dark Live Observe
+  // Start full-screen Dark Live Observe (always restricted to current user's own students)
   const handleStartSession = useCallback(
     (studentIds: string[], title: string) => {
       if (!currentUser || studentIds.length === 0) return;
       const ownedIds = studentIds.filter((id) =>
-        teacherStudents.some((s) => s.id === id)
+        ownStudents.some((s) => s.id === id)
       );
       if (ownedIds.length === 0) return;
 
@@ -356,7 +417,7 @@ export default function App() {
       setActiveSession({
         id: crypto.randomUUID(),
         teacherId: currentUser.id,
-        title: title.trim() || `Day ${teacherSessions.length + 1}`,
+        title: title.trim() || `Day ${ownSessions.length + 1}`,
         studentIds: ownedIds,
         startedAt: new Date().toISOString(),
         attempts: [],
@@ -365,28 +426,50 @@ export default function App() {
         maxQuestionByStudent: initialMaxQuestions,
       });
     },
-    [currentUser, teacherSessions.length, teacherStudents]
+    [currentUser, ownSessions.length, ownStudents]
   );
 
   const handleScoreLiveSingleStudent = useCallback(
     (studentId: string) => {
-      const student = teacherStudents.find((s) => s.id === studentId);
+      const student = ownStudents.find((s) => s.id === studentId);
       if (!student) return;
       handleStartSession(
         [student.id],
-        `Day ${teacherSessions.length + 1} — ${student.name}`
+        `Day ${ownSessions.length + 1} — ${student.name}`
       );
     },
-    [handleStartSession, teacherSessions.length, teacherStudents]
+    [handleStartSession, ownSessions.length, ownStudents]
   );
 
-  const handleOpenStudentAnalysis = useCallback((studentId: string) => {
-    setWorkspace('teacher');
-    setTeacherView('analysis');
-    setAnalysisStudentId(studentId);
-    setAnalysisTimeScope('all');
-    setAnalysisSessionId('');
-  }, []);
+  const handleSelectTeacherId = useCallback(
+    (nextTeacherId: string | 'all') => {
+      setSelectedTeacherId(nextTeacherId);
+      setAnalysisSessionId('');
+      setAnalysisStudentId((prev) => {
+        if (prev === 'all' || nextTeacherId === 'all') return prev;
+        const student = allStudents.find((s) => s.id === prev);
+        return student && student.teacherId === nextTeacherId ? prev : 'all';
+      });
+    },
+    [allStudents]
+  );
+
+  const handleOpenStudentAnalysis = useCallback(
+    (studentId: string) => {
+      const student = allStudents.find((s) => s.id === studentId);
+      if (currentUser?.role === 'admin' && student) {
+        setSelectedTeacherId((prev) =>
+          prev !== 'all' && prev !== student.teacherId ? student.teacherId : prev
+        );
+      }
+      setWorkspace('teacher');
+      setTeacherView('analysis');
+      setAnalysisStudentId(studentId);
+      setAnalysisTimeScope('all');
+      setAnalysisSessionId('');
+    },
+    [allStudents, currentUser?.role]
+  );
 
   const handleUpdateActiveSession = useCallback(
     (updater: (prev: ActiveLiveSession) => ActiveLiveSession) => {
@@ -412,10 +495,18 @@ export default function App() {
       attempts: finalizedAttempts,
     };
 
+    const listScopeId =
+      currentUser.role === 'admin' ? undefined : currentUser.id;
     try {
       await dataStore.saveSession(savedSession);
-      const nextSessions = await dataStore.listSessions(currentUser.id);
+      const nextSessions = await dataStore.listSessions(listScopeId);
       setAllSessions(nextSessions);
+
+      if (currentUser.role === 'admin') {
+        setSelectedTeacherId((prev) =>
+          prev !== 'all' && prev !== currentUser.id ? currentUser.id : prev
+        );
+      }
 
       const targetStudentId =
         activeSession.studentIds.length === 1
@@ -443,9 +534,11 @@ export default function App() {
   const handleDeleteSession = useCallback(
     async (sessionId: string) => {
       if (!currentUser) return;
+      const listScopeId =
+        currentUser.role === 'admin' ? undefined : currentUser.id;
       try {
         await dataStore.deleteSession(sessionId);
-        const nextSessions = await dataStore.listSessions(currentUser.id);
+        const nextSessions = await dataStore.listSessions(listScopeId);
         setAllSessions(nextSessions);
         setAnalysisSessionId((prev) => (prev === sessionId ? '' : prev));
       } catch (err) {
@@ -492,7 +585,7 @@ export default function App() {
     return (
       <LiveObserveBoard
         session={activeSession}
-        students={teacherStudents}
+        students={ownStudents}
         audioMuted={audioMuted}
         onToggleAudioMuted={handleToggleAudioMuted}
         onUpdateSession={handleUpdateActiveSession}
@@ -522,8 +615,8 @@ export default function App() {
         onSelectAdminView={setAdminView}
         onSelectTeacherView={setTeacherView}
         accountCount={accounts.length}
-        studentCount={teacherStudents.length}
-        sessionCount={teacherSessions.length}
+        studentCount={visibleStudents.length}
+        sessionCount={visibleSessions.length}
       />
 
       <div className="flex-1 flex min-h-0 overflow-hidden">
@@ -535,8 +628,8 @@ export default function App() {
           onSelectAdminView={setAdminView}
           onSelectTeacherView={setTeacherView}
           accountCount={accounts.length}
-          studentCount={teacherStudents.length}
-          sessionCount={teacherSessions.length}
+          studentCount={visibleStudents.length}
+          sessionCount={visibleSessions.length}
         />
 
         {effectiveWorkspace === 'admin' ? (
@@ -550,8 +643,15 @@ export default function App() {
           />
         ) : teacherView === 'students' ? (
           <MyStudentsView
-            students={teacherStudents}
-            sessions={teacherSessions}
+            currentUserId={currentUser.id}
+            isAdmin={isAdmin}
+            teachers={filterableTeachers}
+            totalStudentCount={allStudents.length}
+            teacherStudentCounts={teacherStudentCounts}
+            selectedTeacherId={selectedTeacherId}
+            onSelectTeacherId={handleSelectTeacherId}
+            students={visibleStudents}
+            sessions={visibleSessions}
             onCreateStudent={handleCreateStudent}
             onRenameStudent={handleRenameStudent}
             onDeleteStudent={handleDeleteStudent}
@@ -560,15 +660,21 @@ export default function App() {
           />
         ) : teacherView === 'live' ? (
           <SessionLauncher
-            students={teacherStudents}
-            sessions={teacherSessions}
+            students={ownStudents}
+            sessions={ownSessions}
             onAddStudent={handleCreateStudent}
             onStartSession={handleStartSession}
           />
         ) : (
           <AnalysisView
-            students={teacherStudents}
-            sessions={teacherSessions}
+            currentUserId={currentUser.id}
+            isAdmin={isAdmin}
+            teachers={filterableTeachers}
+            teacherStudentCounts={teacherStudentCounts}
+            selectedTeacherId={selectedTeacherId}
+            onSelectTeacherId={handleSelectTeacherId}
+            students={visibleStudents}
+            sessions={visibleSessions}
             selectedStudentId={analysisStudentId}
             onSelectStudentId={setAnalysisStudentId}
             timeScope={analysisTimeScope}

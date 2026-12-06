@@ -274,8 +274,24 @@ export async function resetAccountPassword(
 
 export function getStudentCard(page: Page, name: string): Locator {
   return page
-    .getByRole('button', { name: `Rename ${name}`, exact: true })
-    .locator('xpath=ancestor::div[parent::div[parent::section[.//h2[normalize-space()="Student Roster"]]]][1]');
+    .locator('section', { has: page.getByRole('heading', { name: 'Student Roster', exact: true }) })
+    .locator('> div > div')
+    .filter({ has: page.getByText(name, { exact: true }) })
+    .first();
+}
+
+export async function assertStudentMutationGuarded(card: Locator, studentName: string): Promise<void> {
+  await expect(card).toBeVisible();
+  await expect(card.getByRole('button', { name: 'Analysis' })).toBeEnabled();
+  for (const btn of [
+    card.getByRole('button', { name: 'Score Live' }),
+    card.getByRole('button', { name: `Rename ${studentName}`, exact: true }),
+    card.getByRole('button', { name: `Delete ${studentName}`, exact: true }),
+  ]) {
+    if ((await btn.count()) > 0) {
+      await expect(btn).toBeDisabled();
+    }
+  }
 }
 
 export async function createStudent(page: Page, name: string): Promise<void> {
@@ -435,6 +451,39 @@ export function getAttemptHistorySection(page: Page): Locator {
   return page.locator('section', { has: page.getByRole('heading', { name: 'Attempt History' }) });
 }
 
+export async function openAttemptHistory(page: Page): Promise<Locator> {
+  const historyBtn = page.getByRole('button', { name: /^Attempt History/i });
+  await expect(historyBtn).toBeVisible({ timeout: 15_000 });
+  await historyBtn.click();
+  const section = getAttemptHistorySection(page);
+  await expect(section).toBeVisible({ timeout: 15_000 });
+  return section;
+}
+
+export async function backToOverview(page: Page): Promise<void> {
+  const backBtn = page.getByRole('button', { name: /Back to Overview/i });
+  await expect(backBtn).toBeVisible({ timeout: 10_000 });
+  await backBtn.click();
+  await expect(getAttemptHistorySection(page)).toHaveCount(0);
+  await expect(page.getByLabel('Key Performance Metrics')).toBeVisible({ timeout: 10_000 });
+}
+
+export const HIDDEN_ANALYSIS_METRICS = [
+  'Dynamic ACN',
+  'Awareness Recovery',
+  'Focus Stability',
+  'Clarification Rate',
+  'Average Performance',
+  'Purple Mastery',
+] as const;
+
+export async function assertHiddenMetricsAbsent(page: Page): Promise<void> {
+  for (const label of HIDDEN_ANALYSIS_METRICS) {
+    await expect(page.getByText(label, { exact: false })).toHaveCount(0);
+  }
+  await expect(page.getByRole('group', { name: 'Dynamic ACN preset' })).toHaveCount(0);
+}
+
 export async function deleteSessionInAnalysis(page: Page, title: string): Promise<void> {
   const row = getBySessionSummaryRow(page, title);
   await expect(row).toBeVisible({ timeout: 15_000 });
@@ -447,7 +496,7 @@ export function getKpiCard(page: Page, title: string): Locator {
   return page
     .getByLabel('Key Performance Metrics')
     .locator('> div')
-    .filter({ hasText: title })
+    .filter({ has: page.getByText(title, { exact: true }) })
     .first();
 }
 

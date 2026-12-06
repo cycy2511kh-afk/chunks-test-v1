@@ -36,11 +36,11 @@ export interface DataStore {
     nextStatus?: AccountStatus
   ): Promise<UserAccount>;
   resetPassword(userId: string, newPassword: string): Promise<void>;
-  listStudents(teacherId: string): Promise<Student[]>;
+  listStudents(teacherId?: string): Promise<Student[]>;
   createStudent(teacherId: string, name: string): Promise<Student>;
   renameStudent(studentId: string, name: string): Promise<Student>;
   deleteStudent(studentId: string): Promise<void>;
-  listSessions(teacherId: string): Promise<ObserveSession[]>;
+  listSessions(teacherId?: string): Promise<ObserveSession[]>;
   saveSession(session: ObserveSession): Promise<ObserveSession>;
   deleteSession(sessionId: string): Promise<void>;
   getAudioMuted(): boolean;
@@ -405,12 +405,18 @@ class SupabaseDataStore implements DataStore {
     });
   }
 
-  async listStudents(teacherId: string): Promise<Student[]> {
-    const { data, error } = await supabase
+  async listStudents(teacherId?: string): Promise<Student[]> {
+    let query = supabase
       .from('students')
-      .select('id, teacher_id, name, created_at')
-      .eq('teacher_id', teacherId)
-      .order('created_at', { ascending: true });
+      .select('id, teacher_id, name, created_at');
+
+    if (teacherId) {
+      query = query.eq('teacher_id', teacherId);
+    }
+
+    const { data, error } = await query.order('created_at', {
+      ascending: true,
+    });
 
     throwIfError(error);
     return ((data ?? []) as StudentRow[]).map(mapStudent);
@@ -464,19 +470,24 @@ class SupabaseDataStore implements DataStore {
     throwIfError(error);
   }
 
-  async listSessions(teacherId: string): Promise<ObserveSession[]> {
+  async listSessions(teacherId?: string): Promise<ObserveSession[]> {
+    let sessionsQuery = supabase
+      .from('scoring_sessions')
+      .select('id, teacher_id, title, student_ids, started_at, finished_at');
+    let attemptsQuery = supabase
+      .from('scoring_attempts')
+      .select(
+        'id, session_id, teacher_id, student_id, question_number, status, entered_probe_flow, probe_event_count, effective_color, timestamp'
+      );
+
+    if (teacherId) {
+      sessionsQuery = sessionsQuery.eq('teacher_id', teacherId);
+      attemptsQuery = attemptsQuery.eq('teacher_id', teacherId);
+    }
+
     const [sessionsRes, attemptsRes] = await Promise.all([
-      supabase
-        .from('scoring_sessions')
-        .select('id, teacher_id, title, student_ids, started_at, finished_at')
-        .eq('teacher_id', teacherId)
-        .order('started_at', { ascending: false }),
-      supabase
-        .from('scoring_attempts')
-        .select(
-          'id, session_id, teacher_id, student_id, question_number, status, entered_probe_flow, probe_event_count, effective_color, timestamp'
-        )
-        .eq('teacher_id', teacherId)
+      sessionsQuery.order('started_at', { ascending: false }),
+      attemptsQuery
         .order('timestamp', { ascending: true })
         .order('question_number', { ascending: true }),
     ]);

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
   BarChart3,
@@ -11,7 +11,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { ObserveSession, Student } from '../types/scoring';
+import { ObserveSession, Student, UserAccount } from '../types/scoring';
 import {
   computeMetrics,
   SPECTRUM_META,
@@ -19,6 +19,13 @@ import {
 } from '../lib/metrics';
 
 interface MyStudentsViewProps {
+  currentUserId?: string;
+  isAdmin?: boolean;
+  teachers?: UserAccount[];
+  totalStudentCount?: number;
+  teacherStudentCounts?: Record<string, number>;
+  selectedTeacherId?: string | 'all';
+  onSelectTeacherId?: (teacherId: string | 'all') => void;
   students: Student[];
   sessions: ObserveSession[];
   onCreateStudent: (name: string) => Promise<Student | null>;
@@ -29,6 +36,13 @@ interface MyStudentsViewProps {
 }
 
 export const MyStudentsView: React.FC<MyStudentsViewProps> = ({
+  currentUserId,
+  isAdmin = false,
+  teachers = [],
+  totalStudentCount,
+  teacherStudentCounts,
+  selectedTeacherId = 'all',
+  onSelectTeacherId,
   students,
   sessions,
   onCreateStudent,
@@ -45,6 +59,17 @@ export const MyStudentsView: React.FC<MyStudentsViewProps> = ({
   const [savingStudentId, setSavingStudentId] = useState<string | null>(null);
   const [deletingStudentId, setDeletingStudentId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  const teacherById = useMemo(() => {
+    const map = new Map<string, UserAccount>();
+    for (const teacher of teachers) {
+      map.set(teacher.id, teacher);
+    }
+    return map;
+  }, [teachers]);
+
+  const selectedTeacher =
+    selectedTeacherId !== 'all' ? teacherById.get(selectedTeacherId) : undefined;
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -137,17 +162,52 @@ export const MyStudentsView: React.FC<MyStudentsViewProps> = ({
       <div className="max-w-6xl mx-auto space-y-3 px-4 py-4">
         {/* Page Header */}
         <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-          <div>
+          <div className="min-w-0">
             <h1 className="font-display text-lg font-bold tracking-tight text-slate-900">
               My Students
             </h1>
             <p className="text-xs text-slate-500">
-              Real RFC, %c, and 7-color spectrum summaries across your saved sessions
+              {isAdmin
+                ? selectedTeacher
+                  ? `Viewing ${selectedTeacher.name} (${selectedTeacher.username})'s students across saved sessions`
+                  : "Viewing all teachers' students across saved sessions"
+                : 'Real RFC, %c, and 7-color spectrum summaries across your saved sessions'}
             </p>
           </div>
-          <span className="font-mono text-xs text-slate-500 tabular-nums">
-            {students.length} {students.length === 1 ? 'student' : 'students'}
-          </span>
+          <div className="flex flex-wrap items-center gap-2 max-w-full">
+            {isAdmin && (
+              <>
+                <label className="sr-only" htmlFor="students-teacher-select">
+                  Filter by teacher
+                </label>
+                <select
+                  id="students-teacher-select"
+                  aria-label="Filter by teacher"
+                  value={selectedTeacherId}
+                  onChange={(e) => onSelectTeacherId?.(e.target.value)}
+                  className="max-w-full min-w-0 px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-red-700"
+                >
+                  <option value="all">
+                    All Teachers ({totalStudentCount ?? students.length})
+                  </option>
+                  {teachers.map((t) => {
+                    const count =
+                      teacherStudentCounts?.[t.id] ??
+                      students.filter((s) => s.teacherId === t.id).length;
+                    return (
+                      <option key={t.id} value={t.id}>
+                        {t.name} ({t.username})
+                        {t.status === 'inactive' ? ' (Inactive)' : ''} ({count})
+                      </option>
+                    );
+                  })}
+                </select>
+              </>
+            )}
+            <span className="font-mono text-xs text-slate-500 tabular-nums whitespace-nowrap">
+              {students.length} {students.length === 1 ? 'student' : 'students'}
+            </span>
+          </div>
         </div>
 
         {/* Add Student Panel */}
@@ -157,7 +217,9 @@ export const MyStudentsView: React.FC<MyStudentsViewProps> = ({
               Add Student
             </h2>
             <span className="text-[11px] text-slate-400">
-              Private to your teacher account
+              {isAdmin
+                ? 'Adds to your own account'
+                : 'Private to your teacher account'}
             </span>
           </div>
           <form
@@ -213,10 +275,14 @@ export const MyStudentsView: React.FC<MyStudentsViewProps> = ({
                 <Users className="w-5 h-5" />
               </div>
               <div className="font-display text-sm font-semibold text-slate-900">
-                No students in your roster yet
+                {isAdmin && selectedTeacher
+                  ? `No students for ${selectedTeacher.name} yet`
+                  : 'No students in your roster yet'}
               </div>
               <p className="text-xs text-slate-500">
-                Add your first student above to start running Live Observe sessions.
+                {isAdmin && selectedTeacher
+                  ? 'Select another teacher or add a student to your own account above.'
+                  : 'Add your first student above to start running Live Observe sessions.'}
               </p>
             </div>
           ) : (
@@ -229,6 +295,12 @@ export const MyStudentsView: React.FC<MyStudentsViewProps> = ({
                   : null;
                 const isEditing = editingId === student.id;
                 const isDeleting = confirmDeleteId === student.id;
+                const isOwnedByCurrentUser =
+                  !currentUserId || student.teacherId === currentUserId;
+                const owner = teacherById.get(student.teacherId);
+                const ownerLabel = owner
+                  ? `${owner.name}${owner.id === currentUserId ? ' (You)' : ''}${owner.status === 'inactive' ? ' · Inactive' : ''}`
+                  : 'Unknown teacher';
                 const initials = student.name
                   .split(' ')
                   .map((p) => p[0])
@@ -286,10 +358,17 @@ export const MyStudentsView: React.FC<MyStudentsViewProps> = ({
                               <div className="font-display text-sm font-bold text-slate-900 truncate">
                                 {student.name}
                               </div>
-                              <div className="font-mono text-[11px] text-slate-500 tabular-nums mt-0.5">
-                                {sessionCount}{' '}
-                                {sessionCount === 1 ? 'session' : 'sessions'} ·{' '}
-                                {overall.finalizedCount} finalized
+                              <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                                <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                                  {sessionCount}{' '}
+                                  {sessionCount === 1 ? 'session' : 'sessions'}{' '}
+                                  · {overall.finalizedCount} finalized
+                                </span>
+                                {isAdmin && (
+                                  <span className="inline-flex items-center rounded-md bg-slate-100 border border-slate-200/80 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                                    Teacher: {ownerLabel}
+                                  </span>
+                                )}
                               </div>
                             </>
                           )}
@@ -342,7 +421,7 @@ export const MyStudentsView: React.FC<MyStudentsViewProps> = ({
 
                       {/* Quick Action Buttons */}
                       <div className="flex items-center gap-1.5 shrink-0">
-                        {isDeleting ? (
+                        {isDeleting && isOwnedByCurrentUser ? (
                           <span className="inline-flex items-center gap-1.5">
                             <button
                               type="button"
@@ -380,14 +459,16 @@ export const MyStudentsView: React.FC<MyStudentsViewProps> = ({
                           </span>
                         ) : (
                           <>
-                            <button
-                              type="button"
-                              onClick={() => onScoreLiveStudent(student.id)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-700 text-white hover:bg-red-800 text-[11px] font-semibold transition-colors whitespace-nowrap"
-                            >
-                              <Play className="w-3 h-3 fill-current" />
-                              <span>Score Live</span>
-                            </button>
+                            {isOwnedByCurrentUser && (
+                              <button
+                                type="button"
+                                onClick={() => onScoreLiveStudent(student.id)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-700 text-white hover:bg-red-800 text-[11px] font-semibold transition-colors whitespace-nowrap"
+                              >
+                                <Play className="w-3 h-3 fill-current" />
+                                <span>Score Live</span>
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => onOpenStudentAnalysis(student.id)}
@@ -396,25 +477,29 @@ export const MyStudentsView: React.FC<MyStudentsViewProps> = ({
                               <BarChart3 className="w-3 h-3 text-red-700" />
                               <span>Analysis</span>
                             </button>
-                            <button
-                              type="button"
-                              aria-label={`Rename ${student.name}`}
-                              onClick={() => startEdit(student)}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-900 hover:bg-slate-100 transition-colors"
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              aria-label={`Delete ${student.name}`}
-                              onClick={() => {
-                                setEditingId(null);
-                                setConfirmDeleteId(student.id);
-                              }}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-red-700 hover:bg-red-50 transition-colors"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            {isOwnedByCurrentUser && (
+                              <>
+                                <button
+                                  type="button"
+                                  aria-label={`Rename ${student.name}`}
+                                  onClick={() => startEdit(student)}
+                                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-900 hover:bg-slate-100 transition-colors"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={`Delete ${student.name}`}
+                                  onClick={() => {
+                                    setEditingId(null);
+                                    setConfirmDeleteId(student.id);
+                                  }}
+                                  className="p-1.5 rounded-lg text-slate-400 hover:text-red-700 hover:bg-red-50 transition-colors"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </>
+                            )}
                           </>
                         )}
                       </div>

@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import {
   ADMIN_PASSWORD,
   ADMIN_USERNAME,
+  assertHiddenMetricsAbsent,
   assertLiveBoardFitsViewport,
   assertNoHorizontalOverflow,
   attemptLoginExpectError,
@@ -11,12 +12,14 @@ import {
   deleteSessionInAnalysis,
   deleteStudent,
   getAccountRow,
+  getAttemptHistorySection,
   getBySessionSummaryRow,
   getKpiCard,
   getStudentCard,
   gotoLogin,
   launchLiveSession,
   loginAs,
+  openAttemptHistory,
   resetAccountPassword,
   saveSessionViaSummary,
   scorePrimary,
@@ -703,15 +706,17 @@ test.describe('Tier 2 — Boundary, Corner & Negative Cases (390x844 Mobile)', (
       await expect(page.getByRole('heading', { name: 'Live Session Launcher' })).toBeVisible();
     });
 
-    test('single-attempt Focus Stability shows em-dash', async ({ page }) => {
+    test('single-attempt session formats RFC as % and keeps Attempt History hidden until opened', async ({
+      page,
+    }) => {
       const teacher = uniqueId('ff_stb');
       const pass = 'AnaPass123!';
-      const stu = uniqueLabel('SingleStability');
-      const title = uniqueLabel('StabilitySess');
+      const stu = uniqueLabel('SingleAttempt');
+      const title = uniqueLabel('SingleAttemptSess');
       createdAccounts.push(teacher);
 
       await loginAs(page, ADMIN_USERNAME, ADMIN_PASSWORD);
-      await createTeacherAccount(page, { name: 'Stability Teacher', username: teacher, password: pass });
+      await createTeacherAccount(page, { name: 'Single Attempt Teacher', username: teacher, password: pass });
       await signOutMobile(page);
 
       await loginAs(page, teacher, pass);
@@ -720,14 +725,27 @@ test.describe('Tier 2 — Boundary, Corner & Negative Cases (390x844 Mobile)', (
       await scorePrimary(page, stu, 'Purple');
       await saveSessionViaSummary(page);
 
-      await expect(getKpiCard(page, 'Focus Stability')).toContainText('—');
+      await expect(getKpiCard(page, 'RFC')).toContainText('0.0%');
+      await expect(getKpiCard(page, '%c (Avg %x)')).toContainText('100.0%');
+      await expect(getKpiCard(page, '%n')).toContainText('100.0%');
+      await expect(getKpiCard(page, '%N')).toContainText('0.00');
+      await expect(getKpiCard(page, 'Max Chunks (n_depth_max)')).toContainText('—');
+      await expect(getKpiCard(page, 'Avg Chunks (n_depth_avg)')).toContainText('—');
+      await assertHiddenMetricsAbsent(page);
+      await expect(getAttemptHistorySection(page)).toHaveCount(0);
+
+      // Opening Attempt History and changing time scope resets back to Overview cleanly
+      await openAttemptHistory(page);
+      await page.getByRole('group', { name: 'Time scope filter' }).getByRole('button', { name: 'All Sessions' }).click();
+      await page.getByRole('button', { name: /Back to Overview/i }).click();
+      await expect(getAttemptHistorySection(page)).toHaveCount(0);
 
       await deleteSessionInAnalysis(page, title);
       await switchMobileSection(page, 'My Students');
       await deleteStudent(page, stu);
     });
 
-    test('zero-probe session shows em-dash for Max and Avg Chunks and 0.0% Clarification Rate', async ({
+    test('zero-probe session shows em-dash for Max and Avg Chunks and empty Probe Outcome message', async ({
       page,
     }) => {
       const teacher = uniqueId('ff_zpr');
@@ -747,11 +765,61 @@ test.describe('Tier 2 — Boundary, Corner & Negative Cases (390x844 Mobile)', (
       await scorePrimary(page, stu, 'Purple');
       await saveSessionViaSummary(page);
 
-      await expect(getKpiCard(page, 'Clarification Rate')).toContainText('0.0%');
+      await expect(getKpiCard(page, 'RFC')).toContainText('50.0%');
       await expect(getKpiCard(page, 'Chunks Count (n_count)')).toContainText('0');
       await expect(getKpiCard(page, 'Max Chunks (n_depth_max)')).toContainText('—');
       await expect(getKpiCard(page, 'Avg Chunks (n_depth_avg)')).toContainText('—');
+      await expect(getKpiCard(page, '%N')).toContainText('0.00');
+      await expect(page.getByText('No Green probe attempts finalized in this scope yet.')).toBeVisible();
+      await assertHiddenMetricsAbsent(page);
 
+      await deleteSessionInAnalysis(page, title);
+      await switchMobileSection(page, 'My Students');
+      await deleteStudent(page, stu);
+    });
+
+    test('Admin filtering Analysis to empty teacher preserves #analysis-teacher-select filter bar above empty state', async ({
+      page,
+    }) => {
+      const emptyTeacher = uniqueId('ff_adme');
+      const activeTeacher = uniqueId('ff_adma');
+      const pass = 'AnaPass123!';
+      const stu = uniqueLabel('ActiveTeachStu');
+      const title = uniqueLabel('ActiveTeachSess');
+      createdAccounts.push(emptyTeacher, activeTeacher);
+
+      await loginAs(page, ADMIN_USERNAME, ADMIN_PASSWORD);
+      await createTeacherAccount(page, { name: 'Empty Filter Teacher', username: emptyTeacher, password: pass });
+      await createTeacherAccount(page, { name: 'Active Filter Teacher', username: activeTeacher, password: pass });
+      await signOutMobile(page);
+
+      await loginAs(page, activeTeacher, pass);
+      await createStudent(page, stu);
+      await launchLiveSession(page, [stu], title);
+      await scorePrimary(page, stu, 'Purple');
+      await saveSessionViaSummary(page);
+      await signOutMobile(page);
+
+      await loginAs(page, ADMIN_USERNAME, ADMIN_PASSWORD);
+      await switchMobileWorkspace(page, 'Teacher');
+      await switchMobileSection(page, 'Analysis');
+
+      const teacherFilter = page.locator('#analysis-teacher-select');
+      await expect(teacherFilter).toBeVisible();
+      const emptyOpt = await teacherFilter.locator('option', { hasText: emptyTeacher }).getAttribute('value');
+      await teacherFilter.selectOption(emptyOpt!);
+
+      await expect(page.getByRole('heading', { name: 'No finalized attempts in this view' })).toBeVisible();
+      // Filter bar MUST stay visible so Admin can switch back!
+      await expect(teacherFilter).toBeVisible();
+
+      const activeOpt = await teacherFilter.locator('option', { hasText: activeTeacher }).getAttribute('value');
+      await teacherFilter.selectOption(activeOpt!);
+      await expect(getBySessionSummaryRow(page, title)).toBeVisible();
+
+      await signOutMobile(page);
+      await loginAs(page, activeTeacher, pass);
+      await switchMobileSection(page, 'Analysis');
       await deleteSessionInAnalysis(page, title);
       await switchMobileSection(page, 'My Students');
       await deleteStudent(page, stu);

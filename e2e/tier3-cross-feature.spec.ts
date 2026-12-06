@@ -2,13 +2,17 @@ import { expect, test } from '@playwright/test';
 import {
   ADMIN_PASSWORD,
   ADMIN_USERNAME,
+  assertHiddenMetricsAbsent,
   assertLiveBoardFitsViewport,
+  assertStudentMutationGuarded,
   attemptLoginExpectError,
+  backToOverview,
   createStudent,
   createTeacherAccount,
   deactivateAccountsAsAdmin,
   deleteSessionInAnalysis,
   deleteStudent,
+  discardSessionViaSummary,
   getAccountRow,
   getAttemptHistorySection,
   getBySessionSummaryRow,
@@ -16,9 +20,9 @@ import {
   getStudentCard,
   launchLiveSession,
   loginAs,
+  openAttemptHistory,
   resetAccountPassword,
   saveSessionViaSummary,
-  discardSessionViaSummary,
   scorePrimary,
   scoreProbe,
   signOutMobile,
@@ -161,8 +165,11 @@ test.describe('Tier 3 — Pairwise Cross-Feature Combinations (390x844 Mobile)',
     await saveSessionViaSummary(page);
 
     await page.getByLabel('Select Student').selectOption('all');
-    await expect(getKpiCard(page, 'Average Performance')).toContainText('2 att');
-    await expect(getKpiCard(page, 'Purple Mastery')).toContainText('50.0%');
+    await expect(page.getByText(/2 finalized\s*·\s*N_total = 2/i)).toBeVisible();
+    await expect(getKpiCard(page, 'RFC')).toContainText('50.0%');
+    await expect(getKpiCard(page, '%c (Avg %x)')).toContainText('50.0%');
+    await expect(getKpiCard(page, '%n')).toContainText('50.0%');
+    await assertHiddenMetricsAbsent(page);
 
     await switchMobileSection(page, 'My Students');
     await expect(getStudentCard(page, stu2)).toBeVisible();
@@ -175,7 +182,7 @@ test.describe('Tier 3 — Pairwise Cross-Feature Combinations (390x844 Mobile)',
     await deleteStudent(page, stu2);
   });
 
-  test('4. Score Green -> Blue x2 -> Indigo and Purple -> verify expanded steps, depth, RFC, %c, and Dynamic ACN presets', async ({
+  test('4. Score Green -> Blue x2 -> Indigo and Purple -> verify RFC %, %c, chunk counters, restored charts & on-demand Attempt History', async ({
     page,
   }) => {
     const teacher = uniqueId('t3_prb');
@@ -199,18 +206,23 @@ test.describe('Tier 3 — Pairwise Cross-Feature Combinations (390x844 Mobile)',
     await scorePrimary(page, stu, 'Purple');
     await saveSessionViaSummary(page);
 
-    await expect(getAttemptHistorySection(page).getByText(/Green\s*→\s*Blue\s*→\s*Blue\s*→\s*Indigo/)).toBeVisible();
-    await expect(page.getByText('n=4')).toBeVisible();
-    await expect(getKpiCard(page, 'RFC')).toContainText('0.000');
-    await expect(getKpiCard(page, '%c (Avg %x)')).toContainText(/73\.[46]%/);
+    await expect(getKpiCard(page, 'RFC')).toContainText('0.0%');
+    await expect(getKpiCard(page, '%c (Avg %x)')).toContainText('73.6%');
+    await expect(getKpiCard(page, 'Chunks Count (n_count)')).toContainText('1');
+    await expect(getKpiCard(page, 'Max Chunks (n_depth_max)')).toContainText('4');
+    await expect(getKpiCard(page, 'Avg Chunks (n_depth_avg)')).toContainText('4.00');
+    await expect(getKpiCard(page, '%n')).toContainText('100.0%');
+    await expect(getKpiCard(page, '%N')).toContainText('2.00');
+    await expect(page.getByRole('heading', { name: 'Probe Outcome Distribution (Indigo vs Yellow)' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Question Record Tube Chart' })).toBeVisible();
+    await assertHiddenMetricsAbsent(page);
 
-    const acnCard = getKpiCard(page, 'Dynamic ACN');
-    const presetGroup = acnCard.getByRole('group', { name: 'Dynamic ACN preset' });
-    await expect(acnCard).toContainText('0.500');
-    await presetGroup.getByRole('button', { name: 'v2_fixed49' }).click();
-    await expect(acnCard).toContainText('0.020');
-    await presetGroup.getByRole('button', { name: 'v1_legacy' }).click();
-    await expect(acnCard).toContainText('4.000');
+    // Overview is active by default — Attempt History hidden until clicked
+    await expect(getAttemptHistorySection(page)).toHaveCount(0);
+    const historySection = await openAttemptHistory(page);
+    await expect(historySection.getByText(/Green\s*→\s*Blue\s*→\s*Blue\s*→\s*Indigo/)).toBeVisible();
+    await expect(historySection.getByText('n=4')).toBeVisible();
+    await backToOverview(page);
 
     await deleteSessionInAnalysis(page, title);
     await switchMobileSection(page, 'My Students');
@@ -244,9 +256,10 @@ test.describe('Tier 3 — Pairwise Cross-Feature Combinations (390x844 Mobile)',
     await scorePrimary(page, stu, 'Purple');
 
     await saveSessionViaSummary(page);
-    await expect(getKpiCard(page, 'Average Performance')).toContainText('2 att');
-    await expect(getKpiCard(page, 'Purple Mastery')).toContainText('100.0%');
-    await expect(getKpiCard(page, 'RFC')).toContainText('0.000');
+    await expect(page.getByText(/2 finalized\s*·\s*N_total = 2/i)).toBeVisible();
+    await expect(getKpiCard(page, 'RFC')).toContainText('0.0%');
+    await expect(getKpiCard(page, '%c (Avg %x)')).toContainText('100.0%');
+    await expect(getKpiCard(page, '%n')).toContainText('100.0%');
 
     await deleteSessionInAnalysis(page, title);
     await switchMobileSection(page, 'My Students');
@@ -313,20 +326,23 @@ test.describe('Tier 3 — Pairwise Cross-Feature Combinations (390x844 Mobile)',
 
     await switchMobileSection(page, 'Analysis');
     await expect(page.getByRole('heading', { name: 'Analysis · All My Students' })).toBeVisible();
-    await expect(getKpiCard(page, 'Average Performance')).toContainText('1 att');
-    await expect(getKpiCard(page, 'Purple Mastery')).toContainText('100.0%');
+    await expect(page.getByText(/1 finalized\s*·\s*N_total = 1/i)).toBeVisible();
+    await expect(getKpiCard(page, 'RFC')).toContainText('0.0%');
+    await expect(getKpiCard(page, '%c (Avg %x)')).toContainText('100.0%');
+    await expect(getKpiCard(page, '%n')).toContainText('100.0%');
 
     await deleteSessionInAnalysis(page, title);
     await switchMobileSection(page, 'My Students');
     await deleteStudent(page, stuKeep);
   });
 
-  test('8. Admin uses Teacher workspace -> creates own student & scores -> switches back to Admin -> verifies own student count without leaking teachers', async ({
+  test('8. Admin views & filters all teachers in My Students and Analysis, manages own students/sessions, and keeps Admin counts accurate', async ({
     page,
   }) => {
     const otherTeacher = uniqueId('t3_oth');
     const pass = 'OtherPass123!';
     const otherStu = uniqueLabel('OtherTeacherStu');
+    const otherSess = uniqueLabel('OtherTeacherSess');
     const adminStu = uniqueLabel('AdminOwnStu');
     const adminSess = uniqueLabel('AdminOwnSess');
     createdAccounts.push(otherTeacher);
@@ -341,24 +357,49 @@ test.describe('Tier 3 — Pairwise Cross-Feature Combinations (390x844 Mobile)',
 
     await loginAs(page, otherTeacher, pass);
     await createStudent(page, otherStu);
+    await launchLiveSession(page, [otherStu], otherSess);
+    await scorePrimary(page, otherStu, 'Red');
+    await saveSessionViaSummary(page);
     await signOutMobile(page);
 
     await loginAs(page, ADMIN_USERNAME, ADMIN_PASSWORD);
     await switchMobileWorkspace(page, 'Teacher');
-    await expect(page.getByText(otherStu)).toHaveCount(0);
 
+    // Admin sees otherTeacher's student under All Teachers, with owner badge & mutation guards
+    const otherCard = getStudentCard(page, otherStu);
+    await expect(otherCard).toBeVisible();
+    await expect(otherCard).toContainText('T3 Other Teacher');
+    await assertStudentMutationGuarded(otherCard, otherStu);
+
+    // Admin creates own student & scores own session -> Admin student appears cleanly
     await createStudent(page, adminStu);
+    await expect(getStudentCard(page, adminStu).getByRole('button', { name: `Rename ${adminStu}`, exact: true })).toBeVisible();
     await launchLiveSession(page, [adminStu], adminSess);
     await scorePrimary(page, adminStu, 'Purple');
     await saveSessionViaSummary(page);
 
+    // In Analysis, Admin can filter by otherTeacher or All Teachers
+    const anaTeacherSelect = page.locator('#analysis-teacher-select');
+    await expect(anaTeacherSelect).toBeVisible();
+    const otherOpt = await anaTeacherSelect.locator('option', { hasText: otherTeacher }).getAttribute('value');
+    await anaTeacherSelect.selectOption(otherOpt!);
+    await expect(getBySessionSummaryRow(page, otherSess)).toBeVisible();
+    await expect(
+      getBySessionSummaryRow(page, otherSess).getByRole('button', { name: `Delete ${otherSess}`, exact: true }),
+    ).toHaveCount(0);
+
+    await anaTeacherSelect.selectOption('all');
+    await expect(getBySessionSummaryRow(page, adminSess)).toBeVisible();
+    await expect(getBySessionSummaryRow(page, otherSess)).toBeVisible();
+
+    // Admin workspace counts remain accurate
     await switchMobileWorkspace(page, 'Admin');
     const adminRow = getAccountRow(page, ADMIN_USERNAME);
     await expect(adminRow.getByRole('cell').nth(4)).toHaveText('1');
     const otherRow = getAccountRow(page, otherTeacher);
     await expect(otherRow.getByRole('cell').nth(4)).toHaveText('1');
 
-    // Cleanup Admin's own student & session, plus other teacher's student
+    // Cleanup Admin's own student & session, plus other teacher's student & session
     await switchMobileWorkspace(page, 'Teacher');
     await switchMobileSection(page, 'Analysis');
     await deleteSessionInAnalysis(page, adminSess);
@@ -367,6 +408,9 @@ test.describe('Tier 3 — Pairwise Cross-Feature Combinations (390x844 Mobile)',
 
     await signOutMobile(page);
     await loginAs(page, otherTeacher, pass);
+    await switchMobileSection(page, 'Analysis');
+    await deleteSessionInAnalysis(page, otherSess);
+    await switchMobileSection(page, 'My Students');
     await deleteStudent(page, otherStu);
   });
 });
