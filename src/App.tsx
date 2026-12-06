@@ -195,7 +195,25 @@ export default function App() {
     return counts;
   }, [allStudents]);
 
-  const effectiveTeacherId = isAdmin ? selectedTeacherId : currentUser?.id;
+  const effectiveSelectedTeacherId: string | 'all' = useMemo(() => {
+    if (!isAdmin || selectedTeacherId === 'all') return 'all';
+    return filterableTeachers.some((t) => t.id === selectedTeacherId)
+      ? selectedTeacherId
+      : 'all';
+  }, [filterableTeachers, isAdmin, selectedTeacherId]);
+
+  useEffect(() => {
+    if (!isAdmin || selectedTeacherId === 'all') return;
+    if (!filterableTeachers.some((t) => t.id === selectedTeacherId)) {
+      setSelectedTeacherId('all');
+      setAnalysisSessionId('');
+      setAnalysisStudentId((prev) =>
+        prev === 'all' || allStudents.some((s) => s.id === prev) ? prev : 'all'
+      );
+    }
+  }, [allStudents, filterableTeachers, isAdmin, selectedTeacherId]);
+
+  const effectiveTeacherId = isAdmin ? effectiveSelectedTeacherId : currentUser?.id;
 
   // Role- & filter-scoped data for MyStudentsView, AnalysisView, and navigation badges
   const visibleStudents = useMemo(() => {
@@ -387,7 +405,22 @@ export default function App() {
         setAllStudents(nextStudents);
         setAllSessions(nextSessions);
         setAnalysisStudentId((prev) => (prev === studentId ? 'all' : prev));
+        setAnalysisSessionId((prev) =>
+          prev && nextSessions.some((s) => s.id === prev) ? prev : ''
+        );
         if (currentUser.role === 'admin') {
+          const ownerIdsAfterDelete = new Set<string>();
+          for (const s of nextStudents) ownerIdsAfterDelete.add(s.teacherId);
+          for (const sess of nextSessions) ownerIdsAfterDelete.add(sess.teacherId);
+          setSelectedTeacherId((prev) => {
+            if (prev === 'all') return prev;
+            const stillFilterable = accounts.some(
+              (acc) =>
+                acc.id === prev &&
+                (acc.role === 'teacher' || ownerIdsAfterDelete.has(acc.id))
+            );
+            return stillFilterable ? prev : 'all';
+          });
           void refreshAdminSnapshot().catch(() => undefined);
         }
       } catch (err) {
@@ -395,7 +428,7 @@ export default function App() {
         throw err;
       }
     },
-    [currentUser, refreshAdminSnapshot, verifyOrEvictOnAuthError]
+    [accounts, currentUser, refreshAdminSnapshot, verifyOrEvictOnAuthError]
   );
 
   // Start full-screen Dark Live Observe (always restricted to current user's own students)
@@ -541,12 +574,26 @@ export default function App() {
         const nextSessions = await dataStore.listSessions(listScopeId);
         setAllSessions(nextSessions);
         setAnalysisSessionId((prev) => (prev === sessionId ? '' : prev));
+        if (currentUser.role === 'admin') {
+          const ownerIdsAfterDelete = new Set<string>();
+          for (const s of allStudents) ownerIdsAfterDelete.add(s.teacherId);
+          for (const sess of nextSessions) ownerIdsAfterDelete.add(sess.teacherId);
+          setSelectedTeacherId((prev) => {
+            if (prev === 'all') return prev;
+            const stillFilterable = accounts.some(
+              (acc) =>
+                acc.id === prev &&
+                (acc.role === 'teacher' || ownerIdsAfterDelete.has(acc.id))
+            );
+            return stillFilterable ? prev : 'all';
+          });
+        }
       } catch (err) {
         await verifyOrEvictOnAuthError(err);
         throw err;
       }
     },
-    [currentUser, verifyOrEvictOnAuthError]
+    [accounts, allStudents, currentUser, verifyOrEvictOnAuthError]
   );
 
   const handleToggleAudioMuted = useCallback(() => {
@@ -648,7 +695,7 @@ export default function App() {
             teachers={filterableTeachers}
             totalStudentCount={allStudents.length}
             teacherStudentCounts={teacherStudentCounts}
-            selectedTeacherId={selectedTeacherId}
+            selectedTeacherId={effectiveSelectedTeacherId}
             onSelectTeacherId={handleSelectTeacherId}
             students={visibleStudents}
             sessions={visibleSessions}
@@ -671,7 +718,7 @@ export default function App() {
             isAdmin={isAdmin}
             teachers={filterableTeachers}
             teacherStudentCounts={teacherStudentCounts}
-            selectedTeacherId={selectedTeacherId}
+            selectedTeacherId={effectiveSelectedTeacherId}
             onSelectTeacherId={handleSelectTeacherId}
             students={visibleStudents}
             sessions={visibleSessions}

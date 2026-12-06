@@ -506,6 +506,47 @@ test.describe('Tier 2 — Boundary, Corner & Negative Cases (390x844 Mobile)', (
       await expect(page.getByRole('heading', { name: 'Analysis · All My Students' })).toBeVisible();
       await expect(page.getByRole('heading', { name: 'No finalized attempts in this view' })).toBeVisible();
     });
+
+    test('deleting Admin own last student while filtered to Admin resets teacher filter to All Teachers and keeps other teachers students visible', async ({
+      page,
+    }) => {
+      const otherTeacher = uniqueId('fd_adm');
+      const pass = 'StudPass123!';
+      const otherStu = uniqueLabel('OtherStuKeep');
+      const adminStu = uniqueLabel('AdminLastStu');
+      createdAccounts.push(otherTeacher);
+
+      await loginAs(page, ADMIN_USERNAME, ADMIN_PASSWORD);
+      await createTeacherAccount(page, { name: 'Keep Other Teacher', username: otherTeacher, password: pass });
+      await signOutMobile(page);
+
+      await loginAs(page, otherTeacher, pass);
+      await createStudent(page, otherStu);
+      await signOutMobile(page);
+
+      await loginAs(page, ADMIN_USERNAME, ADMIN_PASSWORD);
+      await switchMobileWorkspace(page, 'Teacher');
+      await expect(getStudentCard(page, otherStu)).toBeVisible();
+
+      await createStudent(page, adminStu);
+      const teacherFilter = page.locator('#students-teacher-select');
+      const adminOpt = teacherFilter.locator('option', { hasText: ADMIN_USERNAME });
+      await expect(adminOpt).toHaveCount(1);
+      const adminOptVal = await adminOpt.getAttribute('value');
+      await teacherFilter.selectOption(adminOptVal!);
+
+      await expect(getStudentCard(page, adminStu)).toBeVisible();
+      await expect(page.getByText(otherStu)).toHaveCount(0);
+
+      // Delete Admin's only student while filtered to Admin -> filter MUST reset to 'all'
+      await deleteStudent(page, adminStu);
+      await expect(teacherFilter).toHaveValue('all');
+      await expect(getStudentCard(page, otherStu)).toBeVisible();
+
+      await signOutMobile(page);
+      await loginAs(page, otherTeacher, pass);
+      await deleteStudent(page, otherStu);
+    });
   });
 
   // =========================================================================
