@@ -128,7 +128,7 @@ export const Topbar: React.FC<TopbarProps> = ({
                   </span>
                 </div>
                 <div className="font-mono text-[11px] text-slate-500 truncate">
-                  {currentUser.email}
+                  {currentUser.username}
                 </div>
               </div>
 

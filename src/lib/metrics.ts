@@ -25,7 +25,7 @@ export const SPECTRUM_META: Record<
     hex: string;
     percent: number;
     percentX: number;
-    stabilityScore: number;
+    score: number;
     textOnColor: string;
     subtleBg: string;
     subtleText: string;
@@ -37,7 +37,7 @@ export const SPECTRUM_META: Record<
     hex: '#ef4444',
     percent: 0,
     percentX: 0,
-    stabilityScore: 0,
+    score: 0,
     textOnColor: '#ffffff',
     subtleBg: '#fef2f2',
     subtleText: '#b91c1c',
@@ -48,7 +48,7 @@ export const SPECTRUM_META: Record<
     hex: '#f97316',
     percent: 17,
     percentX: 0.17,
-    stabilityScore: 0.5,
+    score: 0.17,
     textOnColor: '#ffffff',
     subtleBg: '#fff7ed',
     subtleText: '#c2410c',
@@ -59,7 +59,7 @@ export const SPECTRUM_META: Record<
     hex: '#facc15',
     percent: 34,
     percentX: 0.34,
-    stabilityScore: 1,
+    score: 0.33,
     textOnColor: '#0f172a',
     subtleBg: '#fefce8',
     subtleText: '#a16207',
@@ -70,7 +70,7 @@ export const SPECTRUM_META: Record<
     hex: '#22c55e',
     percent: 50,
     percentX: 0.5,
-    stabilityScore: 1.5,
+    score: 0.5,
     textOnColor: '#ffffff',
     subtleBg: '#f0fdf4',
     subtleText: '#15803d',
@@ -81,7 +81,7 @@ export const SPECTRUM_META: Record<
     hex: '#38bdf8',
     percent: 67,
     percentX: 0.67,
-    stabilityScore: 2,
+    score: 0.67,
     textOnColor: '#0f172a',
     subtleBg: '#f0f9ff',
     subtleText: '#0369a1',
@@ -92,7 +92,7 @@ export const SPECTRUM_META: Record<
     hex: '#6366f1',
     percent: 84,
     percentX: 0.84,
-    stabilityScore: 2.5,
+    score: 0.83,
     textOnColor: '#ffffff',
     subtleBg: '#eef2ff',
     subtleText: '#4338ca',
@@ -103,12 +103,22 @@ export const SPECTRUM_META: Record<
     hex: '#a855f7',
     percent: 100,
     percentX: 1,
-    stabilityScore: 3,
+    score: 1,
     textOnColor: '#ffffff',
     subtleBg: '#faf5ff',
     subtleText: '#7e22ce',
     borderColor: '#e9d5ff',
   },
+};
+
+export const COLOR_SCORE: Record<SpectrumColor, number> = {
+  red: 0,
+  orange: 0.17,
+  yellow: 0.33,
+  green: 0.5,
+  blue: 0.67,
+  indigo: 0.83,
+  purple: 1.0,
 };
 
 export const COLOR_PERCENT_X: Record<SpectrumColor, number> = {
@@ -121,17 +131,20 @@ export const COLOR_PERCENT_X: Record<SpectrumColor, number> = {
   purple: 1.0,
 };
 
-export const STABILITY_SCORE: Record<SpectrumColor, number> = {
+export const COLOR_PERCENT_X_VALUES: Record<SpectrumColor, number> = {
   red: 0,
-  orange: 0.5,
-  yellow: 1,
-  green: 1.5,
-  blue: 2,
-  indigo: 2.5,
-  purple: 3,
+  orange: 17,
+  yellow: 34,
+  green: 50,
+  blue: 67,
+  indigo: 84,
+  purple: 100,
 };
 
-export function mapPercentCToBand(percentC: number): SpectrumColor {
+export function mapPercentCToBand(
+  percentC: number | null | undefined
+): SpectrumColor {
+  if (percentC == null || Number.isNaN(percentC)) return 'red';
   if (percentC < 8.5) return 'red';
   if (percentC < 25.5) return 'orange';
   if (percentC < 42) return 'yellow';
@@ -142,10 +155,12 @@ export function mapPercentCToBand(percentC: number): SpectrumColor {
 }
 
 export function getExpandedStepsForAttempt(attempt: Attempt): SpectrumColor[] {
+  const probeCount = Math.max(0, attempt.probeEventCount);
+
   if (attempt.status !== 'finalized') {
     if (attempt.enteredProbeFlow) {
       const steps: SpectrumColor[] = ['green'];
-      for (let i = 0; i < attempt.probeEventCount; i += 1) {
+      for (let i = 0; i < probeCount; i += 1) {
         steps.push('blue');
       }
       return steps;
@@ -159,22 +174,20 @@ export function getExpandedStepsForAttempt(attempt: Attempt): SpectrumColor[] {
 
   const steps: SpectrumColor[] = ['green'];
   if (attempt.effectiveColor === 'yellow') {
-    for (let i = 0; i < attempt.probeEventCount; i += 1) {
+    for (let i = 0; i < probeCount; i += 1) {
       steps.push('blue');
     }
     steps.push('yellow');
   } else if (attempt.effectiveColor === 'indigo') {
-    const blueCount = Math.max(0, attempt.probeEventCount - 1);
+    const blueCount = Math.max(0, probeCount - 1);
     for (let i = 0; i < blueCount; i += 1) {
       steps.push('blue');
     }
     steps.push('indigo');
   } else {
-    const blueCount = Math.max(0, attempt.probeEventCount - 1);
-    for (let i = 0; i < blueCount; i += 1) {
+    for (let i = 0; i < probeCount; i += 1) {
       steps.push('blue');
     }
-    steps.push(attempt.effectiveColor);
   }
   return steps;
 }
@@ -188,8 +201,9 @@ export function getAttemptChunkDepth(attempt: Attempt): number | null {
  * Exact step expansion formula:
  * - If !enteredProbeFlow: byColor[effectiveColor] += 1, primaryRecords += 1
  * - If enteredProbeFlow: byColor.green += 1, primaryRecords += 1:
- *   - effectiveColor === 'yellow': byColor.yellow += 1, byColor.blue += probeEventCount, probeRecords += probeEventCount + 1
- *   - effectiveColor === 'indigo': byColor.indigo += 1, byColor.blue += Math.max(0, probeEventCount - 1), probeRecords += probeEventCount
+ *   - effectiveColor === 'yellow': byColor.yellow += 1, byColor.blue += probeCount, probeRecords += probeCount + 1
+ *   - effectiveColor === 'indigo': byColor.indigo += 1, byColor.blue += Math.max(0, probeCount - 1), probeRecords += probeCount
+ *   - else: byColor.blue += probeCount, probeRecords += probeCount
  * - N_total = primaryRecords + probeRecords
  * - warmSteps = red + orange + yellow
  * - coolSteps = green + blue + indigo + purple
@@ -219,19 +233,19 @@ export function calculateSpectrumStepBreakdown(
     } else {
       byColor.green += 1;
       primaryRecords += 1;
+      const probeCount = Math.max(0, attempt.probeEventCount);
 
       if (attempt.effectiveColor === 'yellow') {
         byColor.yellow += 1;
-        byColor.blue += attempt.probeEventCount;
-        probeRecords += attempt.probeEventCount + 1;
+        byColor.blue += probeCount;
+        probeRecords += probeCount + 1;
       } else if (attempt.effectiveColor === 'indigo') {
         byColor.indigo += 1;
-        byColor.blue += Math.max(0, attempt.probeEventCount - 1);
-        probeRecords += attempt.probeEventCount;
+        byColor.blue += Math.max(0, probeCount - 1);
+        probeRecords += probeCount;
       } else {
-        byColor[attempt.effectiveColor] += 1;
-        byColor.blue += Math.max(0, attempt.probeEventCount - 1);
-        probeRecords += Math.max(1, attempt.probeEventCount);
+        byColor.blue += probeCount;
+        probeRecords += probeCount;
       }
     }
   }
@@ -253,7 +267,8 @@ export function calculateSpectrumStepBreakdown(
 
 export function computeMetrics(
   attempts: Attempt[],
-  acnPreset: AcnPreset = 'v2_completed'
+  acnPreset: AcnPreset = 'v2_completed',
+  totalItemsCount = 49
 ): ComputedMetrics {
   const finalized = attempts.filter((a) => a.status === 'finalized');
   const openProbeCount = attempts.filter((a) => a.status === 'probe_open').length;
@@ -267,22 +282,22 @@ export function computeMetrics(
   // 2. %c (Avg %x) = weighted average over N_total
   const percentC =
     N_total > 0
-      ? (0 * byColor.red +
-          17 * byColor.orange +
-          34 * byColor.yellow +
-          50 * byColor.green +
-          67 * byColor.blue +
-          84 * byColor.indigo +
-          100 * byColor.purple) /
+      ? (COLOR_PERCENT_X_VALUES.red * byColor.red +
+          COLOR_PERCENT_X_VALUES.orange * byColor.orange +
+          COLOR_PERCENT_X_VALUES.yellow * byColor.yellow +
+          COLOR_PERCENT_X_VALUES.green * byColor.green +
+          COLOR_PERCENT_X_VALUES.blue * byColor.blue +
+          COLOR_PERCENT_X_VALUES.indigo * byColor.indigo +
+          COLOR_PERCENT_X_VALUES.purple * byColor.purple) /
         N_total
       : null;
 
   const percentCBand = percentC !== null ? mapPercentCToBand(percentC) : null;
 
-  // 3. Average performance = mean of COLOR_PERCENT_X (0..1) over finalized attempts
+  // 3. Average performance = mean of COLOR_SCORE (0..1) over finalized attempts
   const averagePerformance =
     finalizedCount > 0
-      ? finalized.reduce((acc, a) => acc + COLOR_PERCENT_X[a.effectiveColor], 0) /
+      ? finalized.reduce((acc, a) => acc + COLOR_SCORE[a.effectiveColor], 0) /
         finalizedCount
       : null;
 
@@ -295,8 +310,9 @@ export function computeMetrics(
 
   // 5 & 6. Clarification rate & n_count
   const probed = finalized.filter((a) => a.enteredProbeFlow);
-  const nCount = probed.length;
-  const clarificationRate = finalizedCount > 0 ? nCount / finalizedCount : null;
+  const nCount = finalizedCount > 0 ? probed.length : null;
+  const clarificationRate =
+    finalizedCount > 0 ? probed.length / finalizedCount : null;
 
   // 7 & 8. n_depth_max & n_depth_avg
   const probeDepths = probed.map((a) => Math.max(1, a.probeEventCount + 1));
@@ -311,9 +327,13 @@ export function computeMetrics(
     N_total - (byColor.green + byColor.blue + byColor.indigo);
   let dynamicAcn: number | null = null;
   if (acnPreset === 'v2_completed') {
-    dynamicAcn = finalizedCount > 0 ? acnNumerator / finalizedCount : null;
+    dynamicAcn =
+      finalizedCount > 0 ? acnNumerator / Math.max(finalizedCount, 1) : null;
   } else if (acnPreset === 'v2_fixed49') {
-    dynamicAcn = finalizedCount > 0 ? acnNumerator / 49 : null;
+    dynamicAcn =
+      finalizedCount > 0
+        ? acnNumerator / Math.max(totalItemsCount, 1)
+        : null;
   } else {
     dynamicAcn = nDepthAvg;
   }
@@ -322,7 +342,8 @@ export function computeMetrics(
   const recoveredCount = probed.filter(
     (a) => a.effectiveColor === 'indigo' || a.effectiveColor === 'purple'
   ).length;
-  const awarenessRecovery = nCount > 0 ? recoveredCount / nCount : null;
+  const awarenessRecovery =
+    probed.length > 0 ? recoveredCount / probed.length : null;
 
   // 11. Focus stability = 1 - mean(|Score_j - Score_{j-1}|) / 3 across adjacent attempts per student
   const byStudent = new Map<string, Attempt[]>();
@@ -335,15 +356,20 @@ export function computeMetrics(
   const deltas: number[] = [];
   for (const studentAttempts of byStudent.values()) {
     const sorted = [...studentAttempts].sort((a, b) => {
-      const timeDiff =
-        new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime();
-      if (timeDiff !== 0) return timeDiff;
-      return a.questionNumber - b.questionNumber;
+      const timeA = Date.parse(a.timestamp);
+      const timeB = Date.parse(b.timestamp);
+      if (Number.isFinite(timeA) && Number.isFinite(timeB) && timeA !== timeB) {
+        return timeA - timeB;
+      }
+      if (a.questionNumber !== b.questionNumber) {
+        return a.questionNumber - b.questionNumber;
+      }
+      return 0;
     });
 
     for (let i = 1; i < sorted.length; i += 1) {
-      const prevScore = STABILITY_SCORE[sorted[i - 1].effectiveColor];
-      const currScore = STABILITY_SCORE[sorted[i].effectiveColor];
+      const prevScore = COLOR_SCORE[sorted[i - 1].effectiveColor];
+      const currScore = COLOR_SCORE[sorted[i].effectiveColor];
       deltas.push(Math.abs(currScore - prevScore));
     }
   }
@@ -352,6 +378,30 @@ export function computeMetrics(
     deltas.length > 0
       ? 1 - deltas.reduce((sum, d) => sum + d, 0) / deltas.length / 3
       : null;
+
+  // 12. %n = (count green + count purple) / finalizedCount
+  const greenPlusPurpleCount = byColor.green + purpleAttempts;
+  const percentN =
+    finalizedCount > 0 ? greenPlusPurpleCount / finalizedCount : null;
+
+  // 13. %N = sum(chunk depths of probed questions) / (probed questions + purple questions)
+  const probeDepthSum = probeDepths.reduce((sum, d) => sum + d, 0);
+  const percentBigNDenom = probed.length + purpleAttempts;
+  const percentBigN =
+    percentBigNDenom > 0 ? probeDepthSum / percentBigNDenom : null;
+
+  // 14. Probe outcome breakdown: Indigo (Done) vs Yellow (Fail)
+  const probeOutcomeIndigoCount = probed.filter(
+    (a) => a.effectiveColor === 'indigo'
+  ).length;
+  const probeOutcomeYellowCount = probed.filter(
+    (a) => a.effectiveColor === 'yellow'
+  ).length;
+  const probeOutcomeTotal = probeOutcomeIndigoCount + probeOutcomeYellowCount;
+  const probeOutcomeIndigoRate =
+    probeOutcomeTotal > 0 ? probeOutcomeIndigoCount / probeOutcomeTotal : null;
+  const probeOutcomeYellowRate =
+    probeOutcomeTotal > 0 ? probeOutcomeYellowCount / probeOutcomeTotal : null;
 
   return {
     breakdown,
@@ -369,6 +419,12 @@ export function computeMetrics(
     dynamicAcn,
     awarenessRecovery,
     focusStability,
+    percentN,
+    percentBigN,
+    probeOutcomeIndigoCount,
+    probeOutcomeYellowCount,
+    probeOutcomeIndigoRate,
+    probeOutcomeYellowRate,
   };
 }
 

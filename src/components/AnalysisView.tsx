@@ -44,7 +44,7 @@ interface AnalysisViewProps {
   onChangeTimeScope: (scope: TimeScope) => void;
   selectedSessionId: string;
   onSelectSessionId: (sessionId: string) => void;
-  onDeleteSession: (sessionId: string) => void;
+  onDeleteSession: (sessionId: string) => Promise<void> | void;
   onNavigateToObserve: () => void;
 }
 
@@ -93,6 +93,8 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
   });
   const [dateTo, setDateTo] = useState(() => toDateInputString(new Date()));
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingSessionId, setDeletingSessionId] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const studentNameById = useMemo(() => {
     const map = new Map<string, string>();
@@ -181,6 +183,28 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
         percent: SPECTRUM_META[color].percent,
       })).filter((d) => d.value > 0),
     [metrics.breakdown.byColor]
+  );
+
+  const probeOutcomeTotal =
+    metrics.probeOutcomeIndigoCount + metrics.probeOutcomeYellowCount;
+
+  const probeOutcomeData = useMemo(
+    () =>
+      [
+        {
+          color: 'indigo' as const,
+          name: 'Indigo (Done)',
+          value: metrics.probeOutcomeIndigoCount,
+          hex: SPECTRUM_META.indigo.hex,
+        },
+        {
+          color: 'yellow' as const,
+          name: 'Yellow (Fail)',
+          value: metrics.probeOutcomeYellowCount,
+          hex: SPECTRUM_META.yellow.hex,
+        },
+      ].filter((d) => d.value > 0),
+    [metrics.probeOutcomeIndigoCount, metrics.probeOutcomeYellowCount]
   );
 
   const percentCBandMeta = metrics.percentCBand
@@ -405,7 +429,7 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                   {formatPct(metrics.clarificationRate)}
                 </div>
                 <div className="mt-1 font-mono text-[11px] text-slate-500 tabular-nums">
-                  {metrics.nCount} probed / {metrics.finalizedCount} finalized
+                  {metrics.nCount ?? 0} probed / {metrics.finalizedCount} finalized
                 </div>
               </div>
 
@@ -413,7 +437,7 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
               <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm p-3.5">
                 <div className="text-xs font-semibold text-slate-700">Chunks Count (n_count)</div>
                 <div className="font-mono text-xl font-bold text-slate-900 tabular-nums mt-1.5">
-                  {metrics.nCount}
+                  {metrics.nCount ?? '—'}
                 </div>
                 <div className="mt-1 font-mono text-[11px] text-slate-500">
                   Probed attempts entered
@@ -496,6 +520,44 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                 </div>
                 <div className="mt-1 font-mono text-[11px] text-slate-500">
                   1 − mean(|ΔScore|) / 3
+                </div>
+              </div>
+
+              {/* 12. %n = (Green + Purple) / finalized */}
+              <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm p-3.5">
+                <div className="flex items-center justify-between text-xs text-slate-500">
+                  <span className="font-semibold text-slate-700">%n</span>
+                  <span className="inline-flex items-center gap-1">
+                    <span
+                      className="w-2 h-2 rounded-full"
+                      style={{ backgroundColor: SPECTRUM_META.green.hex }}
+                    />
+                    <span
+                      className="w-2 h-2 rounded-full"
+                      style={{ backgroundColor: SPECTRUM_META.purple.hex }}
+                    />
+                  </span>
+                </div>
+                <div className="font-mono text-xl font-bold text-slate-900 tabular-nums mt-1.5">
+                  {formatPct(metrics.percentN)}
+                </div>
+                <div className="mt-1 font-mono text-[11px] text-slate-500 tabular-nums">
+                  ({metrics.breakdown.byColor.green} G + {metrics.breakdown.byColor.purple} P) /{' '}
+                  {metrics.finalizedCount}
+                </div>
+              </div>
+
+              {/* 13. %N = sum(n depth) / (probed + purple) */}
+              <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm p-3.5">
+                <div className="flex items-center justify-between text-xs text-slate-500">
+                  <span className="font-semibold text-slate-700">%N</span>
+                  <span className="font-mono text-[10px]">Decimal ratio</span>
+                </div>
+                <div className="font-mono text-xl font-bold text-slate-900 tabular-nums mt-1.5">
+                  {formatNum(metrics.percentBigN, 2)}
+                </div>
+                <div className="mt-1 font-mono text-[11px] text-slate-500 tabular-nums">
+                  Σn depth / ({metrics.nCount ?? 0} n + {metrics.breakdown.byColor.purple} P)
                 </div>
               </div>
             </section>
@@ -632,6 +694,148 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
               </div>
             </section>
 
+            {/* Probe Outcome Distribution (Indigo vs Yellow Only) */}
+            <section
+              aria-label="Probe Outcome Distribution"
+              className="rounded-xl border border-slate-200/80 bg-white shadow-sm overflow-hidden"
+            >
+              <div className="min-h-10 px-4 py-2 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                <h2 className="font-display text-sm font-semibold text-slate-900">
+                  Probe Outcome Distribution (Indigo vs Yellow)
+                </h2>
+                <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                  {probeOutcomeTotal} {probeOutcomeTotal === 1 ? 'probed question' : 'probed questions'}
+                </span>
+              </div>
+
+              {probeOutcomeTotal === 0 ? (
+                <div className="p-6 text-center text-xs text-slate-400">
+                  No Green probe attempts finalized in this scope yet.
+                </div>
+              ) : (
+                <div className="p-4 grid grid-cols-1 md:grid-cols-12 gap-4 items-center">
+                  <div className="md:col-span-7 space-y-3">
+                    <div className="h-7 w-full rounded-lg overflow-hidden flex bg-slate-100 border border-slate-200">
+                      {metrics.probeOutcomeIndigoCount > 0 && (
+                        <div
+                          title={`Indigo (Done): ${metrics.probeOutcomeIndigoCount} (${formatPct(metrics.probeOutcomeIndigoRate)})`}
+                          style={{
+                            width: `${(metrics.probeOutcomeIndigoRate ?? 0) * 100}%`,
+                            backgroundColor: SPECTRUM_META.indigo.hex,
+                            color: SPECTRUM_META.indigo.textOnColor,
+                          }}
+                          className="h-full flex items-center justify-center font-mono text-[11px] font-semibold overflow-hidden"
+                        >
+                          {(metrics.probeOutcomeIndigoRate ?? 0) >= 0.1
+                            ? `Indigo ${formatPct(metrics.probeOutcomeIndigoRate, 0)}`
+                            : ''}
+                        </div>
+                      )}
+                      {metrics.probeOutcomeYellowCount > 0 && (
+                        <div
+                          title={`Yellow (Fail): ${metrics.probeOutcomeYellowCount} (${formatPct(metrics.probeOutcomeYellowRate)})`}
+                          style={{
+                            width: `${(metrics.probeOutcomeYellowRate ?? 0) * 100}%`,
+                            backgroundColor: SPECTRUM_META.yellow.hex,
+                            color: SPECTRUM_META.yellow.textOnColor,
+                          }}
+                          className="h-full flex items-center justify-center font-mono text-[11px] font-semibold overflow-hidden"
+                        >
+                          {(metrics.probeOutcomeYellowRate ?? 0) >= 0.1
+                            ? `Yellow ${formatPct(metrics.probeOutcomeYellowRate, 0)}`
+                            : ''}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div className="rounded-lg border border-indigo-200/80 bg-indigo-50/50 p-3">
+                        <div className="flex items-center gap-1.5 text-xs font-semibold text-indigo-800">
+                          <span
+                            className="w-2.5 h-2.5 rounded-full shrink-0"
+                            style={{ backgroundColor: SPECTRUM_META.indigo.hex }}
+                          />
+                          <span>Indigo (Done)</span>
+                        </div>
+                        <div className="mt-1 flex items-baseline justify-between font-mono tabular-nums">
+                          <span className="text-xl font-bold text-slate-900">
+                            {metrics.probeOutcomeIndigoCount}
+                          </span>
+                          <span className="text-xs font-semibold text-indigo-700">
+                            {formatPct(metrics.probeOutcomeIndigoRate)}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="rounded-lg border border-yellow-300/80 bg-yellow-50/60 p-3">
+                        <div className="flex items-center gap-1.5 text-xs font-semibold text-yellow-800">
+                          <span
+                            className="w-2.5 h-2.5 rounded-full shrink-0"
+                            style={{ backgroundColor: SPECTRUM_META.yellow.hex }}
+                          />
+                          <span>Yellow (Fail)</span>
+                        </div>
+                        <div className="mt-1 flex items-baseline justify-between font-mono tabular-nums">
+                          <span className="text-xl font-bold text-slate-900">
+                            {metrics.probeOutcomeYellowCount}
+                          </span>
+                          <span className="text-xs font-semibold text-yellow-800">
+                            {formatPct(metrics.probeOutcomeYellowRate)}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="md:col-span-5 relative h-44 w-full">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <PieChart>
+                        <Pie
+                          data={probeOutcomeData}
+                          dataKey="value"
+                          nameKey="name"
+                          cx="50%"
+                          cy="50%"
+                          innerRadius={44}
+                          outerRadius={70}
+                          paddingAngle={2}
+                          stroke="#ffffff"
+                          strokeWidth={2}
+                        >
+                          {probeOutcomeData.map((entry) => (
+                            <Cell key={entry.color} fill={entry.hex} />
+                          ))}
+                        </Pie>
+                        <Tooltip
+                          formatter={(value: unknown, name: unknown) => {
+                            const num = Number(value) || 0;
+                            const pct =
+                              probeOutcomeTotal > 0
+                                ? ((num / probeOutcomeTotal) * 100).toFixed(1)
+                                : '0.0';
+                            return [`${num} (${pct}%)`, String(name)];
+                          }}
+                          contentStyle={{
+                            backgroundColor: '#ffffff',
+                            borderColor: '#e2e8f0',
+                            borderRadius: '8px',
+                            fontSize: '12px',
+                            fontFamily: 'JetBrains Mono, monospace',
+                          }}
+                        />
+                      </PieChart>
+                    </ResponsiveContainer>
+                    <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
+                      <span className="font-mono text-xl font-bold text-slate-900 tabular-nums">
+                        {probeOutcomeTotal}
+                      </span>
+                      <span className="text-[10px] text-slate-500">Probed</span>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </section>
+
             {/* Session-by-Session Trend Chart */}
             <section className="rounded-xl border border-slate-200/80 bg-white shadow-sm overflow-hidden">
               <div className="min-h-10 px-4 py-2 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
@@ -743,8 +947,17 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                 </span>
               </div>
 
+              {deleteError && (
+                <div
+                  role="alert"
+                  className="mx-4 mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800"
+                >
+                  {deleteError}
+                </div>
+              )}
+
               <div className="overflow-x-auto">
-                <table className="w-full table-fixed text-left border-collapse">
+                <table className="w-full min-w-[680px] table-fixed text-left border-collapse">
                   <thead>
                     <tr className="border-b border-slate-100 bg-slate-50/70 text-[11px] font-semibold text-slate-500">
                       <th className="py-2 pl-4 pr-2 w-[24%]">Session</th>
@@ -836,18 +1049,32 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                               <span className="inline-flex items-center gap-1.5">
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    onDeleteSession(s.id);
-                                    setConfirmDeleteId(null);
+                                  disabled={deletingSessionId === s.id}
+                                  onClick={async () => {
+                                    setDeleteError(null);
+                                    setDeletingSessionId(s.id);
+                                    try {
+                                      await onDeleteSession(s.id);
+                                      setConfirmDeleteId(null);
+                                    } catch (err) {
+                                      setDeleteError(
+                                        err instanceof Error
+                                          ? err.message
+                                          : 'Failed to delete session.'
+                                      );
+                                    } finally {
+                                      setDeletingSessionId(null);
+                                    }
                                   }}
-                                  className="px-2 py-0.5 text-[11px] font-semibold bg-red-700 text-white rounded hover:bg-red-800"
+                                  className="px-2 py-0.5 text-[11px] font-semibold bg-red-700 text-white rounded hover:bg-red-800 disabled:opacity-50"
                                 >
-                                  Delete
+                                  {deletingSessionId === s.id ? 'Deleting...' : 'Delete'}
                                 </button>
                                 <button
                                   type="button"
+                                  disabled={deletingSessionId === s.id}
                                   onClick={() => setConfirmDeleteId(null)}
-                                  className="text-[11px] font-medium text-slate-500 hover:text-slate-900"
+                                  className="text-[11px] font-medium text-slate-500 hover:text-slate-900 disabled:opacity-50"
                                 >
                                   No
                                 </button>

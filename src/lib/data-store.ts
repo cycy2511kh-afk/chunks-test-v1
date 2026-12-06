@@ -1,456 +1,560 @@
 import {
+  AccountStatus,
   Attempt,
   ObserveSession,
   Student,
   UserAccount,
   UserRole,
 } from '../types/scoring';
+import { supabase, supabaseAnonKey, supabaseUrl } from './supabase';
 
-export type SyncBackendMode = 'local' | 'supabase';
+export type SyncBackendMode = 'supabase';
+
+export const USERNAME_REGEX = /^[a-z0-9][a-z0-9._-]{2,31}$/;
+
+export function normalizeUsername(raw: string): string {
+  return raw.normalize('NFKC').trim().toLowerCase();
+}
 
 export interface CreateAccountInput {
+  username: string;
   name: string;
-  email: string;
   password: string;
   role: UserRole;
 }
 
 export interface DataStore {
   readonly mode: SyncBackendMode;
-  getCurrentUser(): UserAccount | null;
-  signIn(
-    email: string,
-    password: string
-  ): { ok: true; user: UserAccount } | { ok: false; error: string };
-  signOut(): void;
-  listAccounts(): UserAccount[];
-  createAccount(
-    input: CreateAccountInput
-  ): { ok: true; account: UserAccount } | { ok: false; error: string };
-  toggleAccountStatus(accountId: string): UserAccount[];
-  listStudents(teacherId?: string): Student[];
-  createStudent(teacherId: string, name: string): Student;
-  renameStudent(
-    studentId: string,
-    teacherId: string,
-    newName: string
-  ): Student | null;
-  deleteStudent(studentId: string, teacherId: string): void;
-  listSessions(teacherId?: string): ObserveSession[];
-  saveSession(session: ObserveSession): ObserveSession;
-  deleteSession(sessionId: string, teacherId: string): void;
+  restoreSession(): Promise<UserAccount | null>;
+  signIn(username: string, password: string): Promise<UserAccount>;
+  signOut(): Promise<void>;
+  listAccounts(): Promise<UserAccount[]>;
+  listAccountStudentCounts(): Promise<Record<string, number>>;
+  createAccount(input: CreateAccountInput): Promise<UserAccount>;
+  toggleAccountStatus(
+    userId: string,
+    nextStatus?: AccountStatus
+  ): Promise<UserAccount>;
+  resetPassword(userId: string, newPassword: string): Promise<void>;
+  listStudents(teacherId: string): Promise<Student[]>;
+  createStudent(teacherId: string, name: string): Promise<Student>;
+  renameStudent(studentId: string, name: string): Promise<Student>;
+  deleteStudent(studentId: string): Promise<void>;
+  listSessions(teacherId: string): Promise<ObserveSession[]>;
+  saveSession(session: ObserveSession): Promise<ObserveSession>;
+  deleteSession(sessionId: string): Promise<void>;
   getAudioMuted(): boolean;
   setAudioMuted(muted: boolean): void;
 }
 
-const KEYS = {
-  accounts: 'chunks_scoring_v2_accounts',
-  currentUserId: 'chunks_scoring_v2_current_user',
-  students: 'chunks_scoring_v2_students',
-  sessions: 'chunks_scoring_v2_sessions',
-  audioMuted: 'chunks_scoring_v2_audio_muted',
-} as const;
+const AUDIO_MUTED_KEY = 'chunks_scoring_v2_audio_muted';
 
-export function createId(prefix: string): string {
-  return `${prefix}_${Date.now().toString(36)}_${Math.random()
-    .toString(36)
-    .slice(2, 7)}`;
+class AuthInvalidError extends Error {
+  readonly status?: number;
+
+  constructor(message: string, status?: number) {
+    super(message);
+    this.name = 'AuthInvalidError';
+    this.status = status;
+  }
 }
 
-const SEEDED_ACCOUNTS: UserAccount[] = [
-  {
-    id: 'acc_admin',
-    name: 'Jordan Reyes',
-    email: 'admin@chunks.app',
-    password: 'admin123',
-    role: 'admin',
-    status: 'active',
-    createdAt: new Date(Date.now() - 20 * 86400000).toISOString(),
-  },
-  {
-    id: 'acc_teacher',
-    name: 'Elena Park',
-    email: 'teacher@chunks.app',
-    password: 'teacher123',
-    role: 'teacher',
-    status: 'active',
-    createdAt: new Date(Date.now() - 18 * 86400000).toISOString(),
-  },
-];
+export function isAuthInvalidError(err: unknown): boolean {
+  if (err instanceof AuthInvalidError) return true;
+  if (!err || typeof err !== 'object') return false;
+  const record = err as Record<string, unknown>;
+  const code = typeof record.code === 'string' ? record.code : '';
+  const status = typeof record.status === 'number' ? record.status : undefined;
+  const message =
+    typeof record.message === 'string' ? record.message.toLowerCase() : '';
 
-const SEEDED_STUDENTS: Student[] = [
-  {
-    id: 'stu_alex',
-    teacherId: 'acc_teacher',
-    name: 'Alex',
-    createdAt: new Date(Date.now() - 10 * 86400000).toISOString(),
-  },
-  {
-    id: 'stu_maya',
-    teacherId: 'acc_teacher',
-    name: 'Maya',
-    createdAt: new Date(Date.now() - 10 * 86400000).toISOString(),
-  },
-  {
-    id: 'stu_sam',
-    teacherId: 'acc_admin',
-    name: 'Sam',
-    createdAt: new Date(Date.now() - 9 * 86400000).toISOString(),
-  },
-  {
-    id: 'stu_chloe',
-    teacherId: 'acc_admin',
-    name: 'Chloe',
-    createdAt: new Date(Date.now() - 9 * 86400000).toISOString(),
-  },
-];
+  if (status === 401 || status === 403) return true;
+  if (code === 'PGRST301' || code === '42501') return true;
+  return (
+    message.includes('jwt') ||
+    message.includes('inactive') ||
+    message.includes('banned') ||
+    message.includes('not authenticated') ||
+    message.includes('session has expired')
+  );
+}
 
-function buildSeededAttempt(
-  sessionId: string,
-  studentId: string,
-  questionNumber: number,
-  effectiveColor: Attempt['effectiveColor'],
-  enteredProbeFlow: boolean,
-  probeEventCount: number,
-  baseTimeMs: number,
-  offsetSec: number
-): Attempt {
+interface ProfileRow {
+  id: string;
+  username: string;
+  display_name: string;
+  role: UserRole;
+  status: AccountStatus;
+  created_at: string;
+}
+
+interface StudentRow {
+  id: string;
+  teacher_id: string;
+  name: string;
+  created_at: string;
+}
+
+interface SessionRow {
+  id: string;
+  teacher_id: string;
+  title: string;
+  student_ids: string[] | null;
+  started_at: string;
+  finished_at: string;
+}
+
+interface AttemptRow {
+  id: string;
+  session_id: string;
+  teacher_id: string;
+  student_id: string;
+  question_number: number;
+  status: Attempt['status'];
+  entered_probe_flow: boolean;
+  probe_event_count: number;
+  effective_color: Attempt['effectiveColor'];
+  timestamp: string;
+}
+
+interface AdminStudentCountRow {
+  teacher_id: string;
+  student_count: number | string;
+}
+
+function mapProfile(row: ProfileRow): UserAccount {
   return {
-    id: `${sessionId}_${studentId}_q${questionNumber}`,
-    sessionId,
-    studentId,
-    questionNumber,
-    status: 'finalized',
-    enteredProbeFlow,
-    probeEventCount,
-    effectiveColor,
-    timestamp: new Date(baseTimeMs + offsetSec * 1000).toISOString(),
+    id: row.id,
+    username: row.username,
+    name: row.display_name,
+    role: row.role,
+    status: row.status,
+    createdAt: row.created_at,
   };
 }
 
-function buildSeededSessions(): ObserveSession[] {
-  const now = Date.now();
-  const day1Start = now - 5 * 86400000;
-  const day2Start = now - 3 * 86400000;
-  const day3Start = now - 1 * 86400000;
-
-  const s1Id = 'ses_teacher_day1';
-  const s1Attempts: Attempt[] = [
-    buildSeededAttempt(s1Id, 'stu_alex', 1, 'orange', false, 0, day1Start, 18),
-    buildSeededAttempt(s1Id, 'stu_alex', 2, 'yellow', true, 1, day1Start, 52),
-    buildSeededAttempt(s1Id, 'stu_alex', 3, 'indigo', true, 2, day1Start, 95),
-    buildSeededAttempt(s1Id, 'stu_alex', 4, 'red', false, 0, day1Start, 130),
-    buildSeededAttempt(s1Id, 'stu_alex', 5, 'indigo', true, 3, day1Start, 180),
-    buildSeededAttempt(s1Id, 'stu_alex', 6, 'purple', false, 0, day1Start, 215),
-    buildSeededAttempt(s1Id, 'stu_alex', 7, 'yellow', true, 0, day1Start, 254),
-    buildSeededAttempt(s1Id, 'stu_alex', 8, 'indigo', true, 1, day1Start, 300),
-    buildSeededAttempt(s1Id, 'stu_maya', 1, 'purple', false, 0, day1Start, 24),
-    buildSeededAttempt(s1Id, 'stu_maya', 2, 'indigo', true, 1, day1Start, 65),
-    buildSeededAttempt(s1Id, 'stu_maya', 3, 'orange', false, 0, day1Start, 108),
-    buildSeededAttempt(s1Id, 'stu_maya', 4, 'indigo', true, 2, day1Start, 160),
-    buildSeededAttempt(s1Id, 'stu_maya', 5, 'purple', false, 0, day1Start, 198),
-    buildSeededAttempt(s1Id, 'stu_maya', 6, 'yellow', true, 1, day1Start, 242),
-    buildSeededAttempt(s1Id, 'stu_maya', 7, 'purple', false, 0, day1Start, 285),
-    buildSeededAttempt(s1Id, 'stu_maya', 8, 'indigo', true, 2, day1Start, 330),
-  ];
-
-  const s2Id = 'ses_teacher_day2';
-  const s2Attempts: Attempt[] = [
-    buildSeededAttempt(s2Id, 'stu_alex', 1, 'indigo', true, 1, day2Start, 20),
-    buildSeededAttempt(s2Id, 'stu_alex', 2, 'purple', false, 0, day2Start, 54),
-    buildSeededAttempt(s2Id, 'stu_alex', 3, 'orange', false, 0, day2Start, 88),
-    buildSeededAttempt(s2Id, 'stu_alex', 4, 'indigo', true, 3, day2Start, 145),
-    buildSeededAttempt(s2Id, 'stu_alex', 5, 'purple', false, 0, day2Start, 182),
-    buildSeededAttempt(s2Id, 'stu_alex', 6, 'yellow', true, 1, day2Start, 224),
-    buildSeededAttempt(s2Id, 'stu_alex', 7, 'indigo', true, 2, day2Start, 278),
-    buildSeededAttempt(s2Id, 'stu_alex', 8, 'purple', false, 0, day2Start, 315),
-    buildSeededAttempt(s2Id, 'stu_maya', 1, 'purple', false, 0, day2Start, 16),
-    buildSeededAttempt(s2Id, 'stu_maya', 2, 'purple', false, 0, day2Start, 48),
-    buildSeededAttempt(s2Id, 'stu_maya', 3, 'indigo', true, 2, day2Start, 95),
-    buildSeededAttempt(s2Id, 'stu_maya', 4, 'purple', false, 0, day2Start, 130),
-    buildSeededAttempt(s2Id, 'stu_maya', 5, 'indigo', true, 1, day2Start, 175),
-    buildSeededAttempt(s2Id, 'stu_maya', 6, 'orange', false, 0, day2Start, 210),
-    buildSeededAttempt(s2Id, 'stu_maya', 7, 'purple', false, 0, day2Start, 250),
-    buildSeededAttempt(s2Id, 'stu_maya', 8, 'purple', false, 0, day2Start, 290),
-  ];
-
-  const s3Id = 'ses_teacher_day3';
-  const s3Attempts: Attempt[] = [
-    buildSeededAttempt(s3Id, 'stu_alex', 1, 'purple', false, 0, day3Start, 22),
-    buildSeededAttempt(s3Id, 'stu_alex', 2, 'indigo', true, 2, day3Start, 68),
-    buildSeededAttempt(s3Id, 'stu_alex', 3, 'purple', false, 0, day3Start, 102),
-    buildSeededAttempt(s3Id, 'stu_alex', 4, 'indigo', true, 1, day3Start, 146),
-    buildSeededAttempt(s3Id, 'stu_alex', 5, 'purple', false, 0, day3Start, 184),
-    buildSeededAttempt(s3Id, 'stu_alex', 6, 'orange', false, 0, day3Start, 220),
-    buildSeededAttempt(s3Id, 'stu_alex', 7, 'indigo', true, 2, day3Start, 268),
-    buildSeededAttempt(s3Id, 'stu_alex', 8, 'purple', false, 0, day3Start, 304),
-    buildSeededAttempt(s3Id, 'stu_alex', 9, 'purple', false, 0, day3Start, 340),
-    buildSeededAttempt(s3Id, 'stu_maya', 1, 'purple', false, 0, day3Start, 18),
-    buildSeededAttempt(s3Id, 'stu_maya', 2, 'purple', false, 0, day3Start, 50),
-    buildSeededAttempt(s3Id, 'stu_maya', 3, 'indigo', true, 1, day3Start, 92),
-    buildSeededAttempt(s3Id, 'stu_maya', 4, 'purple', false, 0, day3Start, 126),
-    buildSeededAttempt(s3Id, 'stu_maya', 5, 'purple', false, 0, day3Start, 162),
-    buildSeededAttempt(s3Id, 'stu_maya', 6, 'indigo', true, 2, day3Start, 210),
-    buildSeededAttempt(s3Id, 'stu_maya', 7, 'purple', false, 0, day3Start, 248),
-    buildSeededAttempt(s3Id, 'stu_maya', 8, 'purple', false, 0, day3Start, 286),
-    buildSeededAttempt(s3Id, 'stu_maya', 9, 'indigo', true, 1, day3Start, 326),
-  ];
-
-  const sAdmin1Id = 'ses_admin_day1';
-  const sAdmin1Attempts: Attempt[] = [
-    buildSeededAttempt(sAdmin1Id, 'stu_sam', 1, 'indigo', true, 2, day2Start, 20),
-    buildSeededAttempt(sAdmin1Id, 'stu_sam', 2, 'purple', false, 0, day2Start, 55),
-    buildSeededAttempt(sAdmin1Id, 'stu_sam', 3, 'yellow', true, 1, day2Start, 95),
-    buildSeededAttempt(sAdmin1Id, 'stu_sam', 4, 'purple', false, 0, day2Start, 130),
-    buildSeededAttempt(sAdmin1Id, 'stu_chloe', 1, 'purple', false, 0, day2Start, 25),
-    buildSeededAttempt(sAdmin1Id, 'stu_chloe', 2, 'indigo', true, 1, day2Start, 70),
-    buildSeededAttempt(sAdmin1Id, 'stu_chloe', 3, 'purple', false, 0, day2Start, 110),
-    buildSeededAttempt(sAdmin1Id, 'stu_chloe', 4, 'indigo', true, 2, day2Start, 155),
-  ];
-
-  return [
-    {
-      id: s1Id,
-      teacherId: 'acc_teacher',
-      title: 'Day 1 — Baseline Recall',
-      studentIds: ['stu_alex', 'stu_maya'],
-      startedAt: new Date(day1Start).toISOString(),
-      finishedAt: new Date(day1Start + 360000).toISOString(),
-      attempts: s1Attempts,
-    },
-    {
-      id: s2Id,
-      teacherId: 'acc_teacher',
-      title: 'Day 2 — Guided Chunks',
-      studentIds: ['stu_alex', 'stu_maya'],
-      startedAt: new Date(day2Start).toISOString(),
-      finishedAt: new Date(day2Start + 340000).toISOString(),
-      attempts: s2Attempts,
-    },
-    {
-      id: s3Id,
-      teacherId: 'acc_teacher',
-      title: 'Day 3 — Independent Synthesis',
-      studentIds: ['stu_alex', 'stu_maya'],
-      startedAt: new Date(day3Start).toISOString(),
-      finishedAt: new Date(day3Start + 380000).toISOString(),
-      attempts: s3Attempts,
-    },
-    {
-      id: sAdmin1Id,
-      teacherId: 'acc_admin',
-      title: 'Day 1 — Cohort Calibration',
-      studentIds: ['stu_sam', 'stu_chloe'],
-      startedAt: new Date(day2Start).toISOString(),
-      finishedAt: new Date(day2Start + 200000).toISOString(),
-      attempts: sAdmin1Attempts,
-    },
-  ];
+function mapStudent(row: StudentRow): Student {
+  return {
+    id: row.id,
+    teacherId: row.teacher_id,
+    name: row.name,
+    createdAt: row.created_at,
+  };
 }
 
-function readJson<T>(key: string, seed: () => T): T {
-  try {
-    const raw = localStorage.getItem(key);
-    if (raw === null) {
-      const initial = seed();
-      localStorage.setItem(key, JSON.stringify(initial));
-      return initial;
+function mapAttempt(row: AttemptRow): Attempt {
+  return {
+    id: row.id,
+    sessionId: row.session_id,
+    studentId: row.student_id,
+    questionNumber: row.question_number,
+    status: row.status,
+    enteredProbeFlow: row.entered_probe_flow,
+    probeEventCount: row.probe_event_count,
+    effectiveColor: row.effective_color,
+    timestamp: row.timestamp,
+  };
+}
+
+function throwIfError(
+  error: { message: string; code?: string; status?: number } | null
+): void {
+  if (!error) return;
+  if (isAuthInvalidError(error)) {
+    throw new AuthInvalidError(error.message, error.status);
+  }
+  throw new Error(error.message);
+}
+
+class SupabaseDataStore implements DataStore {
+  readonly mode: SyncBackendMode = 'supabase';
+
+  private async getValidAccessToken(): Promise<string> {
+    const { data: sessionData, error: sessionErr } =
+      await supabase.auth.getSession();
+    if (sessionErr) {
+      throw new AuthInvalidError(sessionErr.message, 401);
     }
-    return JSON.parse(raw) as T;
-  } catch {
-    return seed();
-  }
-}
 
-function writeJson<T>(key: string, value: T): void {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // Ignore storage quota errors
-  }
-}
+    let session = sessionData.session;
+    if (!session) {
+      throw new AuthInvalidError('Your session has expired. Please sign in again.', 401);
+    }
 
-class LocalDataStore implements DataStore {
-  readonly mode: SyncBackendMode = 'local';
-
-  listAccounts(): UserAccount[] {
-    return readJson<UserAccount[]>(KEYS.accounts, () => SEEDED_ACCOUNTS);
-  }
-
-  getCurrentUser(): UserAccount | null {
-    try {
-      const id = localStorage.getItem(KEYS.currentUserId);
-      if (!id) return null;
-      const account = this.listAccounts().find((a) => a.id === id) ?? null;
-      if (!account || account.status !== 'active') {
-        localStorage.removeItem(KEYS.currentUserId);
-        return null;
+    const expiresAtMs = (session.expires_at ?? 0) * 1000;
+    if (expiresAtMs > 0 && expiresAtMs - Date.now() < 30_000) {
+      const { data: refreshed, error: refreshErr } =
+        await supabase.auth.refreshSession();
+      if (refreshErr || !refreshed.session) {
+        throw new AuthInvalidError(
+          refreshErr?.message ?? 'Your session has expired. Please sign in again.',
+          401
+        );
       }
-      return account;
+      session = refreshed.session;
+    }
+
+    return session.access_token;
+  }
+
+  private async callAdminAccounts<T extends Record<string, unknown>>(
+    payload: Record<string, unknown>
+  ): Promise<T> {
+    const token = await this.getValidAccessToken();
+    const res = await fetch(`${supabaseUrl}/functions/v1/admin-accounts`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: supabaseAnonKey,
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(payload),
+    });
+
+    let body: (T & { ok?: boolean; error?: string }) | null = null;
+    try {
+      body = (await res.json()) as T & { ok?: boolean; error?: string };
     } catch {
+      body = null;
+    }
+
+    if (res.status === 401 || res.status === 403) {
+      throw new AuthInvalidError(
+        body?.error ?? 'Admin session is unauthorized or inactive.',
+        res.status
+      );
+    }
+
+    if (!res.ok || !body?.ok) {
+      throw new Error(body?.error ?? 'Admin account operation failed.');
+    }
+
+    return body;
+  }
+
+  async restoreSession(): Promise<UserAccount | null> {
+    const { data: sessionData, error: sessionErr } =
+      await supabase.auth.getSession();
+    if (sessionErr || !sessionData.session) {
       return null;
     }
+
+    const { data: userData, error: userErr } = await supabase.auth.getUser();
+    if (userErr || !userData.user) {
+      await supabase.auth.signOut({ scope: 'local' });
+      return null;
+    }
+
+    const { data: profile, error: profileErr } = await supabase
+      .from('profiles')
+      .select('id, username, display_name, role, status, created_at')
+      .eq('id', userData.user.id)
+      .maybeSingle<ProfileRow>();
+
+    if (profileErr || !profile || profile.status !== 'active') {
+      await supabase.auth.signOut({ scope: 'local' });
+      return null;
+    }
+
+    return mapProfile(profile);
   }
 
-  signIn(
-    email: string,
-    password: string
-  ): { ok: true; user: UserAccount } | { ok: false; error: string } {
-    const normalized = email.trim().toLowerCase();
-    const account = this.listAccounts().find(
-      (a) => a.email.toLowerCase() === normalized
+  async signIn(username: string, password: string): Promise<UserAccount> {
+    const normalized = normalizeUsername(username);
+    if (!USERNAME_REGEX.test(normalized) || password.length === 0) {
+      throw new Error(
+        'Enter a valid username (3–32 chars, letters/numbers/._-, starting with a letter or number) and password.'
+      );
+    }
+
+    const res = await fetch(`${supabaseUrl}/functions/v1/username-login`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: supabaseAnonKey,
+        Authorization: `Bearer ${supabaseAnonKey}`,
+      },
+      body: JSON.stringify({ username: normalized, password }),
+    });
+
+    type UsernameLoginPayload = {
+      ok?: boolean;
+      error?: string;
+      session?: { accessToken: string; refreshToken: string };
+      profile?: UserAccount;
+    };
+
+    let body: UsernameLoginPayload | null = null;
+
+    try {
+      body = (await res.json()) as UsernameLoginPayload;
+    } catch {
+      body = null;
+    }
+
+    if (!res.ok || !body?.ok || !body.session || !body.profile) {
+      throw new Error(body?.error ?? 'Invalid username or password.');
+    }
+
+    if (body.profile.status !== 'active') {
+      throw new Error(
+        'This account is inactive. Contact an administrator to reactivate access.'
+      );
+    }
+
+    const { error: setSessionErr } = await supabase.auth.setSession({
+      access_token: body.session.accessToken,
+      refresh_token: body.session.refreshToken,
+    });
+
+    if (setSessionErr) {
+      throw new Error(setSessionErr.message);
+    }
+
+    return body.profile;
+  }
+
+  async signOut(): Promise<void> {
+    await supabase.auth.signOut({ scope: 'local' });
+  }
+
+  async listAccounts(): Promise<UserAccount[]> {
+    const { data, error } = await supabase
+      .from('profiles')
+      .select('id, username, display_name, role, status, created_at')
+      .order('created_at', { ascending: true });
+
+    throwIfError(error);
+    return ((data ?? []) as ProfileRow[]).map(mapProfile);
+  }
+
+  async listAccountStudentCounts(): Promise<Record<string, number>> {
+    const { data, error } = await supabase.rpc(
+      'admin_list_account_student_counts'
     );
+    throwIfError(error);
 
-    if (!account || account.password !== password) {
-      return { ok: false, error: 'Invalid email or password.' };
+    const counts: Record<string, number> = {};
+    for (const row of (data ?? []) as AdminStudentCountRow[]) {
+      counts[row.teacher_id] = Number(row.student_count) || 0;
     }
-
-    if (account.status !== 'active') {
-      return {
-        ok: false,
-        error: 'This account is inactive. Contact an administrator to reactivate access.',
-      };
-    }
-
-    try {
-      localStorage.setItem(KEYS.currentUserId, account.id);
-    } catch {
-      // Ignore storage errors
-    }
-    return { ok: true, user: account };
+    return counts;
   }
 
-  signOut(): void {
-    try {
-      localStorage.removeItem(KEYS.currentUserId);
-    } catch {
-      // Ignore storage errors
-    }
-  }
-
-  createAccount(
-    input: CreateAccountInput
-  ): { ok: true; account: UserAccount } | { ok: false; error: string } {
+  async createAccount(input: CreateAccountInput): Promise<UserAccount> {
     const name = input.name.trim();
-    const email = input.email.trim().toLowerCase();
+    const username = normalizeUsername(input.username);
     const password = input.password;
 
-    if (!name || !email || !password) {
-      return { ok: false, error: 'Full name, email, and password are required.' };
+    if (!name || !username || !password) {
+      throw new Error('Full name, username, and password are required.');
     }
-    if (!email.includes('@')) {
-      return { ok: false, error: 'Please enter a valid email address.' };
+    if (!USERNAME_REGEX.test(username)) {
+      throw new Error(
+        "Username must be 3–32 characters, start with a letter or number, and contain only letters, numbers, '.', '_', or '-'."
+      );
     }
-    if (password.length < 4) {
-      return { ok: false, error: 'Password must be at least 4 characters.' };
-    }
-
-    const accounts = this.listAccounts();
-    if (accounts.some((a) => a.email.toLowerCase() === email)) {
-      return { ok: false, error: 'An account with this email already exists.' };
+    if (password.length < 6) {
+      throw new Error('Password must be at least 6 characters.');
     }
 
-    const created: UserAccount = {
-      id: createId('acc'),
+    const res = await this.callAdminAccounts<{ account: UserAccount }>({
+      action: 'createAccount',
+      username,
       name,
-      email,
       password,
       role: input.role,
-      status: 'active',
-      createdAt: new Date().toISOString(),
-    };
-
-    writeJson(KEYS.accounts, [...accounts, created]);
-    return { ok: true, account: created };
-  }
-
-  toggleAccountStatus(accountId: string): UserAccount[] {
-    const accounts = this.listAccounts();
-    const updated = accounts.map((acc) =>
-      acc.id === accountId
-        ? {
-            ...acc,
-            status:
-              acc.status === 'active'
-                ? ('inactive' as const)
-                : ('active' as const),
-          }
-        : acc
-    );
-    writeJson(KEYS.accounts, updated);
-    return updated;
-  }
-
-  listStudents(teacherId?: string): Student[] {
-    const all = readJson<Student[]>(KEYS.students, () => SEEDED_STUDENTS);
-    if (!teacherId) return all;
-    return all.filter((s) => s.teacherId === teacherId);
-  }
-
-  createStudent(teacherId: string, name: string): Student {
-    const all = this.listStudents();
-    const created: Student = {
-      id: createId('stu'),
-      teacherId,
-      name: name.trim(),
-      createdAt: new Date().toISOString(),
-    };
-    writeJson(KEYS.students, [...all, created]);
-    return created;
-  }
-
-  renameStudent(
-    studentId: string,
-    teacherId: string,
-    newName: string
-  ): Student | null {
-    const trimmed = newName.trim();
-    if (!trimmed) return null;
-    const all = this.listStudents();
-    let updatedStudent: Student | null = null;
-    const next = all.map((s) => {
-      if (s.id === studentId && s.teacherId === teacherId) {
-        updatedStudent = { ...s, name: trimmed };
-        return updatedStudent;
-      }
-      return s;
     });
-    writeJson(KEYS.students, next);
-    return updatedStudent;
+    return res.account;
   }
 
-  deleteStudent(studentId: string, teacherId: string): void {
-    const all = this.listStudents();
-    const next = all.filter(
-      (s) => !(s.id === studentId && s.teacherId === teacherId)
-    );
-    writeJson(KEYS.students, next);
+  async toggleAccountStatus(
+    userId: string,
+    nextStatus?: AccountStatus
+  ): Promise<UserAccount> {
+    let targetStatus = nextStatus;
+    if (!targetStatus) {
+      const { data: current, error } = await supabase
+        .from('profiles')
+        .select('status')
+        .eq('id', userId)
+        .maybeSingle<{ status: AccountStatus }>();
+      throwIfError(error);
+      if (!current) {
+        throw new Error('Account not found.');
+      }
+      targetStatus = current.status === 'active' ? 'inactive' : 'active';
+    }
+
+    const res = await this.callAdminAccounts<{ account: UserAccount }>({
+      action: 'toggleStatus',
+      userId,
+      status: targetStatus,
+    });
+    return res.account;
   }
 
-  listSessions(teacherId?: string): ObserveSession[] {
-    const all = readJson<ObserveSession[]>(KEYS.sessions, buildSeededSessions);
-    if (!teacherId) return all;
-    return all.filter((s) => s.teacherId === teacherId);
+  async resetPassword(userId: string, newPassword: string): Promise<void> {
+    if (newPassword.length < 6) {
+      throw new Error('New password must be at least 6 characters.');
+    }
+    await this.callAdminAccounts<{ ok: true }>({
+      action: 'resetPassword',
+      userId,
+      newPassword,
+    });
   }
 
-  saveSession(session: ObserveSession): ObserveSession {
-    const all = this.listSessions();
-    const next = [session, ...all.filter((s) => s.id !== session.id)];
-    writeJson(KEYS.sessions, next);
+  async listStudents(teacherId: string): Promise<Student[]> {
+    const { data, error } = await supabase
+      .from('students')
+      .select('id, teacher_id, name, created_at')
+      .eq('teacher_id', teacherId)
+      .order('created_at', { ascending: true });
+
+    throwIfError(error);
+    return ((data ?? []) as StudentRow[]).map(mapStudent);
+  }
+
+  async createStudent(teacherId: string, name: string): Promise<Student> {
+    const trimmed = name.trim();
+    if (!trimmed) {
+      throw new Error('Student name is required.');
+    }
+
+    const { data, error } = await supabase
+      .from('students')
+      .insert({ teacher_id: teacherId, name: trimmed })
+      .select('id, teacher_id, name, created_at')
+      .single<StudentRow>();
+
+    throwIfError(error);
+    if (!data) {
+      throw new Error('Failed to create student.');
+    }
+    return mapStudent(data);
+  }
+
+  async renameStudent(studentId: string, name: string): Promise<Student> {
+    const trimmed = name.trim();
+    if (!trimmed) {
+      throw new Error('Student name cannot be empty.');
+    }
+
+    const { data, error } = await supabase
+      .from('students')
+      .update({ name: trimmed })
+      .eq('id', studentId)
+      .select('id, teacher_id, name, created_at')
+      .single<StudentRow>();
+
+    throwIfError(error);
+    if (!data) {
+      throw new Error('Student not found.');
+    }
+    return mapStudent(data);
+  }
+
+  async deleteStudent(studentId: string): Promise<void> {
+    const { error } = await supabase
+      .from('students')
+      .delete()
+      .eq('id', studentId);
+
+    throwIfError(error);
+  }
+
+  async listSessions(teacherId: string): Promise<ObserveSession[]> {
+    const [sessionsRes, attemptsRes] = await Promise.all([
+      supabase
+        .from('scoring_sessions')
+        .select('id, teacher_id, title, student_ids, started_at, finished_at')
+        .eq('teacher_id', teacherId)
+        .order('started_at', { ascending: false }),
+      supabase
+        .from('scoring_attempts')
+        .select(
+          'id, session_id, teacher_id, student_id, question_number, status, entered_probe_flow, probe_event_count, effective_color, timestamp'
+        )
+        .eq('teacher_id', teacherId)
+        .order('timestamp', { ascending: true })
+        .order('question_number', { ascending: true }),
+    ]);
+
+    throwIfError(sessionsRes.error);
+    throwIfError(attemptsRes.error);
+
+    const attemptsBySession = new Map<string, Attempt[]>();
+    for (const row of (attemptsRes.data ?? []) as AttemptRow[]) {
+      const list = attemptsBySession.get(row.session_id) ?? [];
+      list.push(mapAttempt(row));
+      attemptsBySession.set(row.session_id, list);
+    }
+
+    return ((sessionsRes.data ?? []) as SessionRow[]).map((row) => ({
+      id: row.id,
+      teacherId: row.teacher_id,
+      title: row.title,
+      studentIds: row.student_ids ?? [],
+      startedAt: row.started_at,
+      finishedAt: row.finished_at,
+      attempts: attemptsBySession.get(row.id) ?? [],
+    }));
+  }
+
+  async saveSession(session: ObserveSession): Promise<ObserveSession> {
+    const { error: sessionErr } = await supabase
+      .from('scoring_sessions')
+      .insert({
+        id: session.id,
+        teacher_id: session.teacherId,
+        title: session.title,
+        student_ids: session.studentIds,
+        started_at: session.startedAt,
+        finished_at: session.finishedAt,
+      });
+
+    throwIfError(sessionErr);
+
+    if (session.attempts.length > 0) {
+      const attemptRows = session.attempts.map((a) => ({
+        id: a.id,
+        session_id: session.id,
+        teacher_id: session.teacherId,
+        student_id: a.studentId,
+        question_number: a.questionNumber,
+        status: a.status,
+        entered_probe_flow: a.enteredProbeFlow,
+        probe_event_count: Math.max(0, a.probeEventCount),
+        effective_color: a.effectiveColor,
+        timestamp: a.timestamp,
+      }));
+
+      const { error: attemptsErr } = await supabase
+        .from('scoring_attempts')
+        .insert(attemptRows);
+
+      if (attemptsErr) {
+        await supabase.from('scoring_sessions').delete().eq('id', session.id);
+        throwIfError(attemptsErr);
+      }
+    }
+
     return session;
   }
 
-  deleteSession(sessionId: string, teacherId: string): void {
-    const all = this.listSessions();
-    const next = all.filter(
-      (s) => !(s.id === sessionId && s.teacherId === teacherId)
-    );
-    writeJson(KEYS.sessions, next);
+  async deleteSession(sessionId: string): Promise<void> {
+    const { error } = await supabase
+      .from('scoring_sessions')
+      .delete()
+      .eq('id', sessionId);
+
+    throwIfError(error);
   }
 
   getAudioMuted(): boolean {
     try {
-      return localStorage.getItem(KEYS.audioMuted) === 'true';
+      return localStorage.getItem(AUDIO_MUTED_KEY) === 'true';
     } catch {
       return false;
     }
@@ -458,11 +562,11 @@ class LocalDataStore implements DataStore {
 
   setAudioMuted(muted: boolean): void {
     try {
-      localStorage.setItem(KEYS.audioMuted, String(muted));
+      localStorage.setItem(AUDIO_MUTED_KEY, String(muted));
     } catch {
       // Ignore storage errors
     }
   }
 }
 
-export const dataStore: DataStore = new LocalDataStore();
+export const dataStore: DataStore = new SupabaseDataStore();

@@ -1,66 +1,166 @@
-import React, { useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  KeyRound,
   Plus,
   Power,
   Shield,
   UserCheck,
+  X,
 } from 'lucide-react';
-import { Student, UserAccount, UserRole } from '../types/scoring';
-import { CreateAccountInput } from '../lib/data-store';
+import { UserAccount, UserRole } from '../types/scoring';
+import {
+  CreateAccountInput,
+  normalizeUsername,
+  USERNAME_REGEX,
+} from '../lib/data-store';
 
 interface AdminAccountsViewProps {
   currentUser: UserAccount;
   accounts: UserAccount[];
-  allStudents: Student[];
+  accountStudentCounts: Record<string, number>;
   onCreateAccount: (
     input: CreateAccountInput
-  ) => { ok: true; account: UserAccount } | { ok: false; error: string };
-  onToggleAccountStatus: (accountId: string) => void;
+  ) => Promise<{ ok: true; account: UserAccount } | { ok: false; error: string }>;
+  onToggleAccountStatus: (
+    accountId: string
+  ) => Promise<{ ok: true } | { ok: false; error: string }>;
+  onResetPassword: (
+    accountId: string,
+    newPassword: string
+  ) => Promise<{ ok: true } | { ok: false; error: string }>;
 }
 
 export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
   currentUser,
   accounts,
-  allStudents,
+  accountStudentCounts,
   onCreateAccount,
   onToggleAccountStatus,
+  onResetPassword,
 }) => {
   const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [role, setRole] = useState<UserRole>('teacher');
   const [formError, setFormError] = useState<string | null>(null);
   const [formSuccess, setFormSuccess] = useState<string | null>(null);
+  const [isCreating, setIsCreating] = useState(false);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
 
-  const studentCountByTeacher = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const stu of allStudents) {
-      map.set(stu.teacherId, (map.get(stu.teacherId) ?? 0) + 1);
-    }
-    return map;
-  }, [allStudents]);
+  // Reset Password modal state
+  const [resetTarget, setResetTarget] = useState<UserAccount | null>(null);
+  const [newPassword, setNewPassword] = useState('');
+  const [resetError, setResetError] = useState<string | null>(null);
+  const [isResetting, setIsResetting] = useState(false);
 
   const activeCount = accounts.filter((a) => a.status === 'active').length;
   const teacherCount = accounts.filter((a) => a.role === 'teacher').length;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isCreating) return;
     setFormError(null);
     setFormSuccess(null);
 
-    const res = onCreateAccount({ name, email, password, role });
-    if (!res.ok) {
-      setFormError(res.error);
+    const trimmedName = name.trim();
+    const normalizedUsername = normalizeUsername(username);
+
+    if (!trimmedName || !normalizedUsername || !password) {
+      setFormError('Full name, username, and password are required.');
       return;
     }
 
-    setName('');
-    setEmail('');
-    setPassword('');
-    setRole('teacher');
-    setFormSuccess(`Created ${res.account.role} account for ${res.account.name}.`);
+    if (!USERNAME_REGEX.test(normalizedUsername)) {
+      setFormError(
+        "Username must be 3–32 characters, start with a letter or number, and contain only letters, numbers, '.', '_', or '-'."
+      );
+      return;
+    }
+
+    if (password.length < 6) {
+      setFormError('Password must be at least 6 characters.');
+      return;
+    }
+
+    setIsCreating(true);
+    try {
+      const res = await onCreateAccount({
+        name: trimmedName,
+        username: normalizedUsername,
+        password,
+        role,
+      });
+      if (!res.ok) {
+        setFormError(res.error);
+        return;
+      }
+
+      setName('');
+      setUsername('');
+      setPassword('');
+      setRole('teacher');
+      setFormSuccess(
+        `Created ${res.account.role} account for ${res.account.name}.`
+      );
+    } finally {
+      setIsCreating(false);
+    }
+  };
+
+  const handleToggle = async (accountId: string) => {
+    if (togglingId) return;
+    setFormError(null);
+    setFormSuccess(null);
+    setTogglingId(accountId);
+    try {
+      const res = await onToggleAccountStatus(accountId);
+      if (!res.ok) {
+        setFormError(res.error);
+      }
+    } finally {
+      setTogglingId(null);
+    }
+  };
+
+  const openResetModal = (acc: UserAccount) => {
+    setResetTarget(acc);
+    setNewPassword('');
+    setResetError(null);
+  };
+
+  const closeResetModal = () => {
+    if (isResetting) return;
+    setResetTarget(null);
+    setNewPassword('');
+    setResetError(null);
+  };
+
+  const handleResetSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetTarget || isResetting) return;
+    setResetError(null);
+
+    if (newPassword.length < 6) {
+      setResetError('New password must be at least 6 characters.');
+      return;
+    }
+
+    setIsResetting(true);
+    try {
+      const res = await onResetPassword(resetTarget.id, newPassword);
+      if (!res.ok) {
+        setResetError(res.error);
+        return;
+      }
+      const targetName = resetTarget.name;
+      setResetTarget(null);
+      setNewPassword('');
+      setFormSuccess(`Updated password for ${targetName}.`);
+    } finally {
+      setIsResetting(false);
+    }
   };
 
   return (
@@ -96,9 +196,12 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
             </span>
           </div>
 
-          <form onSubmit={handleSubmit} className="p-4 space-y-3">
+          <form onSubmit={handleSubmit} noValidate className="p-4 space-y-3">
             {formError && (
-              <div className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+              <div
+                role="alert"
+                className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800"
+              >
                 <AlertCircle className="w-3.5 h-3.5 text-red-700 shrink-0" />
                 <span>{formError}</span>
               </div>
@@ -121,28 +224,32 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
                 <input
                   id="acct-name"
                   type="text"
-                  required
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="e.g. Marcus Lin"
+                  disabled={isCreating}
                   className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-red-700"
                 />
               </div>
 
               <div className="lg:col-span-3 space-y-1">
                 <label
-                  htmlFor="acct-email"
+                  htmlFor="acct-username"
                   className="block text-xs font-medium text-slate-700"
                 >
-                  Email
+                  Username
                 </label>
                 <input
-                  id="acct-email"
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="marcus@chunks.app"
+                  id="acct-username"
+                  type="text"
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  placeholder="e.g. marcus.lin"
+                  disabled={isCreating}
                   className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-red-700"
                 />
               </div>
@@ -157,10 +264,11 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
                 <input
                   id="acct-password"
                   type="password"
-                  required
+                  autoComplete="new-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Min 4 chars"
+                  placeholder="Min 6 chars"
+                  disabled={isCreating}
                   className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-red-700"
                 />
               </div>
@@ -176,6 +284,7 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
                   id="acct-role"
                   value={role}
                   onChange={(e) => setRole(e.target.value as UserRole)}
+                  disabled={isCreating}
                   className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:bg-white focus:border-red-700"
                 >
                   <option value="teacher">Teacher</option>
@@ -186,10 +295,11 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
               <div className="lg:col-span-2">
                 <button
                   type="submit"
-                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-red-700 hover:bg-red-800 text-xs font-semibold text-white transition-colors whitespace-nowrap"
+                  disabled={isCreating}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-red-700 hover:bg-red-800 disabled:opacity-50 disabled:cursor-not-allowed text-xs font-semibold text-white transition-colors whitespace-nowrap"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>Create Account</span>
+                  <span>{isCreating ? 'Creating...' : 'Create Account'}</span>
                 </button>
               </div>
             </div>
@@ -200,7 +310,7 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
         <section className="rounded-xl border border-slate-200/80 bg-white shadow-sm overflow-hidden">
           <div className="min-h-10 px-4 py-2.5 border-b border-slate-100 flex items-center justify-between">
             <h2 className="font-display text-sm font-semibold text-slate-900">
-              All Staff Accounts
+              Staff Directory
             </h2>
             <span className="font-mono text-xs text-slate-400 tabular-nums">
               {accounts.length} {accounts.length === 1 ? 'account' : 'accounts'}
@@ -212,7 +322,7 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
               <thead>
                 <tr className="border-b border-slate-100 bg-slate-50/70 text-[11px] font-semibold text-slate-500">
                   <th className="py-2.5 px-4">Name</th>
-                  <th className="py-2.5 px-3">Email</th>
+                  <th className="py-2.5 px-3">Username</th>
                   <th className="py-2.5 px-3">Role</th>
                   <th className="py-2.5 px-3">Status</th>
                   <th className="py-2.5 px-3 text-right">Students</th>
@@ -222,7 +332,8 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
               <tbody className="divide-y divide-slate-100 text-xs">
                 {accounts.map((acc) => {
                   const isSelf = acc.id === currentUser.id;
-                  const studentCount = studentCountByTeacher.get(acc.id) ?? 0;
+                  const studentCount = accountStudentCounts[acc.id] ?? 0;
+                  const isToggling = togglingId === acc.id;
 
                   return (
                     <tr
@@ -240,7 +351,7 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
                         </span>
                       </td>
                       <td className="py-3 px-3 font-mono text-slate-600 whitespace-nowrap">
-                        {acc.email}
+                        {acc.username}
                       </td>
                       <td className="py-3 px-3 whitespace-nowrap">
                         <span
@@ -266,35 +377,48 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
                               : 'text-slate-400'
                           }`}
                         >
-                          <span>{acc.status === 'active' ? 'Active' : 'Inactive'}</span>
+                          <span>
+                            {acc.status === 'active' ? 'Active' : 'Inactive'}
+                          </span>
                         </span>
                       </td>
                       <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700">
                         {studentCount}
                       </td>
                       <td className="py-3 px-4 text-right whitespace-nowrap">
-                        {isSelf ? (
-                          <span className="text-[11px] text-slate-400">
-                            Current session
-                          </span>
-                        ) : (
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          {isSelf ? (
+                            <span className="text-[11px] text-slate-400 mr-1">
+                              Current session
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={isToggling}
+                              onClick={() => void handleToggle(acc.id)}
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors disabled:opacity-50 ${
+                                acc.status === 'active'
+                                  ? 'border-slate-200 bg-white text-slate-700 hover:border-red-200 hover:bg-red-50 hover:text-red-800'
+                                  : 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                              }`}
+                            >
+                              <Power className="w-3 h-3" />
+                              <span>
+                                {acc.status === 'active'
+                                  ? 'Set Inactive'
+                                  : 'Set Active'}
+                              </span>
+                            </button>
+                          )}
                           <button
                             type="button"
-                            onClick={() => onToggleAccountStatus(acc.id)}
-                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors ${
-                              acc.status === 'active'
-                                ? 'border-slate-200 bg-white text-slate-700 hover:border-red-200 hover:bg-red-50 hover:text-red-800'
-                                : 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                            }`}
+                            onClick={() => openResetModal(acc)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 hover:text-slate-900 text-[11px] font-semibold transition-colors"
                           >
-                            <Power className="w-3 h-3" />
-                            <span>
-                              {acc.status === 'active'
-                                ? 'Set Inactive'
-                                : 'Set Active'}
-                            </span>
+                            <KeyRound className="w-3 h-3 text-slate-500" />
+                            <span>Reset Password</span>
                           </button>
-                        )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -304,6 +428,98 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
           </div>
         </section>
       </div>
+
+      {/* Reset Password Modal */}
+      {resetTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="reset-password-title"
+          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={closeResetModal}
+        >
+          <div
+            className="w-full max-w-sm rounded-xl border border-slate-200 bg-white shadow-xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h2
+                  id="reset-password-title"
+                  className="font-display text-sm font-semibold text-slate-900 truncate"
+                >
+                  Reset Password
+                </h2>
+                <p className="text-[11px] text-slate-500 truncate">
+                  {resetTarget.name} ({resetTarget.username})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={closeResetModal}
+                aria-label="Close"
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleResetSubmit}
+              noValidate
+              className="p-4 space-y-3"
+            >
+              {resetError && (
+                <div
+                  role="alert"
+                  className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800"
+                >
+                  <AlertCircle className="w-3.5 h-3.5 text-red-700 shrink-0" />
+                  <span>{resetError}</span>
+                </div>
+              )}
+
+              <div className="space-y-1">
+                <label
+                  htmlFor="reset-password-input"
+                  className="block text-xs font-medium text-slate-700"
+                >
+                  New Password
+                </label>
+                <input
+                  id="reset-password-input"
+                  type="password"
+                  autoComplete="new-password"
+                  autoFocus
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="Min 6 chars"
+                  disabled={isResetting}
+                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-red-700"
+                />
+              </div>
+
+              <div className="pt-2 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={isResetting}
+                  onClick={closeResetModal}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isResetting}
+                  className="px-3.5 py-1.5 rounded-lg bg-red-700 hover:bg-red-800 disabled:opacity-50 text-xs font-semibold text-white"
+                >
+                  {isResetting ? 'Saving...' : 'Save Password'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

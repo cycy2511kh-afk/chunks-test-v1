@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AdminNavView,
   ObserveSession,
@@ -15,8 +15,8 @@ import {
 } from './types/scoring';
 import {
   CreateAccountInput,
-  createId,
   dataStore,
+  isAuthInvalidError,
 } from './lib/data-store';
 import { LoginScreen } from './components/LoginScreen';
 import { Topbar } from './components/Topbar';
@@ -35,27 +35,20 @@ import {
 import { AnalysisView } from './components/AnalysisView';
 
 export default function App() {
-  const [currentUser, setCurrentUser] = useState<UserAccount | null>(() =>
-    dataStore.getCurrentUser()
-  );
-  const [accounts, setAccounts] = useState<UserAccount[]>(() =>
-    dataStore.listAccounts()
-  );
-  const [allStudents, setAllStudents] = useState<Student[]>(() =>
-    dataStore.listStudents()
-  );
-  const [allSessions, setAllSessions] = useState<ObserveSession[]>(() =>
-    dataStore.listSessions()
-  );
+  const [isInitializing, setIsInitializing] = useState(true);
+  const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
+  const [accounts, setAccounts] = useState<UserAccount[]>([]);
+  const [accountStudentCounts, setAccountStudentCounts] = useState<
+    Record<string, number>
+  >({});
+  const [allStudents, setAllStudents] = useState<Student[]>([]);
+  const [allSessions, setAllSessions] = useState<ObserveSession[]>([]);
   const [audioMuted, setAudioMuted] = useState<boolean>(() =>
     dataStore.getAudioMuted()
   );
 
   // Navigation state
-  const [workspace, setWorkspace] = useState<WorkspaceRole>(() => {
-    const user = dataStore.getCurrentUser();
-    return user?.role === 'admin' ? 'admin' : 'teacher';
-  });
+  const [workspace, setWorkspace] = useState<WorkspaceRole>('teacher');
   const [adminView, setAdminView] = useState<AdminNavView>('accounts');
   const [teacherView, setTeacherView] = useState<TeacherNavView>('students');
 
@@ -71,6 +64,95 @@ export default function App() {
   const [analysisTimeScope, setAnalysisTimeScope] = useState<TimeScope>('all');
   const [analysisSessionId, setAnalysisSessionId] = useState<string>('');
 
+  const resetSessionState = useCallback(() => {
+    setCurrentUser(null);
+    setAccounts([]);
+    setAccountStudentCounts({});
+    setAllStudents([]);
+    setAllSessions([]);
+    setActiveSession(null);
+    setWorkspace('teacher');
+    setAdminView('accounts');
+    setTeacherView('students');
+    setAnalysisStudentId('all');
+    setAnalysisTimeScope('all');
+    setAnalysisSessionId('');
+  }, []);
+
+  const hydrateUserWorkspace = useCallback(async (user: UserAccount) => {
+    const [students, sessions, adminData] = await Promise.all([
+      dataStore.listStudents(user.id),
+      dataStore.listSessions(user.id),
+      user.role === 'admin'
+        ? Promise.all([
+            dataStore.listAccounts(),
+            dataStore.listAccountStudentCounts(),
+          ])
+        : Promise.resolve([[], {}] as [UserAccount[], Record<string, number>]),
+    ]);
+
+    setCurrentUser(user);
+    setAllStudents(students);
+    setAllSessions(sessions);
+    setAccounts(adminData[0]);
+    setAccountStudentCounts(adminData[1]);
+    setWorkspace(user.role === 'admin' ? 'admin' : 'teacher');
+    setAdminView('accounts');
+    setTeacherView('students');
+    setAnalysisStudentId('all');
+    setAnalysisTimeScope('all');
+    setAnalysisSessionId('');
+    setActiveSession(null);
+  }, []);
+
+  const verifyOrEvictOnAuthError = useCallback(
+    async (err: unknown) => {
+      if (!isAuthInvalidError(err)) return;
+      const active = await dataStore.restoreSession().catch(() => null);
+      if (!active) {
+        await dataStore.signOut().catch(() => undefined);
+        resetSessionState();
+      }
+    },
+    [resetSessionState]
+  );
+
+  const refreshAdminSnapshot = useCallback(async () => {
+    const [nextAccounts, nextCounts] = await Promise.all([
+      dataStore.listAccounts(),
+      dataStore.listAccountStudentCounts(),
+    ]);
+    setAccounts(nextAccounts);
+    setAccountStudentCounts(nextCounts);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const user = await dataStore.restoreSession();
+        if (!active) return;
+        if (user) {
+          await hydrateUserWorkspace(user);
+        } else {
+          resetSessionState();
+        }
+      } catch {
+        if (!active) return;
+        await dataStore.signOut().catch(() => undefined);
+        resetSessionState();
+      } finally {
+        if (active) {
+          setIsInitializing(false);
+        }
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [hydrateUserWorkspace, resetSessionState]);
+
   // Teacher-scoped data strictly filtered by currentUser.id
   const teacherStudents = useMemo(() => {
     if (!currentUser) return [];
@@ -83,83 +165,176 @@ export default function App() {
   }, [allSessions, currentUser]);
 
   const handleSignIn = useCallback(
-    (email: string, password: string) => {
-      const result = dataStore.signIn(email, password);
-      if (!result.ok) {
-        return result;
+    async (
+      username: string,
+      password: string
+    ): Promise<{ ok: true } | { ok: false; error: string }> => {
+      try {
+        const user = await dataStore.signIn(username, password);
+        await hydrateUserWorkspace(user);
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Unable to sign in. Please try again.',
+        };
       }
-      setCurrentUser(result.user);
-      setAccounts(dataStore.listAccounts());
-      setAllStudents(dataStore.listStudents());
-      setAllSessions(dataStore.listSessions());
-      setWorkspace(result.user.role === 'admin' ? 'admin' : 'teacher');
-      setAdminView('accounts');
-      setTeacherView('students');
-      setAnalysisStudentId('all');
-      setAnalysisTimeScope('all');
-      setAnalysisSessionId('');
-      setActiveSession(null);
-      return { ok: true as const };
     },
-    []
+    [hydrateUserWorkspace]
   );
 
-  const handleSignOut = useCallback(() => {
-    dataStore.signOut();
-    setCurrentUser(null);
-    setActiveSession(null);
-  }, []);
+  const handleSignOut = useCallback(async () => {
+    await dataStore.signOut().catch(() => undefined);
+    resetSessionState();
+  }, [resetSessionState]);
 
   const handleSelectWorkspace = useCallback(
     (next: WorkspaceRole) => {
       if (next === 'admin' && currentUser?.role !== 'admin') return;
       setWorkspace(next);
+      if (next === 'admin' && currentUser?.role === 'admin') {
+        void refreshAdminSnapshot().catch((err) => {
+          void verifyOrEvictOnAuthError(err);
+        });
+      }
     },
-    [currentUser]
+    [currentUser, refreshAdminSnapshot, verifyOrEvictOnAuthError]
   );
 
   // Admin account handlers
-  const handleCreateAccount = useCallback((input: CreateAccountInput) => {
-    const res = dataStore.createAccount(input);
-    if (res.ok) {
-      setAccounts(dataStore.listAccounts());
-    }
-    return res;
-  }, []);
+  const handleCreateAccount = useCallback(
+    async (
+      input: CreateAccountInput
+    ): Promise<
+      { ok: true; account: UserAccount } | { ok: false; error: string }
+    > => {
+      try {
+        const created = await dataStore.createAccount(input);
+        await refreshAdminSnapshot();
+        return { ok: true, account: created };
+      } catch (err) {
+        await verifyOrEvictOnAuthError(err);
+        return {
+          ok: false,
+          error:
+            err instanceof Error ? err.message : 'Failed to create account.',
+        };
+      }
+    },
+    [refreshAdminSnapshot, verifyOrEvictOnAuthError]
+  );
 
-  const handleToggleAccountStatus = useCallback((accountId: string) => {
-    const updated = dataStore.toggleAccountStatus(accountId);
-    setAccounts(updated);
-  }, []);
+  const handleToggleAccountStatus = useCallback(
+    async (
+      accountId: string
+    ): Promise<{ ok: true } | { ok: false; error: string }> => {
+      try {
+        const target = accounts.find((a) => a.id === accountId);
+        const nextStatus =
+          target?.status === 'active'
+            ? ('inactive' as const)
+            : ('active' as const);
+        const updated = await dataStore.toggleAccountStatus(
+          accountId,
+          nextStatus
+        );
+        setAccounts((prev) =>
+          prev.map((acc) => (acc.id === updated.id ? updated : acc))
+        );
+        return { ok: true };
+      } catch (err) {
+        await verifyOrEvictOnAuthError(err);
+        return {
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Failed to update account status.',
+        };
+      }
+    },
+    [accounts, verifyOrEvictOnAuthError]
+  );
+
+  const handleResetPassword = useCallback(
+    async (
+      accountId: string,
+      newPassword: string
+    ): Promise<{ ok: true } | { ok: false; error: string }> => {
+      try {
+        await dataStore.resetPassword(accountId, newPassword);
+        return { ok: true };
+      } catch (err) {
+        await verifyOrEvictOnAuthError(err);
+        return {
+          ok: false,
+          error:
+            err instanceof Error ? err.message : 'Failed to reset password.',
+        };
+      }
+    },
+    [verifyOrEvictOnAuthError]
+  );
 
   // Teacher-scoped student handlers
   const handleCreateStudent = useCallback(
-    (name: string): Student | null => {
+    async (name: string): Promise<Student | null> => {
       if (!currentUser || !name.trim()) return null;
-      const created = dataStore.createStudent(currentUser.id, name);
-      setAllStudents(dataStore.listStudents());
-      return created;
+      try {
+        const created = await dataStore.createStudent(currentUser.id, name);
+        const nextStudents = await dataStore.listStudents(currentUser.id);
+        setAllStudents(nextStudents);
+        if (currentUser.role === 'admin') {
+          void refreshAdminSnapshot().catch(() => undefined);
+        }
+        return created;
+      } catch (err) {
+        await verifyOrEvictOnAuthError(err);
+        throw err;
+      }
     },
-    [currentUser]
+    [currentUser, refreshAdminSnapshot, verifyOrEvictOnAuthError]
   );
 
   const handleRenameStudent = useCallback(
-    (studentId: string, newName: string) => {
+    async (studentId: string, newName: string) => {
       if (!currentUser) return;
-      dataStore.renameStudent(studentId, currentUser.id, newName);
-      setAllStudents(dataStore.listStudents());
+      try {
+        await dataStore.renameStudent(studentId, newName);
+        const nextStudents = await dataStore.listStudents(currentUser.id);
+        setAllStudents(nextStudents);
+      } catch (err) {
+        await verifyOrEvictOnAuthError(err);
+        throw err;
+      }
     },
-    [currentUser]
+    [currentUser, verifyOrEvictOnAuthError]
   );
 
   const handleDeleteStudent = useCallback(
-    (studentId: string) => {
+    async (studentId: string) => {
       if (!currentUser) return;
-      dataStore.deleteStudent(studentId, currentUser.id);
-      setAllStudents(dataStore.listStudents());
-      setAnalysisStudentId((prev) => (prev === studentId ? 'all' : prev));
+      try {
+        await dataStore.deleteStudent(studentId);
+        const [nextStudents, nextSessions] = await Promise.all([
+          dataStore.listStudents(currentUser.id),
+          dataStore.listSessions(currentUser.id),
+        ]);
+        setAllStudents(nextStudents);
+        setAllSessions(nextSessions);
+        setAnalysisStudentId((prev) => (prev === studentId ? 'all' : prev));
+        if (currentUser.role === 'admin') {
+          void refreshAdminSnapshot().catch(() => undefined);
+        }
+      } catch (err) {
+        await verifyOrEvictOnAuthError(err);
+        throw err;
+      }
     },
-    [currentUser]
+    [currentUser, refreshAdminSnapshot, verifyOrEvictOnAuthError]
   );
 
   // Start full-screen Dark Live Observe
@@ -179,7 +354,7 @@ export default function App() {
       }
 
       setActiveSession({
-        id: createId('ses'),
+        id: crypto.randomUUID(),
         teacherId: currentUser.id,
         title: title.trim() || `Day ${teacherSessions.length + 1}`,
         studentIds: ownedIds,
@@ -220,8 +395,8 @@ export default function App() {
     []
   );
 
-  const handleFinishAndSave = useCallback(() => {
-    if (!activeSession) return;
+  const handleFinishAndSave = useCallback(async () => {
+    if (!activeSession || !currentUser) return;
     const finalizedAttempts = activeSession.attempts.filter(
       (a) => a.status === 'finalized'
     );
@@ -237,36 +412,48 @@ export default function App() {
       attempts: finalizedAttempts,
     };
 
-    dataStore.saveSession(savedSession);
-    setAllSessions(dataStore.listSessions());
+    try {
+      await dataStore.saveSession(savedSession);
+      const nextSessions = await dataStore.listSessions(currentUser.id);
+      setAllSessions(nextSessions);
 
-    const targetStudentId =
-      activeSession.studentIds.length === 1
-        ? activeSession.studentIds[0]
-        : activeSession.studentIds[activeSession.activeStudentIndex] ??
-          activeSession.studentIds[0] ??
-          'all';
+      const targetStudentId =
+        activeSession.studentIds.length === 1
+          ? activeSession.studentIds[0]
+          : activeSession.studentIds[activeSession.activeStudentIndex] ??
+            activeSession.studentIds[0] ??
+            'all';
 
-    setWorkspace('teacher');
-    setTeacherView('analysis');
-    setAnalysisStudentId(targetStudentId);
-    setAnalysisTimeScope('single');
-    setAnalysisSessionId(savedSession.id);
-    setActiveSession(null);
-  }, [activeSession]);
+      setWorkspace('teacher');
+      setTeacherView('analysis');
+      setAnalysisStudentId(targetStudentId);
+      setAnalysisTimeScope('single');
+      setAnalysisSessionId(savedSession.id);
+      setActiveSession(null);
+    } catch (err) {
+      await verifyOrEvictOnAuthError(err);
+      throw err;
+    }
+  }, [activeSession, currentUser, verifyOrEvictOnAuthError]);
 
   const handleDiscardSession = useCallback(() => {
     setActiveSession(null);
   }, []);
 
   const handleDeleteSession = useCallback(
-    (sessionId: string) => {
+    async (sessionId: string) => {
       if (!currentUser) return;
-      dataStore.deleteSession(sessionId, currentUser.id);
-      setAllSessions(dataStore.listSessions());
-      setAnalysisSessionId((prev) => (prev === sessionId ? '' : prev));
+      try {
+        await dataStore.deleteSession(sessionId);
+        const nextSessions = await dataStore.listSessions(currentUser.id);
+        setAllSessions(nextSessions);
+        setAnalysisSessionId((prev) => (prev === sessionId ? '' : prev));
+      } catch (err) {
+        await verifyOrEvictOnAuthError(err);
+        throw err;
+      }
     },
-    [currentUser]
+    [currentUser, verifyOrEvictOnAuthError]
   );
 
   const handleToggleAudioMuted = useCallback(() => {
@@ -276,6 +463,24 @@ export default function App() {
       return next;
     });
   }, []);
+
+  // Session restoration guard (prevents login screen flash on reload)
+  if (isInitializing) {
+    return (
+      <div
+        role="status"
+        aria-live="polite"
+        className="min-h-screen w-full bg-slate-50 flex flex-col items-center justify-center gap-3 px-4"
+      >
+        <div className="h-10 w-10 rounded-xl bg-red-700 font-display text-sm font-bold text-white flex items-center justify-center shadow-sm animate-pulse">
+          C
+        </div>
+        <div className="text-xs font-medium text-slate-500">
+          Restoring session...
+        </div>
+      </div>
+    );
+  }
 
   // Unauthenticated -> Login Screen
   if (!currentUser) {
@@ -307,7 +512,7 @@ export default function App() {
         workspace={effectiveWorkspace}
         onSelectWorkspace={handleSelectWorkspace}
         syncMode={dataStore.mode}
-        onSignOut={handleSignOut}
+        onSignOut={() => void handleSignOut()}
       />
 
       <MobileSubNavBar
@@ -338,9 +543,10 @@ export default function App() {
           <AdminAccountsView
             currentUser={currentUser}
             accounts={accounts}
-            allStudents={allStudents}
+            accountStudentCounts={accountStudentCounts}
             onCreateAccount={handleCreateAccount}
             onToggleAccountStatus={handleToggleAccountStatus}
+            onResetPassword={handleResetPassword}
           />
         ) : teacherView === 'students' ? (
           <MyStudentsView
