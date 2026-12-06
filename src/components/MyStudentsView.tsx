@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  AlertCircle,
   BarChart3,
   Check,
   Pencil,
@@ -20,9 +21,9 @@ import {
 interface MyStudentsViewProps {
   students: Student[];
   sessions: ObserveSession[];
-  onCreateStudent: (name: string) => Student | null;
-  onRenameStudent: (studentId: string, newName: string) => void;
-  onDeleteStudent: (studentId: string) => void;
+  onCreateStudent: (name: string) => Promise<Student | null>;
+  onRenameStudent: (studentId: string, newName: string) => Promise<void>;
+  onDeleteStudent: (studentId: string) => Promise<void>;
   onScoreLiveStudent: (studentId: string) => void;
   onOpenStudentAnalysis: (studentId: string) => void;
 }
@@ -40,27 +41,59 @@ export const MyStudentsView: React.FC<MyStudentsViewProps> = ({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [isCreating, setIsCreating] = useState(false);
+  const [savingStudentId, setSavingStudentId] = useState<string | null>(null);
+  const [deletingStudentId, setDeletingStudentId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
-  const handleAdd = (e: React.FormEvent) => {
+  const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newName.trim()) return;
-    onCreateStudent(newName.trim());
-    setNewName('');
+    const trimmed = newName.trim();
+    if (!trimmed || isCreating) return;
+    setActionError(null);
+    setIsCreating(true);
+    try {
+      const created = await onCreateStudent(trimmed);
+      if (created) {
+        setNewName('');
+      }
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Failed to create student.'
+      );
+    } finally {
+      setIsCreating(false);
+    }
   };
 
   const startEdit = (student: Student) => {
     setEditingId(student.id);
     setEditingName(student.name);
     setConfirmDeleteId(null);
+    setActionError(null);
   };
 
-  const saveEdit = (studentId: string) => {
+  const saveEdit = async (studentId: string) => {
     const trimmed = editingName.trim();
-    if (trimmed) {
-      onRenameStudent(studentId, trimmed);
+    if (!trimmed) {
+      setEditingId(null);
+      setEditingName('');
+      return;
     }
-    setEditingId(null);
-    setEditingName('');
+    if (savingStudentId) return;
+    setActionError(null);
+    setSavingStudentId(studentId);
+    try {
+      await onRenameStudent(studentId, trimmed);
+      setEditingId(null);
+      setEditingName('');
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Failed to rename student.'
+      );
+    } finally {
+      setSavingStudentId(null);
+    }
   };
 
   const getStudentSummary = (studentId: string) => {
@@ -144,14 +177,24 @@ export const MyStudentsView: React.FC<MyStudentsViewProps> = ({
             </div>
             <button
               type="submit"
-              disabled={!newName.trim()}
+              disabled={!newName.trim() || isCreating}
               className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-red-700 hover:bg-red-800 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-semibold text-white transition-colors whitespace-nowrap"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>Add Student</span>
+              <span>{isCreating ? 'Adding...' : 'Add Student'}</span>
             </button>
           </form>
         </section>
+
+        {actionError && (
+          <div
+            role="alert"
+            className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-800"
+          >
+            <AlertCircle className="w-4 h-4 text-red-700 shrink-0" />
+            <span>{actionError}</span>
+          </div>
+        )}
 
         {/* Student Roster Cards with RFC, %c, and Mini 7-Color Spectrum Bar */}
         <section className="rounded-xl border border-slate-200/80 bg-white shadow-sm overflow-hidden">
@@ -221,17 +264,19 @@ export const MyStudentsView: React.FC<MyStudentsViewProps> = ({
                               />
                               <button
                                 type="button"
-                                onClick={() => saveEdit(student.id)}
+                                disabled={savingStudentId === student.id}
+                                onClick={() => void saveEdit(student.id)}
                                 aria-label="Save student name"
-                                className="p-1.5 rounded-md bg-red-700 text-white hover:bg-red-800"
+                                className="p-1.5 rounded-md bg-red-700 text-white hover:bg-red-800 disabled:opacity-50"
                               >
                                 <Check className="w-3.5 h-3.5" />
                               </button>
                               <button
                                 type="button"
+                                disabled={savingStudentId === student.id}
                                 onClick={() => setEditingId(null)}
                                 aria-label="Cancel rename"
-                                className="p-1.5 rounded-md text-slate-500 hover:bg-slate-100"
+                                className="p-1.5 rounded-md text-slate-500 hover:bg-slate-100 disabled:opacity-50"
                               >
                                 <X className="w-3.5 h-3.5" />
                               </button>
@@ -301,18 +346,34 @@ export const MyStudentsView: React.FC<MyStudentsViewProps> = ({
                           <span className="inline-flex items-center gap-1.5">
                             <button
                               type="button"
-                              onClick={() => {
-                                onDeleteStudent(student.id);
-                                setConfirmDeleteId(null);
+                              disabled={deletingStudentId === student.id}
+                              onClick={async () => {
+                                setActionError(null);
+                                setDeletingStudentId(student.id);
+                                try {
+                                  await onDeleteStudent(student.id);
+                                  setConfirmDeleteId(null);
+                                } catch (err) {
+                                  setActionError(
+                                    err instanceof Error
+                                      ? err.message
+                                      : 'Failed to delete student.'
+                                  );
+                                } finally {
+                                  setDeletingStudentId(null);
+                                }
                               }}
-                              className="px-2.5 py-1.5 rounded-lg bg-red-700 text-white text-[11px] font-semibold hover:bg-red-800"
+                              className="px-2.5 py-1.5 rounded-lg bg-red-700 text-white text-[11px] font-semibold hover:bg-red-800 disabled:opacity-50"
                             >
-                              Confirm Delete
+                              {deletingStudentId === student.id
+                                ? 'Deleting...'
+                                : 'Confirm Delete'}
                             </button>
                             <button
                               type="button"
+                              disabled={deletingStudentId === student.id}
                               onClick={() => setConfirmDeleteId(null)}
-                              className="px-2 py-1.5 text-[11px] font-medium text-slate-600 hover:text-slate-900"
+                              className="px-2 py-1.5 text-[11px] font-medium text-slate-600 hover:text-slate-900 disabled:opacity-50"
                             >
                               Cancel
                             </button>

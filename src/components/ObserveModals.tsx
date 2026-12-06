@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
+  AlertCircle,
   AlertTriangle,
   CheckCircle2,
   Grid3X3,
@@ -433,7 +434,7 @@ interface SessionSummaryModalProps {
   title: string;
   students: Student[];
   attempts: Attempt[];
-  onSaveAndViewAnalysis: () => void;
+  onSaveAndViewAnalysis: () => Promise<void> | void;
   onDiscardSession: () => void;
   onClose: () => void;
 }
@@ -446,18 +447,47 @@ export const SessionSummaryModal: React.FC<SessionSummaryModalProps> = ({
   onDiscardSession,
   onClose,
 }) => {
+  const [isSaving, setIsSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const overall = computeMetrics(attempts);
   const openProbes = attempts.filter((a) => a.status === 'probe_open');
+
+  const handleSave = async () => {
+    if (isSaving || overall.finalizedCount === 0) return;
+    setSaveError(null);
+    setIsSaving(true);
+    try {
+      await onSaveAndViewAnalysis();
+    } catch (err) {
+      setSaveError(
+        err instanceof Error
+          ? err.message
+          : 'Failed to save session. Please try again.'
+      );
+      setIsSaving(false);
+    }
+  };
 
   return (
     <ModalBackdrop
       title="Session Summary"
       subtitle={`${title} · ${students.map((s) => s.name).join(' & ')}`}
       icon={<CheckCircle2 className="w-4 h-4 text-emerald-400" />}
-      onClose={onClose}
+      onClose={() => {
+        if (!isSaving) onClose();
+      }}
       maxWidthClass="max-w-2xl"
     >
       <div className="space-y-5">
+        {saveError && (
+          <div
+            role="alert"
+            className="flex items-start gap-2.5 p-3.5 rounded-xl bg-red-500/15 border border-red-400/30 text-red-200 text-xs"
+          >
+            <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+            <span>{saveError}</span>
+          </div>
+        )}
         {openProbes.length > 0 && (
           <div className="flex items-start gap-3 p-3.5 rounded-xl bg-amber-500/15 border border-amber-400/30 text-amber-200">
             <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
@@ -579,8 +609,9 @@ export const SessionSummaryModal: React.FC<SessionSummaryModalProps> = ({
         <div className="pt-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-3">
           <button
             type="button"
+            disabled={isSaving}
             onClick={onDiscardSession}
-            className="px-3.5 py-2 text-xs font-medium text-red-400 hover:bg-red-500/10 rounded-xl transition-colors"
+            className="px-3.5 py-2 text-xs font-medium text-red-400 hover:bg-red-500/10 disabled:opacity-40 rounded-xl transition-colors"
           >
             Discard &amp; Exit
           </button>
@@ -588,18 +619,19 @@ export const SessionSummaryModal: React.FC<SessionSummaryModalProps> = ({
           <div className="flex items-center gap-2">
             <button
               type="button"
+              disabled={isSaving}
               onClick={onClose}
-              className="px-3.5 py-2 text-xs font-medium text-slate-200 bg-white/5 border border-white/10 hover:bg-white/10 rounded-xl transition-colors"
+              className="px-3.5 py-2 text-xs font-medium text-slate-200 bg-white/5 border border-white/10 hover:bg-white/10 disabled:opacity-40 rounded-xl transition-colors"
             >
               {openProbes.length > 0 ? 'Go Back' : 'Resume'}
             </button>
             <button
               type="button"
-              disabled={overall.finalizedCount === 0}
-              onClick={onSaveAndViewAnalysis}
+              disabled={overall.finalizedCount === 0 || isSaving}
+              onClick={handleSave}
               className="px-4 py-2 text-xs font-semibold text-white bg-gradient-to-r from-emerald-600 to-teal-600 hover:brightness-110 disabled:opacity-40 disabled:cursor-not-allowed rounded-xl transition-all whitespace-nowrap"
             >
-              Finish &amp; Save
+              {isSaving ? 'Saving...' : 'Finish & Save'}
             </button>
           </div>
         </div>

@@ -19,7 +19,6 @@ import {
   getAttemptChunkDepth,
   SPECTRUM_META,
 } from '../lib/metrics';
-import { createId } from '../lib/data-store';
 import { playColorClick } from '../lib/color-audio';
 import { ConfettiBurst } from './ConfettiBurst';
 import {
@@ -47,7 +46,7 @@ interface LiveObserveBoardProps {
   audioMuted: boolean;
   onToggleAudioMuted: () => void;
   onUpdateSession: (updater: (prev: ActiveLiveSession) => ActiveLiveSession) => void;
-  onFinishAndSave: () => void;
+  onFinishAndSave: () => Promise<void> | void;
   onDiscardSession: () => void;
 }
 
@@ -286,7 +285,7 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                 id:
                   existingIdx >= 0
                     ? prev.attempts[existingIdx].id
-                    : createId('att'),
+                    : crypto.randomUUID(),
                 sessionId: prev.id,
                 studentId,
                 questionNumber: qNum,
@@ -300,7 +299,7 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                 id:
                   existingIdx >= 0
                     ? prev.attempts[existingIdx].id
-                    : createId('att'),
+                    : crypto.randomUUID(),
                 sessionId: prev.id,
                 studentId,
                 questionNumber: qNum,
@@ -1164,9 +1163,9 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
           title={session.title}
           students={selectedStudents}
           attempts={session.attempts}
-          onSaveAndViewAnalysis={() => {
+          onSaveAndViewAnalysis={async () => {
+            await onFinishAndSave();
             setShowSummary(false);
-            onFinishAndSave();
           }}
           onDiscardSession={() => {
             setShowSummary(false);

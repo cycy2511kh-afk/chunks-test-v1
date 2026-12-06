@@ -14,7 +14,7 @@ import { computeMetrics, formatNum, SPECTRUM_META } from '../lib/metrics';
 interface SessionLauncherProps {
   students: Student[];
   sessions: ObserveSession[];
-  onAddStudent: (name: string) => Student | null;
+  onAddStudent: (name: string) => Promise<Student | null>;
   onStartSession: (studentIds: string[], title: string) => void;
 }
 
@@ -33,6 +33,8 @@ export const SessionLauncher: React.FC<SessionLauncherProps> = ({
     return `Day ${nextDay}`;
   });
   const [newStudentName, setNewStudentName] = useState('');
+  const [isAddingStudent, setIsAddingStudent] = useState(false);
+  const [addError, setAddError] = useState<string | null>(null);
   const [selectionHint, setSelectionHint] = useState<string | null>(null);
 
   // Keep selectedIds valid when switching teacher accounts or deleting students
@@ -65,14 +67,26 @@ export const SessionLauncher: React.FC<SessionLauncherProps> = ({
     });
   };
 
-  const handleAddStudent = (e: React.FormEvent) => {
+  const handleAddStudent = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = newStudentName.trim();
-    if (!trimmed) return;
-    const created = onAddStudent(trimmed);
-    setNewStudentName('');
-    if (created && selectedIds.length < 2) {
-      setSelectedIds((prev) => [...prev, created.id]);
+    if (!trimmed || isAddingStudent) return;
+    setAddError(null);
+    setIsAddingStudent(true);
+    try {
+      const created = await onAddStudent(trimmed);
+      setNewStudentName('');
+      if (created && selectedIds.length < 2) {
+        setSelectedIds((prev) =>
+          prev.includes(created.id) ? prev : [...prev, created.id]
+        );
+      }
+    } catch (err) {
+      setAddError(
+        err instanceof Error ? err.message : 'Failed to add student.'
+      );
+    } finally {
+      setIsAddingStudent(false);
     }
   };
 
@@ -345,13 +359,21 @@ export const SessionLauncher: React.FC<SessionLauncherProps> = ({
                 <button
                   type="button"
                   onClick={handleAddStudent}
-                  disabled={!newStudentName.trim()}
+                  disabled={!newStudentName.trim() || isAddingStudent}
                   className="inline-flex items-center justify-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>Add Student</span>
+                  <span>{isAddingStudent ? 'Adding...' : 'Add Student'}</span>
                 </button>
               </div>
+              {addError && (
+                <div
+                  role="alert"
+                  className="text-xs text-red-800 bg-red-50 border border-red-200 rounded-lg px-3 py-2"
+                >
+                  {addError}
+                </div>
+              )}
             </div>
           </section>
 

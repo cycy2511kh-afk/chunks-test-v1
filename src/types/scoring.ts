@@ -27,9 +27,8 @@ export type TeacherNavView = 'students' | 'live' | 'analysis';
 
 export interface UserAccount {
   id: string;
+  username: string;
   name: string;
-  email: string;
-  password: string;
   role: UserRole;
   status: AccountStatus;
   createdAt: string;
@@ -83,12 +82,18 @@ export interface ComputedMetrics {
   averagePerformance: number | null;
   purpleMastery: number | null;
   clarificationRate: number | null;
-  nCount: number;
+  nCount: number | null;
   nDepthMax: number | null;
   nDepthAvg: number | null;
   dynamicAcn: number | null;
   awarenessRecovery: number | null;
   focusStability: number | null;
+  percentN: number | null;
+  percentBigN: number | null;
+  probeOutcomeIndigoCount: number;
+  probeOutcomeYellowCount: number;
+  probeOutcomeIndigoRate: number | null;
+  probeOutcomeYellowRate: number | null;
 }
 
 export interface SessionTrendPoint {
