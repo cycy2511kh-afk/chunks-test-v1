@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AdminNavView,
   ObserveSession,
@@ -34,6 +34,83 @@ import {
 } from './components/LiveObserveBoard';
 import { AnalysisView } from './components/AnalysisView';
 
+interface ParsedRoute {
+  workspace: WorkspaceRole;
+  adminView: AdminNavView;
+  teacherView: TeacherNavView;
+  studentId?: string;
+  sessionId?: string;
+}
+
+function parseAppRoute(
+  pathname: string,
+  search: string,
+  isAdminUser: boolean
+): ParsedRoute {
+  const cleanPath = pathname.replace(/\/+$/, '') || '/';
+  const params = new URLSearchParams(search);
+  const studentParam = params.get('student') || undefined;
+  const sessionParam = params.get('session') || undefined;
+
+  if (cleanPath === '/admin' || cleanPath.startsWith('/admin/')) {
+    if (isAdminUser) {
+      return { workspace: 'admin', adminView: 'accounts', teacherView: 'students' };
+    }
+    return { workspace: 'teacher', adminView: 'accounts', teacherView: 'students' };
+  }
+
+  if (cleanPath === '/teacher/live' || cleanPath === '/teacher/observe' || cleanPath === '/live') {
+    return { workspace: 'teacher', adminView: 'accounts', teacherView: 'live' };
+  }
+
+  if (cleanPath === '/teacher/analysis' || cleanPath === '/analysis') {
+    return {
+      workspace: 'teacher',
+      adminView: 'accounts',
+      teacherView: 'analysis',
+      studentId: studentParam,
+      sessionId: sessionParam,
+    };
+  }
+
+  if (cleanPath === '/teacher' || cleanPath === '/teacher/students' || cleanPath === '/students') {
+    return { workspace: 'teacher', adminView: 'accounts', teacherView: 'students' };
+  }
+
+  return {
+    workspace: isAdminUser ? 'admin' : 'teacher',
+    adminView: 'accounts',
+    teacherView: 'students',
+  };
+}
+
+function buildAppUrl(args: {
+  signedIn: boolean;
+  workspace: WorkspaceRole;
+  teacherView: TeacherNavView;
+  isObserving: boolean;
+  analysisStudentId: string | 'all';
+  analysisTimeScope: TimeScope;
+  analysisSessionId: string;
+}): string {
+  if (!args.signedIn) return '/login';
+  if (args.workspace === 'admin') return '/admin/accounts';
+  if (args.isObserving) return '/teacher/observe';
+  if (args.teacherView === 'live') return '/teacher/live';
+  if (args.teacherView === 'analysis') {
+    const params = new URLSearchParams();
+    if (args.analysisStudentId && args.analysisStudentId !== 'all') {
+      params.set('student', args.analysisStudentId);
+    }
+    if (args.analysisTimeScope === 'single' && args.analysisSessionId) {
+      params.set('session', args.analysisSessionId);
+    }
+    const qs = params.toString();
+    return qs ? `/teacher/analysis?${qs}` : '/teacher/analysis';
+  }
+  return '/teacher/students';
+}
+
 export default function App() {
   const [isInitializing, setIsInitializing] = useState(true);
   const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
@@ -51,6 +128,8 @@ export default function App() {
   const [workspace, setWorkspace] = useState<WorkspaceRole>('teacher');
   const [adminView, setAdminView] = useState<AdminNavView>('accounts');
   const [teacherView, setTeacherView] = useState<TeacherNavView>('students');
+  const isPopStateRef = useRef(false);
+  const hasSyncedInitialUrlRef = useRef(false);
 
   // Active full-screen Dark Live Observe session
   const [activeSession, setActiveSession] = useState<ActiveLiveSession | null>(
@@ -100,18 +179,34 @@ export default function App() {
         : Promise.resolve([[], {}] as [UserAccount[], Record<string, number>]),
     ]);
 
+    const initialRoute = parseAppRoute(
+      window.location.pathname,
+      window.location.search,
+      isAdminUser
+    );
+    const validStudentId =
+      initialRoute.studentId &&
+      students.some((s) => s.id === initialRoute.studentId)
+        ? initialRoute.studentId
+        : 'all';
+    const validSessionId =
+      initialRoute.sessionId &&
+      sessions.some((s) => s.id === initialRoute.sessionId)
+        ? initialRoute.sessionId
+        : '';
+
     setCurrentUser(user);
     setAllStudents(students);
     setAllSessions(sessions);
     setAccounts(adminData[0]);
     setAccountStudentCounts(adminData[1]);
-    setWorkspace(isAdminUser ? 'admin' : 'teacher');
-    setAdminView('accounts');
-    setTeacherView('students');
+    setWorkspace(initialRoute.workspace);
+    setAdminView(initialRoute.adminView);
+    setTeacherView(initialRoute.teacherView);
     setSelectedTeacherId('all');
-    setAnalysisStudentId('all');
-    setAnalysisTimeScope('all');
-    setAnalysisSessionId('');
+    setAnalysisStudentId(validStudentId);
+    setAnalysisTimeScope(validSessionId ? 'single' : 'all');
+    setAnalysisSessionId(validSessionId);
     setActiveSession(null);
   }, []);
 
@@ -164,6 +259,73 @@ export default function App() {
   }, [hydrateUserWorkspace, resetSessionState]);
 
   const isAdmin = currentUser?.role === 'admin';
+
+  // Sync URL bar with navigation state (supports /login, /admin/accounts, /teacher/students|live|observe|analysis)
+  useEffect(() => {
+    if (isInitializing) return;
+    const targetUrl = buildAppUrl({
+      signedIn: Boolean(currentUser),
+      workspace,
+      teacherView,
+      isObserving: Boolean(activeSession),
+      analysisStudentId,
+      analysisTimeScope,
+      analysisSessionId,
+    });
+    const currentUrl = `${window.location.pathname}${window.location.search}`;
+    if (currentUrl !== targetUrl) {
+      if (isPopStateRef.current || !hasSyncedInitialUrlRef.current) {
+        window.history.replaceState(null, '', targetUrl);
+      } else {
+        window.history.pushState(null, '', targetUrl);
+      }
+    }
+    hasSyncedInitialUrlRef.current = true;
+    isPopStateRef.current = false;
+  }, [
+    activeSession,
+    analysisSessionId,
+    analysisStudentId,
+    analysisTimeScope,
+    currentUser,
+    isInitializing,
+    teacherView,
+    workspace,
+  ]);
+
+  // Support browser Back / Forward navigation
+  useEffect(() => {
+    const onPopState = () => {
+      if (!currentUser) return;
+      isPopStateRef.current = true;
+      const parsed = parseAppRoute(
+        window.location.pathname,
+        window.location.search,
+        currentUser.role === 'admin'
+      );
+      setWorkspace(parsed.workspace);
+      setAdminView(parsed.adminView);
+      setTeacherView(parsed.teacherView);
+      if (parsed.teacherView !== 'live' && activeSession) {
+        setActiveSession(null);
+      }
+      if (parsed.teacherView === 'analysis') {
+        const validStudent =
+          parsed.studentId && allStudents.some((s) => s.id === parsed.studentId)
+            ? parsed.studentId
+            : 'all';
+        const validSession =
+          parsed.sessionId && allSessions.some((s) => s.id === parsed.sessionId)
+            ? parsed.sessionId
+            : '';
+        setAnalysisStudentId(validStudent);
+        setAnalysisSessionId(validSession);
+        setAnalysisTimeScope(validSession ? 'single' : 'all');
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [activeSession, allSessions, allStudents, currentUser]);
 
   // Strictly current-user-owned data for Live Observe & SessionLauncher
   const ownStudents = useMemo(() => {
