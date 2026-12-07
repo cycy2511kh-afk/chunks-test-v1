@@ -54,9 +54,15 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
   const [newPassword, setNewPassword] = useState('');
   const [resetError, setResetError] = useState<string | null>(null);
   const [isResetting, setIsResetting] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
 
   const activeCount = accounts.filter((a) => a.status === 'active').length;
+  const inactiveCount = accounts.length - activeCount;
   const teacherCount = accounts.filter((a) => a.role === 'teacher').length;
+  const filteredAccounts =
+    statusFilter === 'all'
+      ? accounts
+      : accounts.filter((a) => a.status === statusFilter);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -308,13 +314,42 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
 
         {/* Accounts Table Panel */}
         <section className="rounded-xl border border-slate-200/80 bg-white shadow-sm overflow-hidden">
-          <div className="min-h-10 px-4 py-2.5 border-b border-slate-100 flex items-center justify-between">
-            <h2 className="font-display text-sm font-semibold text-slate-900">
-              Staff Directory
-            </h2>
-            <span className="font-mono text-xs text-slate-400 tabular-nums">
-              {accounts.length} {accounts.length === 1 ? 'account' : 'accounts'}
-            </span>
+          <div className="min-h-10 px-4 py-2.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <h2 className="font-display text-sm font-semibold text-slate-900">
+                Staff Directory
+              </h2>
+              <span className="font-mono text-xs text-slate-400 tabular-nums">
+                {filteredAccounts.length} / {accounts.length}
+              </span>
+            </div>
+            <div
+              role="group"
+              aria-label="Filter accounts by status"
+              className="inline-flex items-center p-0.5 bg-slate-100 rounded-xl border border-slate-200/80"
+            >
+              {(
+                [
+                  { id: 'all', label: `All (${accounts.length})` },
+                  { id: 'active', label: `Active (${activeCount})` },
+                  { id: 'inactive', label: `Inactive (${inactiveCount})` },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  aria-pressed={statusFilter === tab.id}
+                  onClick={() => setStatusFilter(tab.id)}
+                  className={`px-2.5 py-1 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                    statusFilter === tab.id
+                      ? 'bg-red-50 text-red-800'
+                      : 'text-slate-500 hover:text-slate-900'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className="overflow-x-auto">
@@ -330,7 +365,17 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-xs">
-                {accounts.map((acc) => {
+                {filteredAccounts.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={6}
+                      className="py-8 px-4 text-center text-xs text-slate-400"
+                    >
+                      No {statusFilter === 'all' ? '' : `${statusFilter} `}accounts found.
+                    </td>
+                  </tr>
+                ) : (
+                filteredAccounts.map((acc) => {
                   const isSelf = acc.id === currentUser.id;
                   const studentCount = accountStudentCounts[acc.id] ?? 0;
                   const isToggling = togglingId === acc.id;
@@ -422,7 +467,7 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
                       </td>
                     </tr>
                   );
-                })}
+                }))}
               </tbody>
             </table>
           </div>

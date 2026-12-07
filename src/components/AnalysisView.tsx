@@ -12,8 +12,11 @@ import {
   ArrowUpRight,
   Calendar,
   ExternalLink,
+  Eye,
+  EyeOff,
   History,
   LayoutGrid,
+  SlidersHorizontal,
   Trash2,
 } from 'lucide-react';
 import {
@@ -55,6 +58,43 @@ interface AnalysisViewProps {
 
 type HistoryFilter = 'all' | 'warm' | 'cool' | 'probed';
 
+type OverviewMetricKey =
+  | 'rfc'
+  | 'percentC'
+  | 'nCount'
+  | 'nDepthMax'
+  | 'nDepthAvg'
+  | 'percentN'
+  | 'percentBigN';
+
+const OVERVIEW_METRICS_STORAGE_KEY = 'chunks-scoring:overview-visible-metrics';
+
+const OVERVIEW_METRIC_OPTIONS: Array<{ key: OverviewMetricKey; label: string }> = [
+  { key: 'rfc', label: 'RFC' },
+  { key: 'percentC', label: '%c' },
+  { key: 'nCount', label: 'Chunks Count (n_count)' },
+  { key: 'nDepthMax', label: 'Max Chunks (n_depth_max)' },
+  { key: 'nDepthAvg', label: 'Avg Chunks (n_depth_avg)' },
+  { key: 'percentN', label: '%n' },
+  { key: 'percentBigN', label: '%N' },
+];
+
+const ALL_OVERVIEW_METRIC_KEYS: OverviewMetricKey[] =
+  OVERVIEW_METRIC_OPTIONS.map((m) => m.key);
+
+function loadVisibleOverviewMetrics(): OverviewMetricKey[] {
+  try {
+    const raw = window.localStorage.getItem(OVERVIEW_METRICS_STORAGE_KEY);
+    if (!raw) return ALL_OVERVIEW_METRIC_KEYS;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return ALL_OVERVIEW_METRIC_KEYS;
+    const validSet = new Set<string>(ALL_OVERVIEW_METRIC_KEYS);
+    return parsed.filter((k): k is OverviewMetricKey => validSet.has(String(k)));
+  } catch {
+    return ALL_OVERVIEW_METRIC_KEYS;
+  }
+}
+
 const WARM_COLOR_SET = new Set<SpectrumColor>(['red', 'orange', 'yellow']);
 const COOL_COLOR_SET = new Set<SpectrumColor>([
   'green',
@@ -91,7 +131,31 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
   const [activeSection, setActiveSection] = useState<'overview' | 'history'>(
     'overview'
   );
+  const [visibleMetrics, setVisibleMetrics] = useState<OverviewMetricKey[]>(() =>
+    loadVisibleOverviewMetrics()
+  );
+  const [showMetricPicker, setShowMetricPicker] = useState(false);
   const [historyFilter, setHistoryFilter] = useState<HistoryFilter>('all');
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        OVERVIEW_METRICS_STORAGE_KEY,
+        JSON.stringify(visibleMetrics)
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [visibleMetrics]);
+
+  const toggleOverviewMetric = (key: OverviewMetricKey) => {
+    setVisibleMetrics((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
+    );
+  };
+
+  const isMetricVisible = (key: OverviewMetricKey) =>
+    visibleMetrics.includes(key);
   const [dateFrom, setDateFrom] = useState(() => {
     const d = new Date();
     d.setDate(d.getDate() - 30);
@@ -506,12 +570,82 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
 
             {activeSection === 'overview' ? (
               <>
-                {/* 7-Metric KPI Grid */}
+                {/* Dynamic Metrics Visibility Bar */}
+                <div className="rounded-xl border border-slate-200/80 bg-white px-3 py-2 shadow-sm space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      aria-expanded={showMetricPicker}
+                      onClick={() => setShowMetricPicker((v) => !v)}
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 hover:text-red-800 transition-colors"
+                    >
+                      <SlidersHorizontal className="h-3.5 w-3.5 text-slate-500" />
+                      <span>Overview Metrics</span>
+                      <span className="font-mono text-[11px] font-medium text-slate-400 tabular-nums">
+                        ({visibleMetrics.length}/{ALL_OVERVIEW_METRIC_KEYS.length})
+                      </span>
+                    </button>
+                    <div className="flex items-center gap-2">
+                      {visibleMetrics.length < ALL_OVERVIEW_METRIC_KEYS.length && (
+                        <button
+                          type="button"
+                          onClick={() => setVisibleMetrics(ALL_OVERVIEW_METRIC_KEYS)}
+                          className="text-[11px] font-semibold text-red-700 hover:text-red-800 transition-colors"
+                        >
+                          Show all
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setShowMetricPicker((v) => !v)}
+                        className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors"
+                      >
+                        {showMetricPicker ? 'Hide controls' : 'Show / Hide metrics'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {showMetricPicker && (
+                    <div
+                      role="group"
+                      aria-label="Toggle overview metrics visibility"
+                      className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100"
+                    >
+                      {OVERVIEW_METRIC_OPTIONS.map((opt) => {
+                        const active = isMetricVisible(opt.key);
+                        return (
+                          <button
+                            key={opt.key}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => toggleOverviewMetric(opt.key)}
+                            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                              active
+                                ? 'border-red-200 bg-red-50 text-red-800'
+                                : 'border-slate-200 bg-slate-50 text-slate-400 hover:text-slate-700'
+                            }`}
+                          >
+                            {active ? (
+                              <Eye className="h-3 w-3 shrink-0" />
+                            ) : (
+                              <EyeOff className="h-3 w-3 shrink-0" />
+                            )}
+                            <span>{opt.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Dynamic KPI Grid */}
+                {visibleMetrics.length > 0 ? (
                 <section
                   aria-label="Key Performance Metrics"
                   className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3"
                 >
                   {/* 1. RFC (%) */}
+                  {isMetricVisible('rfc') && (
                   <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm p-3.5">
                     <div className="flex items-center justify-between text-xs text-slate-500">
                       <span className="font-semibold text-slate-700">RFC</span>
@@ -527,8 +661,10 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                       steps
                     </div>
                   </div>
+                  )}
 
                   {/* 2. %c (Avg %x) */}
+                  {isMetricVisible('percentC') && (
                   <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm p-3.5">
                     <div className="flex items-center justify-between text-xs text-slate-500">
                       <span className="font-semibold text-slate-700">
@@ -553,8 +689,10 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                       Weighted mean over N_total
                     </div>
                   </div>
+                  )}
 
                   {/* 3. Chunks Count (n_count) */}
+                  {isMetricVisible('nCount') && (
                   <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm p-3.5">
                     <div className="text-xs font-semibold text-slate-700">
                       Chunks Count (n_count)
@@ -566,8 +704,10 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                       Probed attempts entered
                     </div>
                   </div>
+                  )}
 
                   {/* 4. Max Chunks (n_depth_max) */}
+                  {isMetricVisible('nDepthMax') && (
                   <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm p-3.5">
                     <div className="text-xs font-semibold text-slate-700">
                       Max Chunks (n_depth_max)
@@ -579,8 +719,10 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                       Peak max(1, probeEvents + 1)
                     </div>
                   </div>
+                  )}
 
                   {/* 5. Avg Chunks (n_depth_avg) */}
+                  {isMetricVisible('nDepthAvg') && (
                   <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm p-3.5">
                     <div className="text-xs font-semibold text-slate-700">
                       Avg Chunks (n_depth_avg)
@@ -592,8 +734,10 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                       Mean depth across probed
                     </div>
                   </div>
+                  )}
 
                   {/* 6. %n = (Green + Purple) / finalized */}
+                  {isMetricVisible('percentN') && (
                   <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm p-3.5">
                     <div className="flex items-center justify-between text-xs text-slate-500">
                       <span className="font-semibold text-slate-700">%n</span>
@@ -617,8 +761,10 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                       {metrics.finalizedCount}
                     </div>
                   </div>
+                  )}
 
                   {/* 7. %N = sum(n depth) / (probed + purple) */}
+                  {isMetricVisible('percentBigN') && (
                   <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm p-3.5">
                     <div className="flex items-center justify-between text-xs text-slate-500">
                       <span className="font-semibold text-slate-700">%N</span>
@@ -634,7 +780,21 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                       {metrics.breakdown.byColor.purple} P)
                     </div>
                   </div>
+                  )}
                 </section>
+                ) : (
+                  <div className="rounded-xl border border-dashed border-slate-200 bg-white/70 px-4 py-5 text-center text-xs text-slate-500">
+                    All KPI cards are hidden. Click{' '}
+                    <button
+                      type="button"
+                      onClick={() => setVisibleMetrics(ALL_OVERVIEW_METRIC_KEYS)}
+                      className="font-semibold text-red-700 underline hover:text-red-800"
+                    >
+                      Show all
+                    </button>{' '}
+                    to restore metrics.
+                  </div>
+                )}
 
                 {/* Overview Color Mix: 7-Color Spectrum Distribution + Spectrum Donut */}
                 <section className="grid grid-cols-1 lg:grid-cols-12 gap-3">
