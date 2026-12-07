@@ -471,38 +471,66 @@ class SupabaseDataStore implements DataStore {
   }
 
   async listSessions(teacherId?: string): Promise<ObserveSession[]> {
-    let sessionsQuery = supabase
-      .from('scoring_sessions')
-      .select('id, teacher_id, title, student_ids, started_at, finished_at');
-    let attemptsQuery = supabase
-      .from('scoring_attempts')
-      .select(
-        'id, session_id, teacher_id, student_id, question_number, status, entered_probe_flow, probe_event_count, effective_color, timestamp'
-      );
+    const PAGE_SIZE = 1000;
 
-    if (teacherId) {
-      sessionsQuery = sessionsQuery.eq('teacher_id', teacherId);
-      attemptsQuery = attemptsQuery.eq('teacher_id', teacherId);
-    }
+    const fetchAllSessions = async (): Promise<SessionRow[]> => {
+      const rows: SessionRow[] = [];
+      for (let from = 0; ; from += PAGE_SIZE) {
+        let query = supabase
+          .from('scoring_sessions')
+          .select('id, teacher_id, title, student_ids, started_at, finished_at');
+        if (teacherId) {
+          query = query.eq('teacher_id', teacherId);
+        }
+        const { data, error } = await query
+          .order('started_at', { ascending: false })
+          .order('id', { ascending: true })
+          .range(from, from + PAGE_SIZE - 1);
+        throwIfError(error);
+        const batch = (data ?? []) as SessionRow[];
+        rows.push(...batch);
+        if (batch.length < PAGE_SIZE) break;
+      }
+      return rows;
+    };
 
-    const [sessionsRes, attemptsRes] = await Promise.all([
-      sessionsQuery.order('started_at', { ascending: false }),
-      attemptsQuery
-        .order('timestamp', { ascending: true })
-        .order('question_number', { ascending: true }),
+    const fetchAllAttempts = async (): Promise<AttemptRow[]> => {
+      const rows: AttemptRow[] = [];
+      for (let from = 0; ; from += PAGE_SIZE) {
+        let query = supabase
+          .from('scoring_attempts')
+          .select(
+            'id, session_id, teacher_id, student_id, question_number, status, entered_probe_flow, probe_event_count, effective_color, timestamp'
+          );
+        if (teacherId) {
+          query = query.eq('teacher_id', teacherId);
+        }
+        const { data, error } = await query
+          .order('timestamp', { ascending: true })
+          .order('question_number', { ascending: true })
+          .order('id', { ascending: true })
+          .range(from, from + PAGE_SIZE - 1);
+        throwIfError(error);
+        const batch = (data ?? []) as AttemptRow[];
+        rows.push(...batch);
+        if (batch.length < PAGE_SIZE) break;
+      }
+      return rows;
+    };
+
+    const [sessionRows, attemptRows] = await Promise.all([
+      fetchAllSessions(),
+      fetchAllAttempts(),
     ]);
 
-    throwIfError(sessionsRes.error);
-    throwIfError(attemptsRes.error);
-
     const attemptsBySession = new Map<string, Attempt[]>();
-    for (const row of (attemptsRes.data ?? []) as AttemptRow[]) {
+    for (const row of attemptRows) {
       const list = attemptsBySession.get(row.session_id) ?? [];
       list.push(mapAttempt(row));
       attemptsBySession.set(row.session_id, list);
     }
 
-    return ((sessionsRes.data ?? []) as SessionRow[]).map((row) => ({
+    return sessionRows.map((row) => ({
       id: row.id,
       teacherId: row.teacher_id,
       title: row.title,
