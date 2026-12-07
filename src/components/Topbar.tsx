@@ -50,11 +50,13 @@ export const Topbar: React.FC<TopbarProps> = ({
       {/* Left: Brand Mark + Desktop Workspace Tabs */}
       <div className="flex items-center gap-4 md:gap-6 min-w-0">
         <div className="flex items-center gap-2 shrink-0">
-          <div className="h-7 w-7 rounded-lg bg-red-700 font-display text-xs font-bold text-white flex items-center justify-center shrink-0">
-            C
-          </div>
+          <img
+            src="/logo.png"
+            alt="Chunks Offline"
+            className="h-8 w-auto max-w-[7.5rem] rounded-md object-contain object-left shadow-sm ring-1 ring-black/5 shrink-0"
+          />
           <span className="font-display text-sm font-semibold text-slate-900 whitespace-nowrap">
-            Chunks Scoring
+            Chunks Offline
           </span>
         </div>
 

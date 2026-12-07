@@ -179,7 +179,7 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
               Staff Accounts
             </h1>
             <p className="text-xs text-slate-500">
-              Manage teacher and administrator access to Chunks Scoring
+              Manage teacher and administrator access to Chunks Offline
             </p>
           </div>
           <div className="flex items-center gap-3 font-mono text-xs text-slate-500 tabular-nums">

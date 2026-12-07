@@ -58,12 +58,14 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       <div className="w-full max-w-md space-y-5">
         {/* Brand Header */}
         <div className="flex flex-col items-center text-center space-y-3">
-          <div className="h-11 w-11 rounded-xl bg-red-700 font-display text-base font-bold text-white flex items-center justify-center shadow-sm">
-            C
-          </div>
+          <img
+            src="/logo.png"
+            alt="Chunks Offline"
+            className="h-14 w-auto max-w-[14rem] rounded-xl object-contain shadow-sm ring-1 ring-black/10"
+          />
           <div>
             <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900">
-              Chunks Scoring
+              Chunks Offline
             </h1>
             <p className="text-xs text-slate-500 mt-1">
               Sign in to access Focus &amp; Awareness observation workspaces
