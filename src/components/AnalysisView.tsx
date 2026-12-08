@@ -15,6 +15,7 @@ import {
   Eye,
   EyeOff,
   History,
+  Info,
   LayoutGrid,
   SlidersHorizontal,
   Trash2,
@@ -125,6 +126,28 @@ function toDateInputString(date: Date): string {
   const d = String(date.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
 }
+
+const MetricTooltip: React.FC<{ label: string; detail: string }> = ({
+  label,
+  detail,
+}) => (
+  <span className="relative inline-flex items-center group">
+    <button
+      type="button"
+      aria-label={`${label} formula details`}
+      title={detail}
+      className="inline-flex items-center justify-center rounded-full text-slate-400 hover:text-slate-600 focus:outline-none focus:text-red-700 transition-colors"
+    >
+      <Info className="w-3.5 h-3.5" />
+    </button>
+    <span
+      role="tooltip"
+      className="pointer-events-none invisible opacity-0 group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100 transition-opacity absolute right-0 bottom-full mb-1.5 z-30 w-56 rounded-lg border border-slate-700/80 bg-slate-900 px-2.5 py-2 text-[11px] font-mono leading-snug text-slate-100 shadow-lg whitespace-pre-line text-left"
+    >
+      {detail}
+    </span>
+  </span>
+);
 
 export const AnalysisView: React.FC<AnalysisViewProps> = ({
   students,
@@ -655,55 +678,53 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                   )}
                 </div>
 
-                {/* Dynamic KPI Grid */}
+                {/* Dynamic KPI Grid (5 per row on desktop) */}
                 {visibleMetrics.length > 0 ? (
                 <section
                   aria-label="Key Performance Metrics"
-                  className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3"
+                  className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3"
                 >
                   {/* 1. RFC (%) */}
                   {isMetricVisible('rfc') && (
                   <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm p-3.5">
-                    <div className="flex items-center justify-between text-xs text-slate-500">
-                      <span className="font-semibold text-slate-700">RFC</span>
-                      <span className="font-mono text-[10px]">
-                        Lower is better
-                      </span>
+                    <div className="flex items-center justify-between gap-1.5 text-xs text-slate-500">
+                      <span className="font-semibold text-slate-700 truncate">RFC</span>
+                      <MetricTooltip
+                        label="RFC"
+                        detail={`Lower is better\nWarm / N_total: ${metrics.breakdown.warmSteps} / ${metrics.breakdown.N_total} steps`}
+                      />
                     </div>
                     <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums mt-1.5">
                       {formatPct(metrics.rfc)}
                     </div>
-                    <div className="mt-1 font-mono text-[11px] text-slate-500 tabular-nums">
-                      {metrics.breakdown.warmSteps} / {metrics.breakdown.N_total}{' '}
-                      steps
-                    </div>
                   </div>
                   )}
 
-                  {/* 2. %c (Avg %x) */}
+                  {/* 2. %c */}
                   {isMetricVisible('percentC') && (
                   <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm p-3.5">
-                    <div className="flex items-center justify-between text-xs text-slate-500">
-                      <span className="font-semibold text-slate-700">
-                        %c (Avg %x)
-                      </span>
-                      {percentCBandMeta && (
-                        <span className="inline-flex items-center gap-1.5 font-mono text-[10px] text-slate-700">
-                          <span
-                            className="w-2.5 h-2.5 rounded-full"
-                            style={{ backgroundColor: percentCBandMeta.hex }}
-                          />
-                          <span>{percentCBandMeta.label}</span>
-                        </span>
-                      )}
+                    <div className="flex items-center justify-between gap-1.5 text-xs text-slate-500">
+                      <span className="font-semibold text-slate-700 truncate">%c</span>
+                      <div className="inline-flex items-center gap-1.5 shrink-0">
+                        {percentCBandMeta && (
+                          <span className="inline-flex items-center gap-1 font-mono text-[10px] text-slate-700">
+                            <span
+                              className="w-2 h-2 rounded-full"
+                              style={{ backgroundColor: percentCBandMeta.hex }}
+                            />
+                            <span>{percentCBandMeta.label}</span>
+                          </span>
+                        )}
+                        <MetricTooltip
+                          label="%c"
+                          detail={`Avg %x — Weighted mean over N_total (${metrics.breakdown.N_total} steps)`}
+                        />
+                      </div>
                     </div>
                     <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums mt-1.5">
                       {metrics.percentC !== null
                         ? `${metrics.percentC.toFixed(1)}%`
                         : '—'}
-                    </div>
-                    <div className="mt-1 font-mono text-[11px] text-slate-500">
-                      Weighted mean over N_total
                     </div>
                   </div>
                   )}
@@ -711,14 +732,17 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                   {/* 3. Chunks Count (n_count) */}
                   {isMetricVisible('nCount') && (
                   <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm p-3.5">
-                    <div className="text-xs font-semibold text-slate-700">
-                      Chunks Count (n_count)
+                    <div className="flex items-center justify-between gap-1.5 text-xs text-slate-500">
+                      <span className="font-semibold text-slate-700 truncate">
+                        Chunks Count
+                      </span>
+                      <MetricTooltip
+                        label="Chunks Count (n_count)"
+                        detail="n_count — Probed attempts entered"
+                      />
                     </div>
-                    <div className="font-mono text-xl font-bold text-slate-900 tabular-nums mt-1.5">
+                    <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums mt-1.5">
                       {metrics.nCount ?? '—'}
-                    </div>
-                    <div className="mt-1 font-mono text-[11px] text-slate-500">
-                      Probed attempts entered
                     </div>
                   </div>
                   )}
@@ -726,14 +750,17 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                   {/* 4. Max Chunks (n_depth_max) */}
                   {isMetricVisible('nDepthMax') && (
                   <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm p-3.5">
-                    <div className="text-xs font-semibold text-slate-700">
-                      Max Chunks (n_depth_max)
+                    <div className="flex items-center justify-between gap-1.5 text-xs text-slate-500">
+                      <span className="font-semibold text-slate-700 truncate">
+                        Max Chunks
+                      </span>
+                      <MetricTooltip
+                        label="Max Chunks (n_depth_max)"
+                        detail="n_depth_max — Peak max(1, probeEvents + 1)"
+                      />
                     </div>
-                    <div className="font-mono text-xl font-bold text-slate-900 tabular-nums mt-1.5">
+                    <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums mt-1.5">
                       {metrics.nDepthMax ?? '—'}
-                    </div>
-                    <div className="mt-1 font-mono text-[11px] text-slate-500">
-                      Peak max(1, probeEvents + 1)
                     </div>
                   </div>
                   )}
@@ -741,14 +768,17 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                   {/* 5. Avg Chunks (n_depth_avg) */}
                   {isMetricVisible('nDepthAvg') && (
                   <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm p-3.5">
-                    <div className="text-xs font-semibold text-slate-700">
-                      Avg Chunks (n_depth_avg)
+                    <div className="flex items-center justify-between gap-1.5 text-xs text-slate-500">
+                      <span className="font-semibold text-slate-700 truncate">
+                        Avg Chunks
+                      </span>
+                      <MetricTooltip
+                        label="Avg Chunks (n_depth_avg)"
+                        detail="n_depth_avg — Mean depth across probed attempts"
+                      />
                     </div>
-                    <div className="font-mono text-xl font-bold text-slate-900 tabular-nums mt-1.5">
+                    <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums mt-1.5">
                       {formatNum(metrics.nDepthAvg, 2)}
-                    </div>
-                    <div className="mt-1 font-mono text-[11px] text-slate-500">
-                      Mean depth across probed
                     </div>
                   </div>
                   )}
@@ -756,26 +786,27 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                   {/* 6. %R1 = (Green + Purple) / finalized */}
                   {isMetricVisible('percentN') && (
                   <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm p-3.5">
-                    <div className="flex items-center justify-between text-xs text-slate-500">
-                      <span className="font-semibold text-slate-700">%R1</span>
-                      <span className="inline-flex items-center gap-1">
-                        <span
-                          className="w-2 h-2 rounded-full"
-                          style={{ backgroundColor: SPECTRUM_META.green.hex }}
+                    <div className="flex items-center justify-between gap-1.5 text-xs text-slate-500">
+                      <span className="font-semibold text-slate-700 truncate">%R1</span>
+                      <div className="inline-flex items-center gap-1.5 shrink-0">
+                        <span className="inline-flex items-center gap-1">
+                          <span
+                            className="w-2 h-2 rounded-full"
+                            style={{ backgroundColor: SPECTRUM_META.green.hex }}
+                          />
+                          <span
+                            className="w-2 h-2 rounded-full"
+                            style={{ backgroundColor: SPECTRUM_META.purple.hex }}
+                          />
+                        </span>
+                        <MetricTooltip
+                          label="%R1"
+                          detail={`(Green + Purple) / finalized\n(${metrics.breakdown.byColor.green} G + ${metrics.breakdown.byColor.purple} P) / ${metrics.finalizedCount}`}
                         />
-                        <span
-                          className="w-2 h-2 rounded-full"
-                          style={{ backgroundColor: SPECTRUM_META.purple.hex }}
-                        />
-                      </span>
+                      </div>
                     </div>
-                    <div className="font-mono text-xl font-bold text-slate-900 tabular-nums mt-1.5">
+                    <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums mt-1.5">
                       {formatPct(metrics.percentN)}
-                    </div>
-                    <div className="mt-1 font-mono text-[11px] text-slate-500 tabular-nums">
-                      ({metrics.breakdown.byColor.green} G +{' '}
-                      {metrics.breakdown.byColor.purple} P) /{' '}
-                      {metrics.finalizedCount}
                     </div>
                   </div>
                   )}
@@ -783,32 +814,31 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                   {/* 7. %R2 = (Blue + Indigo) / (probed Yellow + Blue + Indigo) */}
                   {isMetricVisible('percentR2') && (
                   <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm p-3.5">
-                    <div className="flex items-center justify-between text-xs text-slate-500">
-                      <span className="font-semibold text-slate-700">%R2</span>
-                      <span className="inline-flex items-center gap-1">
-                        <span
-                          className="w-2 h-2 rounded-full"
-                          style={{ backgroundColor: SPECTRUM_META.blue.hex }}
+                    <div className="flex items-center justify-between gap-1.5 text-xs text-slate-500">
+                      <span className="font-semibold text-slate-700 truncate">%R2</span>
+                      <div className="inline-flex items-center gap-1.5 shrink-0">
+                        <span className="inline-flex items-center gap-1">
+                          <span
+                            className="w-2 h-2 rounded-full"
+                            style={{ backgroundColor: SPECTRUM_META.blue.hex }}
+                          />
+                          <span
+                            className="w-2 h-2 rounded-full"
+                            style={{ backgroundColor: SPECTRUM_META.indigo.hex }}
+                          />
+                          <span
+                            className="w-2 h-2 rounded-full"
+                            style={{ backgroundColor: SPECTRUM_META.yellow.hex }}
+                          />
+                        </span>
+                        <MetricTooltip
+                          label="%R2"
+                          detail={`(Blue + Indigo) / (probed Yellow + Blue + Indigo)\n(${metrics.breakdown.byColor.blue} B + ${metrics.breakdown.byColor.indigo} I) / (${metrics.probeOutcomeYellowCount} Y + ${metrics.breakdown.byColor.blue} B + ${metrics.breakdown.byColor.indigo} I)`}
                         />
-                        <span
-                          className="w-2 h-2 rounded-full"
-                          style={{ backgroundColor: SPECTRUM_META.indigo.hex }}
-                        />
-                        <span
-                          className="w-2 h-2 rounded-full"
-                          style={{ backgroundColor: SPECTRUM_META.yellow.hex }}
-                        />
-                      </span>
+                      </div>
                     </div>
-                    <div className="font-mono text-xl font-bold text-slate-900 tabular-nums mt-1.5">
+                    <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums mt-1.5">
                       {formatPct(metrics.percentR2)}
-                    </div>
-                    <div className="mt-1 font-mono text-[11px] text-slate-500 tabular-nums">
-                      ({metrics.breakdown.byColor.blue} B +{' '}
-                      {metrics.breakdown.byColor.indigo} I) / (
-                      {metrics.probeOutcomeYellowCount} Y +{' '}
-                      {metrics.breakdown.byColor.blue} B +{' '}
-                      {metrics.breakdown.byColor.indigo} I)
                     </div>
                   </div>
                   )}
@@ -816,18 +846,15 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                   {/* 8. n mean = sum(n depth) / (probed + purple) */}
                   {isMetricVisible('percentBigN') && (
                   <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm p-3.5">
-                    <div className="flex items-center justify-between text-xs text-slate-500">
-                      <span className="font-semibold text-slate-700">n mean</span>
-                      <span className="font-mono text-[10px]">
-                        Decimal ratio
-                      </span>
+                    <div className="flex items-center justify-between gap-1.5 text-xs text-slate-500">
+                      <span className="font-semibold text-slate-700 truncate">n mean</span>
+                      <MetricTooltip
+                        label="n mean"
+                        detail={`Decimal ratio\nΣn depth / (${metrics.nCount ?? 0} n + ${metrics.breakdown.byColor.purple} P)`}
+                      />
                     </div>
-                    <div className="font-mono text-xl font-bold text-slate-900 tabular-nums mt-1.5">
+                    <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums mt-1.5">
                       {formatNum(metrics.percentBigN, 2)}
-                    </div>
-                    <div className="mt-1 font-mono text-[11px] text-slate-500 tabular-nums">
-                      Σn depth / ({metrics.nCount ?? 0} n +{' '}
-                      {metrics.breakdown.byColor.purple} P)
                     </div>
                   </div>
                   )}
