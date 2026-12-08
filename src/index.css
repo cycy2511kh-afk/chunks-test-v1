@@ -113,6 +113,62 @@
     0 18px 40px rgb(0 0 0 / 0.65);
 }
 
+@keyframes dock-housing-lightup {
+  0% {
+    opacity: 0.95;
+    box-shadow:
+      0 0 0 2px var(--dock-glow-color, rgba(255, 255, 255, 0.8)),
+      0 0 26px var(--dock-glow-color, rgba(255, 255, 255, 0.7)),
+      inset 0 0 20px var(--dock-glow-color, rgba(255, 255, 255, 0.35));
+  }
+  35% {
+    opacity: 0.85;
+    box-shadow:
+      0 0 0 3px var(--dock-glow-color, rgba(255, 255, 255, 0.85)),
+      0 0 38px var(--dock-glow-color, rgba(255, 255, 255, 0.8)),
+      inset 0 0 24px var(--dock-glow-color, rgba(255, 255, 255, 0.3));
+  }
+  100% {
+    opacity: 0;
+    box-shadow:
+      0 0 0 1px var(--dock-glow-color, rgba(255, 255, 255, 0)),
+      0 0 46px var(--dock-glow-color, rgba(255, 255, 255, 0)),
+      inset 0 0 0 transparent;
+  }
+}
+
+.dock-housing-glow {
+  animation: dock-housing-lightup 680ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: opacity, box-shadow;
+}
+
+.observe-dock-state--saving {
+  box-shadow:
+    inset 0 0 0 2px rgb(56 189 248 / 0.22),
+    inset 10px 0 18px rgb(255 255 255 / 0.03),
+    inset -10px 0 18px rgb(0 0 0 / 0.45),
+    0 18px 40px rgb(0 0 0 / 0.65),
+    0 0 22px rgb(56 189 248 / 0.32);
+}
+
+.observe-dock-state--saved {
+  box-shadow:
+    inset 0 0 0 2px rgb(52 211 153 / 0.22),
+    inset 10px 0 18px rgb(255 255 255 / 0.03),
+    inset -10px 0 18px rgb(0 0 0 / 0.45),
+    0 18px 40px rgb(0 0 0 / 0.65),
+    0 0 22px rgb(52 211 153 / 0.32);
+}
+
+.observe-dock-state--not-saved {
+  box-shadow:
+    inset 0 0 0 2px rgb(244 63 94 / 0.28),
+    inset 10px 0 18px rgb(255 255 255 / 0.03),
+    inset -10px 0 18px rgb(0 0 0 / 0.45),
+    0 18px 40px rgb(0 0 0 / 0.65),
+    0 0 26px rgb(244 63 94 / 0.45);
+}
+
 .observe-dock-color--red {
   box-shadow:
     inset 0 7px 10px rgb(255 255 255 / 0.3),
@@ -145,12 +201,14 @@
   .confetti-particle,
   .dock-ripple-ring,
   .dock-error-shake,
-  .card-aura-wash {
+  .card-aura-wash,
+  .dock-housing-glow {
     animation: none;
   }
   .confetti-particle,
   .dock-ripple-ring,
-  .card-aura-wash {
+  .card-aura-wash,
+  .dock-housing-glow {
     opacity: 0;
   }
 }

@@ -1250,6 +1250,15 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                   ? 'border-indigo-300/70 bg-indigo-500/10 ring-2 ring-indigo-300/40'
                   : 'border-white/10 bg-white/[0.03] hover:border-white/20';
 
+                const dockStateClass =
+                  feedback.phase === 'not-saved'
+                    ? 'border-rose-400/80 observe-dock-state--not-saved'
+                    : feedback.phase === 'saving'
+                    ? 'border-sky-400/70 observe-dock-state--saving'
+                    : feedback.phase === 'saved'
+                    ? 'border-emerald-400/65 observe-dock-state--saved'
+                    : 'border-slate-600';
+
                 return (
                   <section
                     key={student.id}
@@ -1441,10 +1450,25 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                           animate={{ opacity: 1, scale: 1, y: 0 }}
                           transition={{ duration: 0.14 }}
                           aria-label={`${student.name} probe scoring dock`}
-                          className={`observe-dock-probe flex flex-col items-center rounded-[3.2rem] border-4 border-slate-600 bg-gradient-to-b from-slate-950 via-slate-800 to-slate-950 p-1.5 md:p-2 gap-1 md:gap-2 shadow-2xl ring-1 ring-black ${
+                          data-dock-lit={activeAura?.color ?? ''}
+                          data-dock-save-state={feedback.phase}
+                          className={`observe-dock-probe relative flex flex-col items-center rounded-[3.2rem] border-4 ${dockStateClass} bg-gradient-to-b from-slate-950 via-slate-800 to-slate-950 p-1.5 md:p-2 gap-1 md:gap-2 shadow-2xl ring-1 ring-black transition-[border-color,box-shadow] duration-300 ${
                             isShaking ? 'dock-error-shake' : ''
                           }`}
                         >
+                          {activeAura && (
+                            <span
+                              key={activeAura.seq}
+                              aria-hidden="true"
+                              className="dock-housing-glow pointer-events-none absolute -inset-[4px] rounded-[3.2rem]"
+                              style={
+                                {
+                                  '--dock-glow-color':
+                                    SPECTRUM_META[activeAura.color].hex,
+                                } as React.CSSProperties
+                              }
+                            />
+                          )}
                           {PROBE_LIGHTS.map((light) => {
                             const isFlashing = flashByStudent[student.id]?.startsWith(
                               `${light.action}:`
@@ -1516,10 +1540,25 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                           animate={{ opacity: 1, scale: 1, y: 0 }}
                           transition={{ duration: 0.14 }}
                           aria-label={`${student.name} primary scoring dock`}
-                          className={`observe-dock-colors flex flex-col items-center rounded-[3.2rem] border-4 border-slate-600 bg-gradient-to-b from-slate-950 via-slate-800 to-slate-950 p-1.5 md:p-2 gap-1 md:gap-2 shadow-2xl ring-1 ring-black ${
+                          data-dock-lit={activeAura?.color ?? ''}
+                          data-dock-save-state={feedback.phase}
+                          className={`observe-dock-colors relative flex flex-col items-center rounded-[3.2rem] border-4 ${dockStateClass} bg-gradient-to-b from-slate-950 via-slate-800 to-slate-950 p-1.5 md:p-2 gap-1 md:gap-2 shadow-2xl ring-1 ring-black transition-[border-color,box-shadow] duration-300 ${
                             isShaking ? 'dock-error-shake' : ''
                           }`}
                         >
+                          {activeAura && (
+                            <span
+                              key={activeAura.seq}
+                              aria-hidden="true"
+                              className="dock-housing-glow pointer-events-none absolute -inset-[4px] rounded-[3.2rem]"
+                              style={
+                                {
+                                  '--dock-glow-color':
+                                    SPECTRUM_META[activeAura.color].hex,
+                                } as React.CSSProperties
+                              }
+                            />
+                          )}
                           {PRIMARY_LIGHTS.map((light) => {
                             const isFlashing = flashByStudent[student.id]?.startsWith(
                               `${light.color}:`

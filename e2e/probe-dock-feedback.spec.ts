@@ -298,6 +298,9 @@ test.describe('Live Probe Dock Feedback, Recovery & R2 Effects (Mocked Supabase)
 
     const statusPill = page.getByTestId(`save-status-${STUDENT_ALPHA.id}`);
     const retryBtn = page.getByTestId(`retry-save-${STUDENT_ALPHA.id}`);
+    const primaryDock = page
+      .getByTestId(`student-card-${STUDENT_ALPHA.id}`)
+      .locator('.observe-dock-colors');
 
     // Fail Q1 on scoring_attempts HTTP 500
     mock.setAttemptsWriteMode('fail-500');
@@ -306,6 +309,8 @@ test.describe('Live Probe Dock Feedback, Recovery & R2 Effects (Mocked Supabase)
     await expect(statusPill).toHaveAttribute('data-save-state', 'not-saved');
     await expect(statusPill).toContainText('Not saved');
     await expect(retryBtn).toBeVisible();
+    await expect(primaryDock).toHaveAttribute('data-dock-save-state', 'not-saved');
+    await expect(primaryDock).toHaveClass(/observe-dock-state--not-saved/);
 
     // Restore 200 for Q2 — unsaved Q1 must remain surfaced!
     mock.setAttemptsWriteMode('ok');
@@ -314,12 +319,15 @@ test.describe('Live Probe Dock Feedback, Recovery & R2 Effects (Mocked Supabase)
     await expect(statusPill).toHaveAttribute('data-save-state', 'not-saved');
     await expect(statusPill).toContainText('Saved Q2 · 1 unsaved');
     await expect(retryBtn).toBeVisible();
+    await expect(primaryDock).toHaveAttribute('data-dock-save-state', 'not-saved');
 
     // Retry while 200 recovers Q1 and flips pill back to saved
     await retryBtn.click();
     await expect(statusPill).toHaveAttribute('data-save-state', 'saved');
     await expect(statusPill).toContainText('Saved · Q1 Purple');
     await expect(retryBtn).toHaveCount(0);
+    await expect(primaryDock).toHaveAttribute('data-dock-save-state', 'saved');
+    await expect(primaryDock).toHaveClass(/observe-dock-state--saved/);
   });
 
   test('Not-saved feedback + Recovery: HTTP 500 on scoring_sessions also shows Not saved and recovers on Retry', async ({
@@ -421,6 +429,8 @@ test.describe('Live Probe Dock Feedback, Recovery & R2 Effects (Mocked Supabase)
     await launchLiveSession(page, [STUDENT_ALPHA.name], 'Day 7 — R2 Effects');
 
     const card = page.getByTestId(`student-card-${STUDENT_ALPHA.id}`);
+    const primaryDock = card.locator('.observe-dock-colors');
+    const probeDock = card.locator('.observe-dock-probe');
     const probeTrail = page.getByTestId(`probe-trail-${STUDENT_ALPHA.id}`);
     const streakBadge = page.getByTestId(`streak-badge-${STUDENT_ALPHA.id}`);
 
@@ -428,6 +438,8 @@ test.describe('Live Probe Dock Feedback, Recovery & R2 Effects (Mocked Supabase)
     await expect(card).toHaveAttribute('data-dock-mode', 'primary');
     await expect(card).toHaveAttribute('data-hit-seq', '0');
     await expect(card).toHaveAttribute('data-last-hit-color', '');
+    await expect(primaryDock).toHaveAttribute('data-dock-save-state', 'idle');
+    await expect(primaryDock).toHaveAttribute('data-dock-lit', '');
     await expect(probeTrail).toHaveCount(0);
     await expect(streakBadge).toHaveCount(0);
 
@@ -436,6 +448,9 @@ test.describe('Live Probe Dock Feedback, Recovery & R2 Effects (Mocked Supabase)
     await expect(card).toHaveAttribute('data-dock-mode', 'probe');
     await expect(card).toHaveAttribute('data-hit-seq', '1');
     await expect(card).toHaveAttribute('data-last-hit-color', 'green');
+    await expect(probeDock).toHaveAttribute('data-dock-lit', 'green');
+    await expect(probeDock.locator('.dock-housing-glow')).toBeVisible();
+    await expect(probeDock).toHaveAttribute('data-dock-save-state', 'saved');
     await expect(probeTrail).toBeVisible();
     await expect(probeTrail).toHaveAttribute('data-step-count', '1');
     await expect(probeTrail.locator('[data-step-color]')).toHaveCount(1);
@@ -446,6 +461,7 @@ test.describe('Live Probe Dock Feedback, Recovery & R2 Effects (Mocked Supabase)
     await expect(card).toHaveAttribute('data-dock-mode', 'probe');
     await expect(card).toHaveAttribute('data-hit-seq', '2');
     await expect(card).toHaveAttribute('data-last-hit-color', 'blue');
+    await expect(probeDock).toHaveAttribute('data-dock-lit', 'blue');
     await expect(probeTrail).toHaveAttribute('data-step-count', '2');
     await expect(probeTrail.locator('[data-step-color]')).toHaveCount(2);
     await expect(streakBadge).toHaveCount(0);
@@ -454,6 +470,9 @@ test.describe('Live Probe Dock Feedback, Recovery & R2 Effects (Mocked Supabase)
     await expect(card).toHaveAttribute('data-dock-mode', 'primary');
     await expect(card).toHaveAttribute('data-hit-seq', '3');
     await expect(card).toHaveAttribute('data-last-hit-color', 'indigo');
+    await expect(primaryDock).toHaveAttribute('data-dock-lit', 'indigo');
+    await expect(primaryDock.locator('.dock-housing-glow')).toBeVisible();
+    await expect(primaryDock).toHaveAttribute('data-dock-save-state', 'saved');
     await expect(probeTrail).toHaveCount(0);
     // 1 finalized indigo -> still below >= 2 threshold
     await expect(streakBadge).toHaveCount(0);
