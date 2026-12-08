@@ -632,6 +632,7 @@ test.describe('Tier 1 — Core Feature Happy Paths (390x844 Mobile)', () => {
       await expect(page.getByText(/3 finalized\s*·\s*N_total = 3/i)).toBeVisible();
       await expect(getKpiCard(page, 'RFC')).toContainText('66.7%');
       await expect(getKpiCard(page, '%c (Avg %x)')).toContainText('39.0%');
+      await expect(getKpiCard(page, '%R2')).toContainText('—');
       await assertHiddenMetricsAbsent(page);
 
       await deleteSessionInAnalysis(page, title);
@@ -680,6 +681,9 @@ test.describe('Tier 1 — Core Feature Happy Paths (390x844 Mobile)', () => {
       await saveSessionViaSummary(page);
       await expect(getKpiCard(page, 'Chunks Count (n_count)')).toContainText('2');
       await expect(getKpiCard(page, 'Max Chunks (n_depth_max)')).toContainText('3');
+      await expect(getKpiCard(page, '%R1')).toContainText('100.0%');
+      await expect(getKpiCard(page, '%R2')).toContainText('66.7%');
+      await expect(getKpiCard(page, 'n mean')).toContainText('2.00');
       // Overview is active by default — Attempt History is not in DOM until opened
       await expect(getAttemptHistorySection(page)).toHaveCount(0);
 
@@ -780,7 +784,8 @@ test.describe('Tier 1 — Core Feature Happy Paths (390x844 Mobile)', () => {
       await expect(page.getByText(/2 finalized\s*·\s*N_total = 2/i)).toBeVisible();
       await expect(getKpiCard(page, 'RFC')).toContainText('50.0%');
       await expect(getKpiCard(page, '%c (Avg %x)')).toContainText('58.5%');
-      await expect(getKpiCard(page, '%n')).toContainText('50.0%');
+      await expect(getKpiCard(page, '%R1')).toContainText('50.0%');
+      await expect(getKpiCard(page, '%R2')).toContainText('—');
       await assertHiddenMetricsAbsent(page);
 
       await deleteSessionInAnalysis(page, title);
@@ -830,7 +835,7 @@ test.describe('Tier 1 — Core Feature Happy Paths (390x844 Mobile)', () => {
   // F-F: Analysis KPIs, Charts, Overview/History Split & Session Delete (5)
   // =========================================================================
   test.describe('F-F: Analysis KPIs, Charts, Overview/History Split & Session Delete', () => {
-    test('all 7 kept KPI cards render with RFC as % and 6 unwanted metrics hidden', async ({ page }) => {
+    test('all 8 kept KPI cards render with RFC as %, Overview Metrics toggle (8/8), and 6 unwanted metrics hidden', async ({ page }) => {
       const teacher = uniqueId('ff_kpi');
       const pass = 'AnaPass123!';
       const stu = uniqueLabel('KpiStu');
@@ -860,9 +865,33 @@ test.describe('Tier 1 — Core Feature Happy Paths (390x844 Mobile)', () => {
       await expect(getKpiCard(page, 'Chunks Count (n_count)')).toContainText('1');
       await expect(getKpiCard(page, 'Max Chunks (n_depth_max)')).toContainText('3');
       await expect(getKpiCard(page, 'Avg Chunks (n_depth_avg)')).toContainText('3.00');
-      await expect(getKpiCard(page, '%n')).toContainText('66.7%');
-      await expect(getKpiCard(page, '%N')).toContainText('1.50');
+      await expect(getKpiCard(page, '%R1')).toContainText('66.7%');
+      await expect(getKpiCard(page, '%R2')).toContainText('100.0%');
+      await expect(getKpiCard(page, 'n mean')).toContainText('1.50');
       await expect(getBySessionSummaryRow(page, title)).toContainText('20.0%');
+
+      // Overview Metrics visibility picker (8/8) & toggling %R1, %R2, n mean
+      await expect(page.getByRole('button', { name: /Overview Metrics/i })).toContainText('(8/8)');
+      await page.getByRole('button', { name: 'Show / Hide metrics', exact: true }).click();
+      const pickerGroup = page.getByRole('group', { name: 'Toggle overview metrics visibility' });
+      await expect(pickerGroup.getByRole('button', { name: '%R1', exact: true })).toHaveAttribute('aria-pressed', 'true');
+      await expect(pickerGroup.getByRole('button', { name: '%R2', exact: true })).toHaveAttribute('aria-pressed', 'true');
+      await expect(pickerGroup.getByRole('button', { name: 'n mean', exact: true })).toHaveAttribute('aria-pressed', 'true');
+
+      await pickerGroup.getByRole('button', { name: '%R1', exact: true }).click();
+      await pickerGroup.getByRole('button', { name: '%R2', exact: true }).click();
+      await pickerGroup.getByRole('button', { name: 'n mean', exact: true }).click();
+      await expect(page.getByRole('button', { name: /Overview Metrics/i })).toContainText('(5/8)');
+      await expect(getKpiCard(page, '%R1')).toHaveCount(0);
+      await expect(getKpiCard(page, '%R2')).toHaveCount(0);
+      await expect(getKpiCard(page, 'n mean')).toHaveCount(0);
+
+      await page.getByRole('button', { name: 'Show all', exact: true }).click();
+      await expect(page.getByRole('button', { name: /Overview Metrics/i })).toContainText('(8/8)');
+      await expect(getKpiCard(page, '%R1')).toContainText('66.7%');
+      await expect(getKpiCard(page, '%R2')).toContainText('100.0%');
+      await expect(getKpiCard(page, 'n mean')).toContainText('1.50');
+      await page.getByRole('button', { name: 'Hide controls', exact: true }).click();
 
       await assertHiddenMetricsAbsent(page);
 
@@ -897,19 +926,22 @@ test.describe('Tier 1 — Core Feature Happy Paths (390x844 Mobile)', () => {
       await expect(page.getByRole('heading', { name: `Analysis · ${stuA}` })).toBeVisible();
       await expect(getKpiCard(page, 'RFC')).toContainText('0.0%');
       await expect(getKpiCard(page, '%c (Avg %x)')).toContainText('100.0%');
-      await expect(getKpiCard(page, '%n')).toContainText('100.0%');
+      await expect(getKpiCard(page, '%R1')).toContainText('100.0%');
+      await expect(getKpiCard(page, '%R2')).toContainText('—');
 
       await stuSelect.selectOption({ label: stuB });
       await expect(page.getByRole('heading', { name: `Analysis · ${stuB}` })).toBeVisible();
       await expect(getKpiCard(page, 'RFC')).toContainText('100.0%');
       await expect(getKpiCard(page, '%c (Avg %x)')).toContainText('0.0%');
-      await expect(getKpiCard(page, '%n')).toContainText('0.0%');
+      await expect(getKpiCard(page, '%R1')).toContainText('0.0%');
+      await expect(getKpiCard(page, '%R2')).toContainText('—');
 
       await stuSelect.selectOption('all');
       await expect(page.getByRole('heading', { name: 'Analysis · All My Students' })).toBeVisible();
       await expect(getKpiCard(page, 'RFC')).toContainText('50.0%');
       await expect(getKpiCard(page, '%c (Avg %x)')).toContainText('50.0%');
-      await expect(getKpiCard(page, '%n')).toContainText('50.0%');
+      await expect(getKpiCard(page, '%R1')).toContainText('50.0%');
+      await expect(getKpiCard(page, '%R2')).toContainText('—');
 
       await deleteSessionInAnalysis(page, title);
       await switchMobileSection(page, 'My Students');

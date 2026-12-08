@@ -379,12 +379,12 @@ export function computeMetrics(
       ? 1 - deltas.reduce((sum, d) => sum + d, 0) / deltas.length / 3
       : null;
 
-  // 12. %n = (count green + count purple) / finalizedCount
+  // 12. %R1 = (count green + count purple) / finalizedCount
   const greenPlusPurpleCount = byColor.green + purpleAttempts;
   const percentN =
     finalizedCount > 0 ? greenPlusPurpleCount / finalizedCount : null;
 
-  // 13. %N = sum(chunk depths of probed questions) / (probed questions + purple questions)
+  // 13. n mean = sum(chunk depths of probed questions) / (probed questions + purple questions)
   const probeDepthSum = probeDepths.reduce((sum, d) => sum + d, 0);
   const percentBigNDenom = probed.length + purpleAttempts;
   const percentBigN =
@@ -402,6 +402,11 @@ export function computeMetrics(
     probeOutcomeTotal > 0 ? probeOutcomeIndigoCount / probeOutcomeTotal : null;
   const probeOutcomeYellowRate =
     probeOutcomeTotal > 0 ? probeOutcomeYellowCount / probeOutcomeTotal : null;
+
+  // 15. %R2 = (blue + indigo) / (probedYellowCount + blue + indigo) from probe-flow steps only
+  const percentR2Numer = byColor.blue + byColor.indigo;
+  const percentR2Denom = probeOutcomeYellowCount + percentR2Numer;
+  const percentR2 = percentR2Denom > 0 ? percentR2Numer / percentR2Denom : null;
 
   return {
     breakdown,
@@ -421,6 +426,7 @@ export function computeMetrics(
     focusStability,
     percentN,
     percentBigN,
+    percentR2,
     probeOutcomeIndigoCount,
     probeOutcomeYellowCount,
     probeOutcomeIndigoRate,

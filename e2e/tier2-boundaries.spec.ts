@@ -768,8 +768,9 @@ test.describe('Tier 2 — Boundary, Corner & Negative Cases (390x844 Mobile)', (
 
       await expect(getKpiCard(page, 'RFC')).toContainText('0.0%');
       await expect(getKpiCard(page, '%c (Avg %x)')).toContainText('100.0%');
-      await expect(getKpiCard(page, '%n')).toContainText('100.0%');
-      await expect(getKpiCard(page, '%N')).toContainText('0.00');
+      await expect(getKpiCard(page, '%R1')).toContainText('100.0%');
+      await expect(getKpiCard(page, '%R2')).toContainText('—');
+      await expect(getKpiCard(page, 'n mean')).toContainText('0.00');
       await expect(getKpiCard(page, 'Max Chunks (n_depth_max)')).toContainText('—');
       await expect(getKpiCard(page, 'Avg Chunks (n_depth_avg)')).toContainText('—');
       await assertHiddenMetricsAbsent(page);
@@ -810,7 +811,8 @@ test.describe('Tier 2 — Boundary, Corner & Negative Cases (390x844 Mobile)', (
       await expect(getKpiCard(page, 'Chunks Count (n_count)')).toContainText('0');
       await expect(getKpiCard(page, 'Max Chunks (n_depth_max)')).toContainText('—');
       await expect(getKpiCard(page, 'Avg Chunks (n_depth_avg)')).toContainText('—');
-      await expect(getKpiCard(page, '%N')).toContainText('0.00');
+      await expect(getKpiCard(page, '%R2')).toContainText('—');
+      await expect(getKpiCard(page, 'n mean')).toContainText('0.00');
       await expect(page.getByText('No Green probe attempts finalized in this scope yet.')).toBeVisible();
       await assertHiddenMetricsAbsent(page);
 

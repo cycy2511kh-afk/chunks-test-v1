@@ -84,8 +84,9 @@ test.describe('Tier 4 — Real-World Classroom Scenarios (390x844 Mobile)', () =
     await expect(getKpiCard(page, 'Chunks Count (n_count)')).toContainText('2');
     await expect(getKpiCard(page, 'Max Chunks (n_depth_max)')).toContainText('3');
     await expect(getKpiCard(page, 'Avg Chunks (n_depth_avg)')).toContainText('2.00');
-    await expect(getKpiCard(page, '%n')).toContainText('60.0%');
-    await expect(getKpiCard(page, '%N')).toContainText('1.33');
+    await expect(getKpiCard(page, '%R1')).toContainText('60.0%');
+    await expect(getKpiCard(page, '%R2')).toContainText('66.7%');
+    await expect(getKpiCard(page, 'n mean')).toContainText('1.33');
     await expect(page.getByRole('heading', { name: 'Probe Outcome Distribution (Indigo vs Yellow)' })).toBeVisible();
     await assertHiddenMetricsAbsent(page);
     await expect(getAttemptHistorySection(page)).toHaveCount(0);
@@ -154,6 +155,7 @@ test.describe('Tier 4 — Real-World Classroom Scenarios (390x844 Mobile)', () =
     await expect(getKpiCard(page, 'RFC')).toContainText('0.0%');
     await expect(getKpiCard(page, '%c (Avg %x)')).toContainText('78.0%');
     await expect(getKpiCard(page, 'Max Chunks (n_depth_max)')).toContainText('4');
+    await expect(getKpiCard(page, '%R2')).toContainText('100.0%');
     await expect(page.getByRole('heading', { name: 'Question Record Tube Chart' })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Probe Outcome Distribution (Indigo vs Yellow)' })).toBeVisible();
     await assertHiddenMetricsAbsent(page);
@@ -229,11 +231,13 @@ test.describe('Tier 4 — Real-World Classroom Scenarios (390x844 Mobile)', () =
     await sessionSelect.selectOption(opt1!);
     await expect(getKpiCard(page, 'RFC')).toContainText('100.0%');
     await expect(getKpiCard(page, '%c (Avg %x)')).toContainText('8.5%');
+    await expect(getKpiCard(page, '%R2')).toContainText('—');
 
     await scopeGroup.getByRole('button', { name: 'Date Range' }).click();
     await expect(page.getByText(/4 finalized\s*·\s*N_total = 6/i)).toBeVisible();
     await expect(getKpiCard(page, 'RFC')).toContainText('33.3%');
     await expect(getKpiCard(page, '%c (Avg %x)')).toContainText('53.0%');
+    await expect(getKpiCard(page, '%R2')).toContainText('100.0%');
 
     await scopeGroup.getByRole('button', { name: 'All Sessions' }).click();
     await deleteSessionInAnalysis(page, sess1);

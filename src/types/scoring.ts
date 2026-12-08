@@ -88,8 +88,9 @@ export interface ComputedMetrics {
   dynamicAcn: number | null;
   awarenessRecovery: number | null;
   focusStability: number | null;
-  percentN: number | null;
-  percentBigN: number | null;
+  percentN: number | null; // Displayed as "%R1"
+  percentBigN: number | null; // Displayed as "n mean"
+  percentR2: number | null; // Displayed as "%R2"
   probeOutcomeIndigoCount: number;
   probeOutcomeYellowCount: number;
   probeOutcomeIndigoRate: number | null;

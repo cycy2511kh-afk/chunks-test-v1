@@ -168,7 +168,8 @@ test.describe('Tier 3 — Pairwise Cross-Feature Combinations (390x844 Mobile)',
     await expect(page.getByText(/2 finalized\s*·\s*N_total = 2/i)).toBeVisible();
     await expect(getKpiCard(page, 'RFC')).toContainText('50.0%');
     await expect(getKpiCard(page, '%c (Avg %x)')).toContainText('50.0%');
-    await expect(getKpiCard(page, '%n')).toContainText('50.0%');
+    await expect(getKpiCard(page, '%R1')).toContainText('50.0%');
+    await expect(getKpiCard(page, '%R2')).toContainText('—');
     await assertHiddenMetricsAbsent(page);
 
     await switchMobileSection(page, 'My Students');
@@ -211,8 +212,9 @@ test.describe('Tier 3 — Pairwise Cross-Feature Combinations (390x844 Mobile)',
     await expect(getKpiCard(page, 'Chunks Count (n_count)')).toContainText('1');
     await expect(getKpiCard(page, 'Max Chunks (n_depth_max)')).toContainText('4');
     await expect(getKpiCard(page, 'Avg Chunks (n_depth_avg)')).toContainText('4.00');
-    await expect(getKpiCard(page, '%n')).toContainText('100.0%');
-    await expect(getKpiCard(page, '%N')).toContainText('2.00');
+    await expect(getKpiCard(page, '%R1')).toContainText('100.0%');
+    await expect(getKpiCard(page, '%R2')).toContainText('100.0%');
+    await expect(getKpiCard(page, 'n mean')).toContainText('2.00');
     await expect(page.getByRole('heading', { name: 'Probe Outcome Distribution (Indigo vs Yellow)' })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Question Record Tube Chart' })).toBeVisible();
     await assertHiddenMetricsAbsent(page);
@@ -259,7 +261,8 @@ test.describe('Tier 3 — Pairwise Cross-Feature Combinations (390x844 Mobile)',
     await expect(page.getByText(/2 finalized\s*·\s*N_total = 2/i)).toBeVisible();
     await expect(getKpiCard(page, 'RFC')).toContainText('0.0%');
     await expect(getKpiCard(page, '%c (Avg %x)')).toContainText('100.0%');
-    await expect(getKpiCard(page, '%n')).toContainText('100.0%');
+    await expect(getKpiCard(page, '%R1')).toContainText('100.0%');
+    await expect(getKpiCard(page, '%R2')).toContainText('—');
 
     await deleteSessionInAnalysis(page, title);
     await switchMobileSection(page, 'My Students');
@@ -329,7 +332,8 @@ test.describe('Tier 3 — Pairwise Cross-Feature Combinations (390x844 Mobile)',
     await expect(page.getByText(/1 finalized\s*·\s*N_total = 1/i)).toBeVisible();
     await expect(getKpiCard(page, 'RFC')).toContainText('0.0%');
     await expect(getKpiCard(page, '%c (Avg %x)')).toContainText('100.0%');
-    await expect(getKpiCard(page, '%n')).toContainText('100.0%');
+    await expect(getKpiCard(page, '%R1')).toContainText('100.0%');
+    await expect(getKpiCard(page, '%R2')).toContainText('—');
 
     await deleteSessionInAnalysis(page, title);
     await switchMobileSection(page, 'My Students');

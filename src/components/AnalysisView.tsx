@@ -65,9 +65,12 @@ type OverviewMetricKey =
   | 'nDepthMax'
   | 'nDepthAvg'
   | 'percentN'
+  | 'percentR2'
   | 'percentBigN';
 
 const OVERVIEW_METRICS_STORAGE_KEY = 'chunks-scoring:overview-visible-metrics';
+const OVERVIEW_METRICS_VERSION_KEY =
+  'chunks-scoring:overview-visible-metrics:version';
 
 const OVERVIEW_METRIC_OPTIONS: Array<{ key: OverviewMetricKey; label: string }> = [
   { key: 'rfc', label: 'RFC' },
@@ -75,8 +78,9 @@ const OVERVIEW_METRIC_OPTIONS: Array<{ key: OverviewMetricKey; label: string }> 
   { key: 'nCount', label: 'Chunks Count (n_count)' },
   { key: 'nDepthMax', label: 'Max Chunks (n_depth_max)' },
   { key: 'nDepthAvg', label: 'Avg Chunks (n_depth_avg)' },
-  { key: 'percentN', label: '%n' },
-  { key: 'percentBigN', label: '%N' },
+  { key: 'percentN', label: '%R1' },
+  { key: 'percentR2', label: '%R2' },
+  { key: 'percentBigN', label: 'n mean' },
 ];
 
 const ALL_OVERVIEW_METRIC_KEYS: OverviewMetricKey[] =
@@ -89,7 +93,19 @@ function loadVisibleOverviewMetrics(): OverviewMetricKey[] {
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return ALL_OVERVIEW_METRIC_KEYS;
     const validSet = new Set<string>(ALL_OVERVIEW_METRIC_KEYS);
-    return parsed.filter((k): k is OverviewMetricKey => validSet.has(String(k)));
+    const filtered = parsed.filter((k): k is OverviewMetricKey =>
+      validSet.has(String(k))
+    );
+    const version = window.localStorage.getItem(OVERVIEW_METRICS_VERSION_KEY);
+    if (version !== '2' && !filtered.includes('percentR2')) {
+      const percentNIndex = filtered.indexOf('percentN');
+      if (percentNIndex >= 0) {
+        filtered.splice(percentNIndex + 1, 0, 'percentR2');
+      } else {
+        filtered.push('percentR2');
+      }
+    }
+    return filtered;
   } catch {
     return ALL_OVERVIEW_METRIC_KEYS;
   }
@@ -143,6 +159,7 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
         OVERVIEW_METRICS_STORAGE_KEY,
         JSON.stringify(visibleMetrics)
       );
+      window.localStorage.setItem(OVERVIEW_METRICS_VERSION_KEY, '2');
     } catch {
       // ignore storage errors
     }
@@ -736,11 +753,11 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                   </div>
                   )}
 
-                  {/* 6. %n = (Green + Purple) / finalized */}
+                  {/* 6. %R1 = (Green + Purple) / finalized */}
                   {isMetricVisible('percentN') && (
                   <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm p-3.5">
                     <div className="flex items-center justify-between text-xs text-slate-500">
-                      <span className="font-semibold text-slate-700">%n</span>
+                      <span className="font-semibold text-slate-700">%R1</span>
                       <span className="inline-flex items-center gap-1">
                         <span
                           className="w-2 h-2 rounded-full"
@@ -763,11 +780,44 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                   </div>
                   )}
 
-                  {/* 7. %N = sum(n depth) / (probed + purple) */}
+                  {/* 7. %R2 = (Blue + Indigo) / (probed Yellow + Blue + Indigo) */}
+                  {isMetricVisible('percentR2') && (
+                  <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm p-3.5">
+                    <div className="flex items-center justify-between text-xs text-slate-500">
+                      <span className="font-semibold text-slate-700">%R2</span>
+                      <span className="inline-flex items-center gap-1">
+                        <span
+                          className="w-2 h-2 rounded-full"
+                          style={{ backgroundColor: SPECTRUM_META.blue.hex }}
+                        />
+                        <span
+                          className="w-2 h-2 rounded-full"
+                          style={{ backgroundColor: SPECTRUM_META.indigo.hex }}
+                        />
+                        <span
+                          className="w-2 h-2 rounded-full"
+                          style={{ backgroundColor: SPECTRUM_META.yellow.hex }}
+                        />
+                      </span>
+                    </div>
+                    <div className="font-mono text-xl font-bold text-slate-900 tabular-nums mt-1.5">
+                      {formatPct(metrics.percentR2)}
+                    </div>
+                    <div className="mt-1 font-mono text-[11px] text-slate-500 tabular-nums">
+                      ({metrics.breakdown.byColor.blue} B +{' '}
+                      {metrics.breakdown.byColor.indigo} I) / (
+                      {metrics.probeOutcomeYellowCount} Y +{' '}
+                      {metrics.breakdown.byColor.blue} B +{' '}
+                      {metrics.breakdown.byColor.indigo} I)
+                    </div>
+                  </div>
+                  )}
+
+                  {/* 8. n mean = sum(n depth) / (probed + purple) */}
                   {isMetricVisible('percentBigN') && (
                   <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm p-3.5">
                     <div className="flex items-center justify-between text-xs text-slate-500">
-                      <span className="font-semibold text-slate-700">%N</span>
+                      <span className="font-semibold text-slate-700">n mean</span>
                       <span className="font-mono text-[10px]">
                         Decimal ratio
                       </span>

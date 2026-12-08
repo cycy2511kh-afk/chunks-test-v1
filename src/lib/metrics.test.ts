@@ -363,7 +363,7 @@ describe('calculateSpectrumStepBreakdown', () => {
 });
 
 describe('computeMetrics empty & probe-only windows', () => {
-  it('returns null for all 11 metrics on empty and probe_open-only arrays', () => {
+  it('returns null for all metrics including %R1, n mean, and %R2 on empty and probe_open-only arrays', () => {
     const empty = computeMetrics([]);
     expect(empty.finalizedCount).toBe(0);
     expect(empty.openProbeCount).toBe(0);
@@ -379,6 +379,9 @@ describe('computeMetrics empty & probe-only windows', () => {
     expect(empty.dynamicAcn).toBeNull();
     expect(empty.awarenessRecovery).toBeNull();
     expect(empty.focusStability).toBeNull();
+    expect(empty.percentN).toBeNull();
+    expect(empty.percentBigN).toBeNull();
+    expect(empty.percentR2).toBeNull();
 
     const probeOnly = [
       makeAttempt({
@@ -396,6 +399,9 @@ describe('computeMetrics empty & probe-only windows', () => {
       expect(m.dynamicAcn).toBeNull();
       expect(m.rfc).toBeNull();
       expect(m.focusStability).toBeNull();
+      expect(m.percentN).toBeNull();
+      expect(m.percentBigN).toBeNull();
+      expect(m.percentR2).toBeNull();
     }
   });
 });
@@ -810,7 +816,7 @@ describe('computeSessionTrends & formatters', () => {
     expect(formatNum(0.6666, 3)).toBe('0.667');
   });
 
-  it('computes %n, %N, and Indigo vs Yellow probe outcome breakdown accurately', () => {
+  it('computes %R1, %R2, n mean, and Indigo vs Yellow probe outcome breakdown accurately', () => {
     // Worked example: 3 questions -> Orange, Purple, Green->Blue->Indigo (probeEventCount=2 -> depth=3)
     const worked = [
       makeAttempt({ effectiveColor: 'orange' }),
@@ -824,12 +830,13 @@ describe('computeSessionTrends & formatters', () => {
     const m = computeMetrics(worked);
     expect(m.percentN).toBeCloseTo(2 / 3, 8);
     expect(m.percentBigN).toBeCloseTo(3 / 2, 8);
+    expect(m.percentR2).toBe(1);
     expect(m.probeOutcomeIndigoCount).toBe(1);
     expect(m.probeOutcomeYellowCount).toBe(0);
     expect(m.probeOutcomeIndigoRate).toBe(1);
     expect(m.probeOutcomeYellowRate).toBe(0);
 
-    // Mixed probe outcomes: 1 Indigo (depth=3) + 1 immediate Yellow Fail (probeEventCount=0 -> depth=1) + 1 Purple + 1 Red
+    // Mixed probe outcomes: 1 Indigo (depth=3) + 1 immediate Yellow Fail (probeEventCount=0 -> depth=1) + 1 Purple + 1 Orange
     const mixed = [
       ...worked,
       makeAttempt({
@@ -839,21 +846,146 @@ describe('computeSessionTrends & formatters', () => {
       }),
     ];
     const m2 = computeMetrics(mixed);
-    // Green count = 2, Purple count = 1, finalized = 4 => %n = 3/4 = 0.75
+    // Green count = 2, Purple count = 1, finalized = 4 => %R1 = 3/4 = 0.75
     expect(m2.percentN).toBeCloseTo(3 / 4, 8);
-    // Depth sum = 3 + 1 = 4; denom = 2 probed + 1 purple = 3 => %N = 4/3
+    // Depth sum = 3 + 1 = 4; denom = 2 probed + 1 purple = 3 => n mean = 4/3
     expect(m2.percentBigN).toBeCloseTo(4 / 3, 8);
+    // Blue = 1, Indigo = 1, probed Yellow = 1 => %R2 = 2/3
+    expect(m2.percentR2).toBeCloseTo(2 / 3, 8);
     expect(m2.probeOutcomeIndigoCount).toBe(1);
     expect(m2.probeOutcomeYellowCount).toBe(1);
     expect(m2.probeOutcomeIndigoRate).toBeCloseTo(0.5, 8);
     expect(m2.probeOutcomeYellowRate).toBeCloseTo(0.5, 8);
 
-    // Empty / warm-only returns null for %N and 0 for %n
+    // Warm-only returns null for n mean and %R2, and 0 for %R1
     const warmOnly = [makeAttempt({ effectiveColor: 'red' })];
     const m3 = computeMetrics(warmOnly);
     expect(m3.percentN).toBe(0);
     expect(m3.percentBigN).toBeNull();
+    expect(m3.percentR2).toBeNull();
     expect(m3.probeOutcomeIndigoRate).toBeNull();
     expect(m3.probeOutcomeYellowRate).toBeNull();
+  });
+
+  it('computes %R2 edge cases and formats %R1, %R2, and n mean cleanly', () => {
+    // 1. Zero probe denominator: empty, probe_open-only, and non-probed attempts only (including non-probed yellow)
+    expect(computeMetrics([]).percentR2).toBeNull();
+    expect(
+      computeMetrics([
+        makeAttempt({
+          status: 'probe_open',
+          effectiveColor: 'green',
+          enteredProbeFlow: true,
+          probeEventCount: 1,
+        }),
+      ]).percentR2
+    ).toBeNull();
+
+    const nonProbedOnly = [
+      makeAttempt({ effectiveColor: 'red' }),
+      makeAttempt({ effectiveColor: 'yellow', enteredProbeFlow: false }),
+      makeAttempt({ effectiveColor: 'purple', enteredProbeFlow: false }),
+    ];
+    const nonProbedMetrics = computeMetrics(nonProbedOnly);
+    expect(nonProbedMetrics.breakdown.byColor.yellow).toBe(1);
+    expect(nonProbedMetrics.probeOutcomeYellowCount).toBe(0);
+    expect(nonProbedMetrics.percentR2).toBeNull();
+    expect(formatPct(nonProbedMetrics.percentR2)).toBe('—');
+    expect(formatPct(nonProbedMetrics.percentN)).toBe('33.3%');
+    expect(formatNum(nonProbedMetrics.percentBigN, 2)).toBe('0.00');
+
+    // 2. Non-probed yellow excluded from %R2 even when mixed with probed attempts
+    const mixedNonProbedYellowWithIndigo = [
+      makeAttempt({ effectiveColor: 'yellow', enteredProbeFlow: false }),
+      makeAttempt({
+        effectiveColor: 'indigo',
+        enteredProbeFlow: true,
+        probeEventCount: 2,
+      }),
+    ];
+    const mixedIndigoMetrics = computeMetrics(mixedNonProbedYellowWithIndigo);
+    expect(mixedIndigoMetrics.breakdown.byColor.yellow).toBe(1);
+    expect(mixedIndigoMetrics.probeOutcomeYellowCount).toBe(0);
+    expect(mixedIndigoMetrics.percentR2).toBe(1);
+    expect(formatPct(mixedIndigoMetrics.percentR2)).toBe('100.0%');
+
+    const mixedNonProbedYellowWithProbedYellow = [
+      makeAttempt({ effectiveColor: 'yellow', enteredProbeFlow: false }),
+      makeAttempt({
+        effectiveColor: 'yellow',
+        enteredProbeFlow: true,
+        probeEventCount: 0,
+      }),
+    ];
+    const mixedYellowMetrics = computeMetrics(mixedNonProbedYellowWithProbedYellow);
+    expect(mixedYellowMetrics.breakdown.byColor.yellow).toBe(2);
+    expect(mixedYellowMetrics.probeOutcomeYellowCount).toBe(1);
+    expect(mixedYellowMetrics.percentR2).toBe(0);
+    expect(formatPct(mixedYellowMetrics.percentR2)).toBe('0.0%');
+
+    // 3. Probed yellow included in %R2: Green -> Yellow (0) and Green -> Blue -> Yellow (0.5)
+    const greenToYellow = computeMetrics([
+      makeAttempt({
+        effectiveColor: 'yellow',
+        enteredProbeFlow: true,
+        probeEventCount: 0,
+      }),
+    ]);
+    expect(greenToYellow.percentR2).toBe(0);
+    expect(formatPct(greenToYellow.percentR2)).toBe('0.0%');
+
+    const greenBlueToYellow = computeMetrics([
+      makeAttempt({
+        effectiveColor: 'yellow',
+        enteredProbeFlow: true,
+        probeEventCount: 1,
+      }),
+    ]);
+    expect(greenBlueToYellow.percentR2).toBeCloseTo(0.5, 8);
+    expect(formatPct(greenBlueToYellow.percentR2)).toBe('50.0%');
+
+    // 4. Probed indigo: Green -> Indigo (1) and Green -> Blue -> Indigo (1)
+    const greenToIndigo = computeMetrics([
+      makeAttempt({
+        effectiveColor: 'indigo',
+        enteredProbeFlow: true,
+        probeEventCount: 1,
+      }),
+    ]);
+    expect(greenToIndigo.percentR2).toBe(1);
+    expect(formatPct(greenToIndigo.percentR2)).toBe('100.0%');
+
+    const greenBlueToIndigo = computeMetrics([
+      makeAttempt({
+        effectiveColor: 'indigo',
+        enteredProbeFlow: true,
+        probeEventCount: 2,
+      }),
+    ]);
+    expect(greenBlueToIndigo.percentR2).toBe(1);
+    expect(formatPct(greenBlueToIndigo.percentR2)).toBe('100.0%');
+
+    // 5. Formatting check for %R1, %R2, and n mean (2 decimals)
+    const scenario1 = computeMetrics([
+      makeAttempt({ effectiveColor: 'red' }),
+      makeAttempt({ effectiveColor: 'orange' }),
+      makeAttempt({
+        effectiveColor: 'indigo',
+        enteredProbeFlow: true,
+        probeEventCount: 2,
+      }),
+      makeAttempt({ effectiveColor: 'purple' }),
+      makeAttempt({
+        effectiveColor: 'yellow',
+        enteredProbeFlow: true,
+        probeEventCount: 0,
+      }),
+    ]);
+    expect(scenario1.percentN).toBeCloseTo(0.6, 8);
+    expect(scenario1.percentR2).toBeCloseTo(2 / 3, 8);
+    expect(scenario1.percentBigN).toBeCloseTo(4 / 3, 8);
+    expect(formatPct(scenario1.percentN)).toBe('60.0%');
+    expect(formatPct(scenario1.percentR2)).toBe('66.7%');
+    expect(formatNum(scenario1.percentBigN, 2)).toBe('1.33');
   });
 });
