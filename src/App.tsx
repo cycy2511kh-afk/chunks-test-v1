@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AdminNavView,
+  Attempt,
   ObserveSession,
   Student,
   TeacherNavView,
@@ -135,6 +136,7 @@ export default function App() {
   const [activeSession, setActiveSession] = useState<ActiveLiveSession | null>(
     null
   );
+  const dirtyLiveSessionIdsRef = useRef<Set<string>>(new Set());
 
   // Analysis & teacher filter state
   const [selectedTeacherId, setSelectedTeacherId] = useState<string | 'all'>(
@@ -147,6 +149,7 @@ export default function App() {
   const [analysisSessionId, setAnalysisSessionId] = useState<string>('');
 
   const resetSessionState = useCallback(() => {
+    dirtyLiveSessionIdsRef.current.clear();
     setCurrentUser(null);
     setAccounts([]);
     setAccountStudentCounts({});
@@ -673,6 +676,21 @@ export default function App() {
     []
   );
 
+  const handleLiveAttemptSave = useCallback(
+    async (sessionMeta: Omit<ObserveSession, 'attempts'>, attempt: Attempt) => {
+      dirtyLiveSessionIdsRef.current.add(sessionMeta.id);
+      await dataStore.saveLiveAttempt(sessionMeta, attempt);
+    },
+    []
+  );
+
+  const handleLiveAttemptDelete = useCallback(
+    async (sessionId: string, studentId: string, questionNumber: number) => {
+      await dataStore.deleteLiveAttempt(sessionId, studentId, questionNumber);
+    },
+    []
+  );
+
   const handleFinishAndSave = useCallback(async () => {
     if (!activeSession || !currentUser) return;
     const finalizedAttempts = activeSession.attempts.filter(
@@ -694,6 +712,7 @@ export default function App() {
       currentUser.role === 'admin' ? undefined : currentUser.id;
     try {
       await dataStore.saveSession(savedSession);
+      dirtyLiveSessionIdsRef.current.delete(savedSession.id);
       const nextSessions = await dataStore.listSessions(listScopeId);
       setAllSessions(nextSessions);
 
@@ -722,9 +741,18 @@ export default function App() {
     }
   }, [activeSession, currentUser, verifyOrEvictOnAuthError]);
 
-  const handleDiscardSession = useCallback(() => {
+  const handleDiscardSession = useCallback(async () => {
+    if (!activeSession) return;
+    const sessionId = activeSession.id;
+    if (
+      dirtyLiveSessionIdsRef.current.has(sessionId) ||
+      activeSession.attempts.length > 0
+    ) {
+      await dataStore.deleteSession(sessionId).catch(() => undefined);
+    }
+    dirtyLiveSessionIdsRef.current.delete(sessionId);
     setActiveSession(null);
-  }, []);
+  }, [activeSession]);
 
   const handleDeleteSession = useCallback(
     async (sessionId: string) => {
@@ -798,6 +826,8 @@ export default function App() {
         audioMuted={audioMuted}
         onToggleAudioMuted={handleToggleAudioMuted}
         onUpdateSession={handleUpdateActiveSession}
+        onSaveLiveAttempt={handleLiveAttemptSave}
+        onDeleteLiveAttempt={handleLiveAttemptDelete}
         onFinishAndSave={handleFinishAndSave}
         onDiscardSession={handleDiscardSession}
       />

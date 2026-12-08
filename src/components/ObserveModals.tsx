@@ -435,7 +435,7 @@ interface SessionSummaryModalProps {
   students: Student[];
   attempts: Attempt[];
   onSaveAndViewAnalysis: () => Promise<void> | void;
-  onDiscardSession: () => void;
+  onDiscardSession: () => Promise<void> | void;
   onClose: () => void;
 }
 
@@ -448,12 +448,13 @@ export const SessionSummaryModal: React.FC<SessionSummaryModalProps> = ({
   onClose,
 }) => {
   const [isSaving, setIsSaving] = useState(false);
+  const [isDiscarding, setIsDiscarding] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const overall = computeMetrics(attempts);
   const openProbes = attempts.filter((a) => a.status === 'probe_open');
 
   const handleSave = async () => {
-    if (isSaving || overall.finalizedCount === 0) return;
+    if (isSaving || isDiscarding || overall.finalizedCount === 0) return;
     setSaveError(null);
     setIsSaving(true);
     try {
@@ -468,13 +469,23 @@ export const SessionSummaryModal: React.FC<SessionSummaryModalProps> = ({
     }
   };
 
+  const handleDiscard = async () => {
+    if (isSaving || isDiscarding) return;
+    setIsDiscarding(true);
+    try {
+      await onDiscardSession();
+    } catch {
+      setIsDiscarding(false);
+    }
+  };
+
   return (
     <ModalBackdrop
       title="Session Summary"
       subtitle={`${title} · ${students.map((s) => s.name).join(' & ')}`}
       icon={<CheckCircle2 className="w-4 h-4 text-emerald-400" />}
       onClose={() => {
-        if (!isSaving) onClose();
+        if (!isSaving && !isDiscarding) onClose();
       }}
       maxWidthClass="max-w-2xl"
     >
@@ -609,17 +620,17 @@ export const SessionSummaryModal: React.FC<SessionSummaryModalProps> = ({
         <div className="pt-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-3">
           <button
             type="button"
-            disabled={isSaving}
-            onClick={onDiscardSession}
+            disabled={isSaving || isDiscarding}
+            onClick={handleDiscard}
             className="px-3.5 py-2 text-xs font-medium text-red-400 hover:bg-red-500/10 disabled:opacity-40 rounded-xl transition-colors"
           >
-            Discard &amp; Exit
+            {isDiscarding ? 'Discarding...' : 'Discard & Exit'}
           </button>
 
           <div className="flex items-center gap-2">
             <button
               type="button"
-              disabled={isSaving}
+              disabled={isSaving || isDiscarding}
               onClick={onClose}
               className="px-3.5 py-2 text-xs font-medium text-slate-200 bg-white/5 border border-white/10 hover:bg-white/10 disabled:opacity-40 rounded-xl transition-colors"
             >
@@ -627,7 +638,7 @@ export const SessionSummaryModal: React.FC<SessionSummaryModalProps> = ({
             </button>
             <button
               type="button"
-              disabled={overall.finalizedCount === 0 || isSaving}
+              disabled={overall.finalizedCount === 0 || isSaving || isDiscarding}
               onClick={handleSave}
               className="px-4 py-2 text-xs font-semibold text-white bg-gradient-to-r from-emerald-600 to-teal-600 hover:brightness-110 disabled:opacity-40 disabled:cursor-not-allowed rounded-xl transition-all whitespace-nowrap"
             >
