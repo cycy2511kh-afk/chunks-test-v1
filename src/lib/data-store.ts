@@ -41,6 +41,15 @@ export interface DataStore {
   renameStudent(studentId: string, name: string): Promise<Student>;
   deleteStudent(studentId: string): Promise<void>;
   listSessions(teacherId?: string): Promise<ObserveSession[]>;
+  saveLiveAttempt(
+    sessionMeta: Omit<ObserveSession, 'attempts'>,
+    attempt: Attempt
+  ): Promise<void>;
+  deleteLiveAttempt(
+    sessionId: string,
+    studentId: string,
+    questionNumber: number
+  ): Promise<void>;
   saveSession(session: ObserveSession): Promise<ObserveSession>;
   deleteSession(sessionId: string): Promise<void>;
   getAudioMuted(): boolean;
@@ -166,8 +175,26 @@ function throwIfError(
   throw new Error(error.message);
 }
 
-class SupabaseDataStore implements DataStore {
+export class SupabaseDataStore implements DataStore {
   readonly mode: SyncBackendMode = 'supabase';
+  private sessionQueues = new Map<string, Promise<void>>();
+  private createdLiveSessions = new Set<string>();
+
+  private enqueueSessionOp<T>(
+    sessionId: string,
+    op: () => Promise<T>
+  ): Promise<T> {
+    const prev = this.sessionQueues.get(sessionId) ?? Promise.resolve();
+    const tail = prev.catch(() => undefined).then(op);
+    this.sessionQueues.set(
+      sessionId,
+      tail.then(
+        () => undefined,
+        () => undefined
+      )
+    );
+    return tail;
+  }
 
   private async getValidAccessToken(): Promise<string> {
     const { data: sessionData, error: sessionErr } =
@@ -541,54 +568,170 @@ class SupabaseDataStore implements DataStore {
     }));
   }
 
-  async saveSession(session: ObserveSession): Promise<ObserveSession> {
-    const { error: sessionErr } = await supabase
-      .from('scoring_sessions')
-      .insert({
-        id: session.id,
-        teacher_id: session.teacherId,
-        title: session.title,
-        student_ids: session.studentIds,
-        started_at: session.startedAt,
-        finished_at: session.finishedAt,
-      });
-
-    throwIfError(sessionErr);
-
-    if (session.attempts.length > 0) {
-      const attemptRows = session.attempts.map((a) => ({
-        id: a.id,
-        session_id: session.id,
-        teacher_id: session.teacherId,
-        student_id: a.studentId,
-        question_number: a.questionNumber,
-        status: a.status,
-        entered_probe_flow: a.enteredProbeFlow,
-        probe_event_count: Math.max(0, a.probeEventCount),
-        effective_color: a.effectiveColor,
-        timestamp: a.timestamp,
-      }));
-
-      const { error: attemptsErr } = await supabase
-        .from('scoring_attempts')
-        .insert(attemptRows);
-
-      if (attemptsErr) {
-        await supabase.from('scoring_sessions').delete().eq('id', session.id);
-        throwIfError(attemptsErr);
-      }
+  async saveLiveAttempt(
+    sessionMeta: Omit<ObserveSession, 'attempts'>,
+    attempt: Attempt
+  ): Promise<void> {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      throw new Error('Offline — result not saved.');
     }
 
-    return session;
+    return this.enqueueSessionOp(sessionMeta.id, async () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        throw new Error('Offline — result not saved.');
+      }
+
+      if (!this.createdLiveSessions.has(sessionMeta.id)) {
+        const { error: sessionErr } = await supabase
+          .from('scoring_sessions')
+          .upsert(
+            {
+              id: sessionMeta.id,
+              teacher_id: sessionMeta.teacherId,
+              title: sessionMeta.title,
+              student_ids: sessionMeta.studentIds,
+              started_at: sessionMeta.startedAt,
+              finished_at: new Date().toISOString(),
+            },
+            { onConflict: 'id' }
+          );
+
+        if (sessionErr) {
+          this.createdLiveSessions.delete(sessionMeta.id);
+          throwIfError(sessionErr);
+        }
+        this.createdLiveSessions.add(sessionMeta.id);
+      }
+
+      const { error: attemptErr } = await supabase
+        .from('scoring_attempts')
+        .upsert(
+          {
+            id: attempt.id,
+            session_id: sessionMeta.id,
+            teacher_id: sessionMeta.teacherId,
+            student_id: attempt.studentId,
+            question_number: attempt.questionNumber,
+            status: attempt.status,
+            entered_probe_flow: attempt.enteredProbeFlow,
+            probe_event_count: Math.max(0, attempt.probeEventCount),
+            effective_color: attempt.effectiveColor,
+            timestamp: attempt.timestamp,
+          },
+          { onConflict: 'session_id,student_id,question_number' }
+        );
+
+      if (attemptErr) {
+        this.createdLiveSessions.delete(sessionMeta.id);
+        throwIfError(attemptErr);
+      }
+    });
+  }
+
+  async deleteLiveAttempt(
+    sessionId: string,
+    studentId: string,
+    questionNumber: number
+  ): Promise<void> {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      throw new Error('Offline — cancelled probe not synced.');
+    }
+
+    return this.enqueueSessionOp(sessionId, async () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        throw new Error('Offline — cancelled probe not synced.');
+      }
+
+      const { error } = await supabase
+        .from('scoring_attempts')
+        .delete()
+        .eq('session_id', sessionId)
+        .eq('student_id', studentId)
+        .eq('question_number', questionNumber);
+
+      throwIfError(error);
+    });
+  }
+
+  async saveSession(session: ObserveSession): Promise<ObserveSession> {
+    return this.enqueueSessionOp(session.id, async () => {
+      const { error: sessionErr } = await supabase
+        .from('scoring_sessions')
+        .upsert(
+          {
+            id: session.id,
+            teacher_id: session.teacherId,
+            title: session.title,
+            student_ids: session.studentIds,
+            started_at: session.startedAt,
+            finished_at: session.finishedAt,
+          },
+          { onConflict: 'id' }
+        );
+
+      if (sessionErr) {
+        this.createdLiveSessions.delete(session.id);
+        throwIfError(sessionErr);
+      }
+      this.createdLiveSessions.add(session.id);
+
+      const finalizedAttempts = session.attempts.filter(
+        (a) => a.status === 'finalized'
+      );
+
+      if (finalizedAttempts.length > 0) {
+        const attemptRows = finalizedAttempts.map((a) => ({
+          id: a.id,
+          session_id: session.id,
+          teacher_id: session.teacherId,
+          student_id: a.studentId,
+          question_number: a.questionNumber,
+          status: a.status,
+          entered_probe_flow: a.enteredProbeFlow,
+          probe_event_count: Math.max(0, a.probeEventCount),
+          effective_color: a.effectiveColor,
+          timestamp: a.timestamp,
+        }));
+
+        const { error: attemptsErr } = await supabase
+          .from('scoring_attempts')
+          .upsert(attemptRows, {
+            onConflict: 'session_id,student_id,question_number',
+          });
+
+        throwIfError(attemptsErr);
+      }
+
+      const { error: cleanupErr } = await supabase
+        .from('scoring_attempts')
+        .delete()
+        .eq('session_id', session.id)
+        .eq('status', 'probe_open');
+
+      throwIfError(cleanupErr);
+
+      return session;
+    });
   }
 
   async deleteSession(sessionId: string): Promise<void> {
-    const { error } = await supabase
-      .from('scoring_sessions')
-      .delete()
-      .eq('id', sessionId);
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      throw new Error('Offline — cannot delete session.');
+    }
 
-    throwIfError(error);
+    return this.enqueueSessionOp(sessionId, async () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        throw new Error('Offline — cannot delete session.');
+      }
+
+      this.createdLiveSessions.delete(sessionId);
+      const { error } = await supabase
+        .from('scoring_sessions')
+        .delete()
+        .eq('id', sessionId);
+
+      throwIfError(error);
+    });
   }
 
   getAudioMuted(): boolean {

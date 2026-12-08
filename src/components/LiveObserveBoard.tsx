@@ -1,11 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowLeft,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Flag,
   Keyboard,
   LayoutGrid,
+  Loader2,
   Map as MapIcon,
   PanelLeftClose,
   PanelLeftOpen,
@@ -13,14 +16,31 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import { Attempt, PrimaryColor, Student } from '../types/scoring';
+import { MotionConfig, motion } from 'motion/react';
+import {
+  Attempt,
+  ObserveSession,
+  PrimaryColor,
+  SpectrumColor,
+  Student,
+} from '../types/scoring';
 import {
   computeMetrics,
   getAttemptChunkDepth,
+  getExpandedStepsForAttempt,
   SPECTRUM_META,
 } from '../lib/metrics';
+import {
+  applyPrimaryScoreTransition,
+  applyProbeActionTransition,
+  createInitialSaveFeedback,
+  getUnsavedAttemptsSorted,
+  SaveFeedbackAction,
+  saveFeedbackReducer,
+  StudentSaveFeedback,
+} from '../lib/live-save';
 import { playColorClick } from '../lib/color-audio';
-import { ConfettiBurst } from './ConfettiBurst';
+import { ConfettiBurst, ConfettiVariant } from './ConfettiBurst';
 import {
   KeyboardShortcutsModal,
   ObserveHeatmapModal,
@@ -46,8 +66,23 @@ interface LiveObserveBoardProps {
   audioMuted: boolean;
   onToggleAudioMuted: () => void;
   onUpdateSession: (updater: (prev: ActiveLiveSession) => ActiveLiveSession) => void;
+  onSaveLiveAttempt?: (
+    sessionMeta: Omit<ObserveSession, 'attempts'>,
+    attempt: Attempt
+  ) => Promise<void>;
+  onDeleteLiveAttempt?: (
+    sessionId: string,
+    studentId: string,
+    questionNumber: number
+  ) => Promise<void>;
   onFinishAndSave: () => Promise<void> | void;
-  onDiscardSession: () => void;
+  onDiscardSession: () => Promise<void> | void;
+}
+
+interface LastHitState {
+  color: SpectrumColor;
+  hitSeq: number;
+  outcome: 'hit' | 'error';
 }
 
 const PRIMARY_LIGHTS: Array<{
@@ -89,6 +124,7 @@ const PRIMARY_LIGHTS: Array<{
 
 const PROBE_LIGHTS: Array<{
   action: 'fail' | 'continue' | 'done';
+  spectrumColor: SpectrumColor;
   shortcut: string;
   label: string;
   subtext: string;
@@ -96,6 +132,7 @@ const PROBE_LIGHTS: Array<{
 }> = [
   {
     action: 'fail',
+    spectrumColor: 'yellow',
     shortcut: 'F',
     label: 'Yellow',
     subtext: 'Fail',
@@ -104,6 +141,7 @@ const PROBE_LIGHTS: Array<{
   },
   {
     action: 'continue',
+    spectrumColor: 'blue',
     shortcut: 'C',
     label: 'Blue',
     subtext: 'Continue',
@@ -112,6 +150,7 @@ const PROBE_LIGHTS: Array<{
   },
   {
     action: 'done',
+    spectrumColor: 'indigo',
     shortcut: 'D',
     label: 'Indigo',
     subtext: 'Done',
@@ -126,12 +165,21 @@ function extractDayLabel(title: string): string {
   return title.length > 14 ? `${title.slice(0, 14)}…` : title;
 }
 
+function isOfflineError(err: unknown): boolean {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return true;
+  }
+  return err instanceof Error && /offline/i.test(err.message);
+}
+
 export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
   session,
   students,
   audioMuted,
   onToggleAudioMuted,
   onUpdateSession,
+  onSaveLiveAttempt,
+  onDeleteLiveAttempt,
   onFinishAndSave,
   onDiscardSession,
 }) => {
@@ -140,20 +188,90 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
   const [mobileRailOpen, setMobileRailOpen] = useState(false);
   const [railWidth, setRailWidth] = useState(248);
   const isResizingRef = useRef(false);
+  const isMountedRef = useRef(true);
 
   const [showQuestionMap, setShowQuestionMap] = useState(false);
   const [heatmapStudentId, setHeatmapStudentId] = useState<string | null>(null);
   const [showHeatmap, setShowHeatmap] = useState(false);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [showSummary, setShowSummary] = useState(false);
+  const [isDiscarding, setIsDiscarding] = useState(false);
 
-  // Tap flash / ripple glow tracking
-  const [flashKey, setFlashKey] = useState<string | null>(null);
-  const flashTimerRef = useRef<number | null>(null);
+  // Synchronous session & feedback refs so rapid clicks/keystrokes never read stale closures
+  const sessionRef = useRef<ActiveLiveSession>(session);
+  const prevSessionIdRef = useRef<string>(session.id);
 
-  const [confettiTriggerByStudent, setConfettiTriggerByStudent] = useState<
+  const [saveFeedbackByStudent, setSaveFeedbackByStudent] = useState<
+    Record<string, StudentSaveFeedback>
+  >(() => {
+    const initial: Record<string, StudentSaveFeedback> = {};
+    for (const id of session.studentIds) {
+      initial[id] = createInitialSaveFeedback();
+    }
+    return initial;
+  });
+  const saveFeedbackRef = useRef<Record<string, StudentSaveFeedback>>(
+    saveFeedbackByStudent
+  );
+
+  // Tap flash / ripple glow / card aura / error shake / confetti tracking
+  const [flashByStudent, setFlashByStudent] = useState<
+    Record<string, string | undefined>
+  >({});
+  const flashTimersRef = useRef<Record<string, number>>({});
+
+  const [lastHitByStudent, setLastHitByStudent] = useState<
+    Record<string, LastHitState>
+  >({});
+
+  const [auraByStudent, setAuraByStudent] = useState<
+    Record<string, { color: SpectrumColor; seq: number } | undefined>
+  >({});
+  const auraTimersRef = useRef<Record<string, number>>({});
+
+  const [errorShakeByStudent, setErrorShakeByStudent] = useState<
     Record<string, number>
   >({});
+  const errorShakeTimersRef = useRef<Record<string, number>>({});
+
+  const [confettiByStudent, setConfettiByStudent] = useState<
+    Record<string, { key: number; variant: ConfettiVariant }>
+  >({});
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      for (const timer of Object.values(flashTimersRef.current)) {
+        window.clearTimeout(timer);
+      }
+      for (const timer of Object.values(auraTimersRef.current)) {
+        window.clearTimeout(timer);
+      }
+      for (const timer of Object.values(errorShakeTimersRef.current)) {
+        window.clearTimeout(timer);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    sessionRef.current = session;
+    if (prevSessionIdRef.current !== session.id) {
+      prevSessionIdRef.current = session.id;
+      const freshFeedback: Record<string, StudentSaveFeedback> = {};
+      for (const id of session.studentIds) {
+        freshFeedback[id] = createInitialSaveFeedback();
+      }
+      saveFeedbackRef.current = freshFeedback;
+      setSaveFeedbackByStudent(freshFeedback);
+      setFlashByStudent({});
+      setLastHitByStudent({});
+      setAuraByStudent({});
+      setErrorShakeByStudent({});
+      setConfettiByStudent({});
+      setIsDiscarding(false);
+    }
+  }, [session]);
 
   const selectedStudents = useMemo(
     () =>
@@ -168,21 +286,254 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
     selectedStudents[session.activeStudentIndex] ?? selectedStudents[0];
   const dayPillText = useMemo(() => extractDayLabel(session.title), [session.title]);
 
-  const triggerFlash = useCallback((key: string) => {
-    setFlashKey(key);
-    if (flashTimerRef.current) {
-      window.clearTimeout(flashTimerRef.current);
+  const triggerFlash = useCallback(
+    (studentId: string, target: string, hitSeq: number) => {
+      const value = `${target}:${hitSeq}`;
+      setFlashByStudent((prev) => ({
+        ...prev,
+        [studentId]: value,
+      }));
+      if (flashTimersRef.current[studentId]) {
+        window.clearTimeout(flashTimersRef.current[studentId]);
+      }
+      flashTimersRef.current[studentId] = window.setTimeout(() => {
+        if (!isMountedRef.current) return;
+        setFlashByStudent((prev) =>
+          prev[studentId] === value ? { ...prev, [studentId]: undefined } : prev
+        );
+      }, 360);
+    },
+    []
+  );
+
+  const triggerAura = useCallback(
+    (studentId: string, color: SpectrumColor, seq: number) => {
+      setAuraByStudent((prev) => ({
+        ...prev,
+        [studentId]: { color, seq },
+      }));
+      if (auraTimersRef.current[studentId]) {
+        window.clearTimeout(auraTimersRef.current[studentId]);
+      }
+      auraTimersRef.current[studentId] = window.setTimeout(() => {
+        if (!isMountedRef.current) return;
+        setAuraByStudent((prev) => ({
+          ...prev,
+          [studentId]: undefined,
+        }));
+      }, 650);
+    },
+    []
+  );
+
+  const triggerErrorShake = useCallback((studentId: string, seq: number) => {
+    setErrorShakeByStudent((prev) => ({
+      ...prev,
+      [studentId]: seq,
+    }));
+    if (errorShakeTimersRef.current[studentId]) {
+      window.clearTimeout(errorShakeTimersRef.current[studentId]);
     }
-    flashTimerRef.current = window.setTimeout(() => {
-      setFlashKey(null);
-    }, 300);
+    errorShakeTimersRef.current[studentId] = window.setTimeout(() => {
+      if (!isMountedRef.current) return;
+      setErrorShakeByStudent((prev) => {
+        const next = { ...prev };
+        delete next[studentId];
+        return next;
+      });
+    }, 440);
   }, []);
 
-  useEffect(() => {
-    return () => {
-      if (flashTimerRef.current) window.clearTimeout(flashTimerRef.current);
-    };
-  }, []);
+  const triggerConfetti = useCallback(
+    (studentId: string, variant: ConfettiVariant) => {
+      setConfettiByStudent((prev) => ({
+        ...prev,
+        [studentId]: {
+          key: (prev[studentId]?.key ?? 0) + 1,
+          variant,
+        },
+      }));
+    },
+    []
+  );
+
+  const dispatchSaveFeedback = useCallback(
+    (studentId: string, action: SaveFeedbackAction): StudentSaveFeedback => {
+      const current =
+        saveFeedbackRef.current[studentId] ?? createInitialSaveFeedback();
+      const next = saveFeedbackReducer(current, action);
+      saveFeedbackRef.current = {
+        ...saveFeedbackRef.current,
+        [studentId]: next,
+      };
+      setSaveFeedbackByStudent((prev) => ({
+        ...prev,
+        [studentId]: next,
+      }));
+      return next;
+    },
+    []
+  );
+
+  const buildSessionMeta = useCallback(
+    (s: ActiveLiveSession): Omit<ObserveSession, 'attempts'> => ({
+      id: s.id,
+      teacherId: s.teacherId,
+      title: s.title,
+      studentIds: s.studentIds,
+      startedAt: s.startedAt,
+      finishedAt: new Date().toISOString(),
+    }),
+    []
+  );
+
+  const persistLiveAttempt = useCallback(
+    (
+      studentId: string,
+      sessionSnapshot: ActiveLiveSession,
+      attempt: Attempt,
+      color: SpectrumColor
+    ) => {
+      const startedFeedback = dispatchSaveFeedback(studentId, {
+        type: 'HIT_STARTED',
+        questionNumber: attempt.questionNumber,
+        color,
+        attemptStatus: attempt.status,
+      });
+      const hitSeq = startedFeedback.hitSeq;
+
+      setLastHitByStudent((prev) => ({
+        ...prev,
+        [studentId]: { color, hitSeq, outcome: 'hit' },
+      }));
+      triggerAura(studentId, color, hitSeq);
+
+      if (!onSaveLiveAttempt) {
+        dispatchSaveFeedback(studentId, {
+          type: 'HIT_SUCCEEDED',
+          hitSeq,
+          attempt,
+        });
+        return hitSeq;
+      }
+
+      void onSaveLiveAttempt(buildSessionMeta(sessionSnapshot), attempt)
+        .then(() => {
+          if (!isMountedRef.current) return;
+          dispatchSaveFeedback(studentId, {
+            type: 'HIT_SUCCEEDED',
+            hitSeq,
+            attempt,
+          });
+        })
+        .catch((err: unknown) => {
+          if (!isMountedRef.current) return;
+          const offline = isOfflineError(err);
+          const errorDetail =
+            err instanceof Error ? err.message : 'Unable to save result.';
+          dispatchSaveFeedback(studentId, {
+            type: 'HIT_FAILED',
+            hitSeq,
+            attempt,
+            isOffline: offline,
+            errorDetail,
+          });
+          setLastHitByStudent((prev) => ({
+            ...prev,
+            [studentId]: { color, hitSeq, outcome: 'error' },
+          }));
+          triggerErrorShake(studentId, hitSeq);
+        });
+
+      return hitSeq;
+    },
+    [
+      buildSessionMeta,
+      dispatchSaveFeedback,
+      onSaveLiveAttempt,
+      triggerAura,
+      triggerErrorShake,
+    ]
+  );
+
+  const handleRetryUnsaved = useCallback(
+    (studentId: string) => {
+      const current =
+        saveFeedbackRef.current[studentId] ?? createInitialSaveFeedback();
+      const unsaved = getUnsavedAttemptsSorted(current);
+      if (unsaved.length === 0) return;
+
+      const runRetry = async () => {
+        const meta = buildSessionMeta(sessionRef.current);
+        for (const attempt of unsaved) {
+          if (!isMountedRef.current) return;
+          const started = dispatchSaveFeedback(studentId, {
+            type: 'HIT_STARTED',
+            questionNumber: attempt.questionNumber,
+            color: attempt.effectiveColor,
+            attemptStatus: attempt.status,
+          });
+          const hitSeq = started.hitSeq;
+
+          if (!onSaveLiveAttempt) {
+            dispatchSaveFeedback(studentId, {
+              type: 'HIT_SUCCEEDED',
+              hitSeq,
+              attempt,
+            });
+            continue;
+          }
+
+          try {
+            await onSaveLiveAttempt(meta, attempt);
+            if (!isMountedRef.current) return;
+            dispatchSaveFeedback(studentId, {
+              type: 'HIT_SUCCEEDED',
+              hitSeq,
+              attempt,
+            });
+            setLastHitByStudent((prev) => ({
+              ...prev,
+              [studentId]: {
+                color: attempt.effectiveColor,
+                hitSeq,
+                outcome: 'hit',
+              },
+            }));
+          } catch (err: unknown) {
+            if (!isMountedRef.current) return;
+            const offline = isOfflineError(err);
+            const errorDetail =
+              err instanceof Error ? err.message : 'Unable to save result.';
+            dispatchSaveFeedback(studentId, {
+              type: 'HIT_FAILED',
+              hitSeq,
+              attempt,
+              isOffline: offline,
+              errorDetail,
+            });
+            setLastHitByStudent((prev) => ({
+              ...prev,
+              [studentId]: {
+                color: attempt.effectiveColor,
+                hitSeq,
+                outcome: 'error',
+              },
+            }));
+            triggerErrorShake(studentId, hitSeq);
+          }
+        }
+      };
+
+      void runRetry();
+    },
+    [
+      buildSessionMeta,
+      dispatchSaveFeedback,
+      onSaveLiveAttempt,
+      triggerErrorShake,
+    ]
+  );
 
   const getAttemptFor = useCallback(
     (studentId: string, qNum: number): Attempt | undefined =>
@@ -225,221 +576,148 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
 
   const focusStudent = useCallback(
     (studentId: string) => {
-      const idx = session.studentIds.indexOf(studentId);
-      if (idx === -1) return;
-      onUpdateSession((prev) =>
-        prev.activeStudentIndex === idx
-          ? prev
-          : { ...prev, activeStudentIndex: idx }
-      );
+      const current = sessionRef.current;
+      const idx = current.studentIds.indexOf(studentId);
+      if (idx === -1 || current.activeStudentIndex === idx) return;
+      const nextSession: ActiveLiveSession = {
+        ...current,
+        activeStudentIndex: idx,
+      };
+      sessionRef.current = nextSession;
+      onUpdateSession(() => nextSession);
     },
-    [session.studentIds, onUpdateSession]
+    [onUpdateSession]
   );
 
   const jumpToQuestion = useCallback(
     (studentId: string, questionNumber: number) => {
       const safeQ = Math.max(1, questionNumber);
-      const idx = session.studentIds.indexOf(studentId);
-      onUpdateSession((prev) => ({
-        ...prev,
-        activeStudentIndex: idx >= 0 ? idx : prev.activeStudentIndex,
+      const current = sessionRef.current;
+      const idx = current.studentIds.indexOf(studentId);
+      const nextSession: ActiveLiveSession = {
+        ...current,
+        activeStudentIndex: idx >= 0 ? idx : current.activeStudentIndex,
         currentQuestionByStudent: {
-          ...prev.currentQuestionByStudent,
+          ...current.currentQuestionByStudent,
           [studentId]: safeQ,
         },
         maxQuestionByStudent: {
-          ...prev.maxQuestionByStudent,
-          [studentId]: Math.max(prev.maxQuestionByStudent[studentId] ?? 1, safeQ),
+          ...current.maxQuestionByStudent,
+          [studentId]: Math.max(current.maxQuestionByStudent[studentId] ?? 1, safeQ),
         },
-      }));
+      };
+      sessionRef.current = nextSession;
+      onUpdateSession(() => nextSession);
     },
-    [onUpdateSession, session.studentIds]
+    [onUpdateSession]
   );
 
   const handlePrimaryScore = useCallback(
     (studentId: string, color: PrimaryColor) => {
-      const idx = session.studentIds.indexOf(studentId);
-      const nowIso = new Date().toISOString();
-      triggerFlash(`${studentId}:${color}:${Date.now()}`);
+      const transition = applyPrimaryScoreTransition(
+        sessionRef.current,
+        studentId,
+        color
+      );
+      sessionRef.current = transition.session;
+      onUpdateSession(() => transition.session);
 
       if (!audioMuted) {
         playColorClick(color);
       }
 
       if (color === 'purple') {
-        setConfettiTriggerByStudent((prev) => ({
-          ...prev,
-          [studentId]: (prev[studentId] ?? 0) + 1,
-        }));
+        triggerConfetti(studentId, 'purple');
       }
 
-      onUpdateSession((prev) => {
-        const qNum = prev.currentQuestionByStudent[studentId] ?? 1;
-        const existingIdx = prev.attempts.findIndex(
-          (a) => a.studentId === studentId && a.questionNumber === qNum
-        );
-
-        const nextAttempt: Attempt =
-          color === 'green'
-            ? {
-                id:
-                  existingIdx >= 0
-                    ? prev.attempts[existingIdx].id
-                    : crypto.randomUUID(),
-                sessionId: prev.id,
-                studentId,
-                questionNumber: qNum,
-                status: 'probe_open',
-                enteredProbeFlow: true,
-                probeEventCount: 0,
-                effectiveColor: 'green',
-                timestamp: nowIso,
-              }
-            : {
-                id:
-                  existingIdx >= 0
-                    ? prev.attempts[existingIdx].id
-                    : crypto.randomUUID(),
-                sessionId: prev.id,
-                studentId,
-                questionNumber: qNum,
-                status: 'finalized',
-                enteredProbeFlow: false,
-                probeEventCount: 0,
-                effectiveColor: color,
-                timestamp: nowIso,
-              };
-
-        const nextAttempts = [...prev.attempts];
-        if (existingIdx >= 0) {
-          nextAttempts[existingIdx] = nextAttempt;
-        } else {
-          nextAttempts.push(nextAttempt);
-        }
-
-        const nextQ = color === 'green' ? qNum : qNum + 1;
-        const nextMax = Math.max(prev.maxQuestionByStudent[studentId] ?? 1, nextQ);
-
-        return {
-          ...prev,
-          activeStudentIndex: idx >= 0 ? idx : prev.activeStudentIndex,
-          attempts: nextAttempts,
-          currentQuestionByStudent: {
-            ...prev.currentQuestionByStudent,
-            [studentId]: nextQ,
-          },
-          maxQuestionByStudent: {
-            ...prev.maxQuestionByStudent,
-            [studentId]: nextMax,
-          },
-        };
-      });
+      const hitSeq = persistLiveAttempt(
+        studentId,
+        transition.session,
+        transition.attempt,
+        color
+      );
+      triggerFlash(studentId, color, hitSeq);
     },
-    [audioMuted, onUpdateSession, session.studentIds, triggerFlash]
+    [
+      audioMuted,
+      onUpdateSession,
+      persistLiveAttempt,
+      triggerConfetti,
+      triggerFlash,
+    ]
   );
 
   const handleProbeAction = useCallback(
     (studentId: string, action: 'fail' | 'continue' | 'done' | 'cancel') => {
-      const idx = session.studentIds.indexOf(studentId);
-      const nowIso = new Date().toISOString();
-      if (action !== 'cancel') {
-        triggerFlash(`${studentId}:${action}:${Date.now()}`);
+      const transition = applyProbeActionTransition(
+        sessionRef.current,
+        studentId,
+        action
+      );
+      if (!transition) return;
+
+      sessionRef.current = transition.session;
+      onUpdateSession(() => transition.session);
+
+      if (action === 'cancel') {
+        dispatchSaveFeedback(studentId, {
+          type: 'PROBE_CANCELLED',
+          questionNumber: transition.questionNumber,
+        });
+        if (onDeleteLiveAttempt) {
+          void onDeleteLiveAttempt(
+            transition.session.id,
+            studentId,
+            transition.questionNumber
+          ).catch(() => undefined);
+        }
+        return;
       }
 
-      onUpdateSession((prev) => {
-        const qNum = prev.currentQuestionByStudent[studentId] ?? 1;
-        const existingIdx = prev.attempts.findIndex(
-          (a) => a.studentId === studentId && a.questionNumber === qNum
+      const soundColor: SpectrumColor =
+        action === 'fail' ? 'yellow' : action === 'continue' ? 'blue' : 'indigo';
+      if (!audioMuted) {
+        playColorClick(soundColor);
+      }
+
+      if (action === 'done') {
+        triggerConfetti(studentId, 'indigo');
+      }
+
+      if (transition.attempt && transition.color) {
+        const hitSeq = persistLiveAttempt(
+          studentId,
+          transition.session,
+          transition.attempt,
+          transition.color
         );
-        if (existingIdx < 0) return prev;
-        const current = prev.attempts[existingIdx];
-        if (current.status !== 'probe_open') return prev;
-
-        if (action === 'cancel') {
-          const nextAttempts = prev.attempts.filter((_, i) => i !== existingIdx);
-          return {
-            ...prev,
-            activeStudentIndex: idx >= 0 ? idx : prev.activeStudentIndex,
-            attempts: nextAttempts,
-          };
-        }
-
-        const nextAttempts = [...prev.attempts];
-
-        if (action === 'fail') {
-          if (!audioMuted) playColorClick('yellow');
-          nextAttempts[existingIdx] = {
-            ...current,
-            status: 'finalized',
-            effectiveColor: 'yellow',
-            timestamp: nowIso,
-          };
-          const nextQ = qNum + 1;
-          return {
-            ...prev,
-            activeStudentIndex: idx >= 0 ? idx : prev.activeStudentIndex,
-            attempts: nextAttempts,
-            currentQuestionByStudent: {
-              ...prev.currentQuestionByStudent,
-              [studentId]: nextQ,
-            },
-            maxQuestionByStudent: {
-              ...prev.maxQuestionByStudent,
-              [studentId]: Math.max(prev.maxQuestionByStudent[studentId] ?? 1, nextQ),
-            },
-          };
-        }
-
-        if (action === 'continue') {
-          const nextCount = current.probeEventCount + 1;
-          if (!audioMuted) playColorClick('blue');
-          nextAttempts[existingIdx] = {
-            ...current,
-            probeEventCount: nextCount,
-            timestamp: nowIso,
-          };
-          return {
-            ...prev,
-            activeStudentIndex: idx >= 0 ? idx : prev.activeStudentIndex,
-            attempts: nextAttempts,
-          };
-        }
-
-        // action === 'done'
-        if (!audioMuted) playColorClick('indigo');
-        nextAttempts[existingIdx] = {
-          ...current,
-          status: 'finalized',
-          probeEventCount: current.probeEventCount + 1,
-          effectiveColor: 'indigo',
-          timestamp: nowIso,
-        };
-        const nextQ = qNum + 1;
-        return {
-          ...prev,
-          activeStudentIndex: idx >= 0 ? idx : prev.activeStudentIndex,
-          attempts: nextAttempts,
-          currentQuestionByStudent: {
-            ...prev.currentQuestionByStudent,
-            [studentId]: nextQ,
-          },
-          maxQuestionByStudent: {
-            ...prev.maxQuestionByStudent,
-            [studentId]: Math.max(prev.maxQuestionByStudent[studentId] ?? 1, nextQ),
-          },
-        };
-      });
+        triggerFlash(studentId, action, hitSeq);
+      }
     },
-    [audioMuted, onUpdateSession, session.studentIds, triggerFlash]
+    [
+      audioMuted,
+      dispatchSaveFeedback,
+      onDeleteLiveAttempt,
+      onUpdateSession,
+      persistLiveAttempt,
+      triggerConfetti,
+      triggerFlash,
+    ]
   );
 
-  const handleExitClick = () => {
-    if (session.attempts.length === 0) {
-      onDiscardSession();
+  const handleExitClick = useCallback(async () => {
+    if (isDiscarding) return;
+    if (sessionRef.current.attempts.length === 0) {
+      setIsDiscarding(true);
+      try {
+        await onDiscardSession();
+      } catch {
+        if (isMountedRef.current) setIsDiscarding(false);
+      }
     } else {
       setShowSummary(true);
     }
-  };
+  }, [isDiscarding, onDiscardSession]);
 
   // Global keyboard shortcut engine
   useEffect(() => {
@@ -465,12 +743,18 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
           setMobileRailOpen(false);
           return;
         }
-        if (activeStudent) {
-          const qNum = session.currentQuestionByStudent[activeStudent.id] ?? 1;
-          const att = getAttemptFor(activeStudent.id, qNum);
+        const liveSession = sessionRef.current;
+        const currentActiveId =
+          liveSession.studentIds[liveSession.activeStudentIndex] ??
+          liveSession.studentIds[0];
+        if (currentActiveId) {
+          const qNum = liveSession.currentQuestionByStudent[currentActiveId] ?? 1;
+          const att = liveSession.attempts.find(
+            (a) => a.studentId === currentActiveId && a.questionNumber === qNum
+          );
           if (att?.status === 'probe_open') {
             e.preventDefault();
-            handleProbeAction(activeStudent.id, 'cancel');
+            handleProbeAction(currentActiveId, 'cancel');
           }
         }
         return;
@@ -498,29 +782,44 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
 
       if (e.key === 'Tab' && selectedStudents.length > 1) {
         e.preventDefault();
-        onUpdateSession((prev) => ({
-          ...prev,
+        const current = sessionRef.current;
+        const nextSession: ActiveLiveSession = {
+          ...current,
           activeStudentIndex:
-            (prev.activeStudentIndex + 1) % selectedStudents.length,
-        }));
+            (current.activeStudentIndex + 1) % selectedStudents.length,
+        };
+        sessionRef.current = nextSession;
+        onUpdateSession(() => nextSession);
         return;
       }
 
-      if (!activeStudent) return;
-      const currentQ = session.currentQuestionByStudent[activeStudent.id] ?? 1;
-      const maxQ = getMaxQuestionFor(activeStudent.id);
-      const currentAttempt = getAttemptFor(activeStudent.id, currentQ);
+      const liveSession = sessionRef.current;
+      const currentActiveId =
+        liveSession.studentIds[liveSession.activeStudentIndex] ??
+        liveSession.studentIds[0];
+      if (!currentActiveId) return;
+
+      const currentQ = liveSession.currentQuestionByStudent[currentActiveId] ?? 1;
+      const storedMax = liveSession.maxQuestionByStudent[currentActiveId] ?? 1;
+      const attemptMax = liveSession.attempts
+        .filter((a) => a.studentId === currentActiveId)
+        .reduce((acc, a) => Math.max(acc, a.questionNumber), 1);
+      const maxQ = Math.max(1, currentQ, storedMax, attemptMax);
+
+      const currentAttempt = liveSession.attempts.find(
+        (a) => a.studentId === currentActiveId && a.questionNumber === currentQ
+      );
 
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
-        if (currentQ > 1) jumpToQuestion(activeStudent.id, currentQ - 1);
+        if (currentQ > 1) jumpToQuestion(currentActiveId, currentQ - 1);
         return;
       }
 
       if (e.key === 'ArrowRight') {
         e.preventDefault();
         if (currentQ < maxQ) {
-          jumpToQuestion(activeStudent.id, currentQ + 1);
+          jumpToQuestion(currentActiveId, currentQ + 1);
         }
         return;
       }
@@ -528,10 +827,10 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
       if (currentAttempt?.status === 'probe_open') {
         if (e.key === 'f' || e.key === 'F' || e.key === '1') {
           e.preventDefault();
-          handleProbeAction(activeStudent.id, 'fail');
+          handleProbeAction(currentActiveId, 'fail');
         } else if (e.key === 'c' || e.key === 'C' || e.key === '2') {
           e.preventDefault();
-          handleProbeAction(activeStudent.id, 'continue');
+          handleProbeAction(currentActiveId, 'continue');
         } else if (
           e.key === 'd' ||
           e.key === 'D' ||
@@ -539,21 +838,21 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
           e.key === 'Enter'
         ) {
           e.preventDefault();
-          handleProbeAction(activeStudent.id, 'done');
+          handleProbeAction(currentActiveId, 'done');
         }
       } else {
         if (e.key === '0') {
           e.preventDefault();
-          handlePrimaryScore(activeStudent.id, 'red');
+          handlePrimaryScore(currentActiveId, 'red');
         } else if (e.key === '1') {
           e.preventDefault();
-          handlePrimaryScore(activeStudent.id, 'orange');
+          handlePrimaryScore(currentActiveId, 'orange');
         } else if (e.key === '2') {
           e.preventDefault();
-          handlePrimaryScore(activeStudent.id, 'green');
+          handlePrimaryScore(currentActiveId, 'green');
         } else if (e.key === '3') {
           e.preventDefault();
-          handlePrimaryScore(activeStudent.id, 'purple');
+          handlePrimaryScore(currentActiveId, 'purple');
         }
       }
     };
@@ -562,9 +861,6 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
     activeStudent,
-    audioMuted,
-    getAttemptFor,
-    getMaxQuestionFor,
     handlePrimaryScore,
     handleProbeAction,
     jumpToQuestion,
@@ -572,7 +868,6 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
     onToggleAudioMuted,
     onUpdateSession,
     selectedStudents.length,
-    session.currentQuestionByStudent,
     showHeatmap,
     showQuestionMap,
     showShortcuts,
@@ -717,463 +1012,699 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
   );
 
   return (
-    <div className="observe-root fixed inset-0 z-50 h-[100dvh] max-h-[100dvh] w-screen bg-slate-950 text-slate-100 flex flex-col overflow-hidden">
-      {/* Ultra-Slim Dark Top Bar (zero overlap on 390px) */}
-      <header className="border-b border-white/10 px-2.5 sm:px-3 py-1.5 flex items-center justify-between gap-2 shrink-0 bg-slate-950">
-        {/* Left: Exit + Rail Toggle + Day Badge */}
-        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
-          <button
-            type="button"
-            onClick={handleExitClick}
-            aria-label="Exit live session"
-            title="Exit"
-            className="h-8 w-8 rounded-xl border border-white/10 bg-white/5 text-slate-400 hover:text-white hover:bg-white/10 flex items-center justify-center transition-colors shrink-0"
-          >
-            <ArrowLeft className="w-4 h-4" />
-          </button>
-
-          {/* Mobile Drawer Trigger (<640px) */}
-          <button
-            type="button"
-            onClick={() => setMobileRailOpen((o) => !o)}
-            aria-label="Toggle learner map drawer"
-            className="sm:hidden h-8 w-8 rounded-xl border border-white/10 bg-white/5 text-slate-400 hover:text-white flex items-center justify-center transition-colors shrink-0"
-          >
-            <PanelLeftOpen className="w-4 h-4" />
-          </button>
-
-          {/* Desktop Rail Collapse Toggle (>=640px) */}
-          <button
-            type="button"
-            onClick={() => setDesktopRailCollapsed((c) => !c)}
-            aria-label={desktopRailCollapsed ? 'Expand rail' : 'Collapse rail'}
-            className="hidden sm:flex h-8 w-8 rounded-xl border border-white/10 bg-white/5 text-slate-400 hover:text-white hover:bg-white/10 items-center justify-center transition-colors shrink-0"
-          >
-            {desktopRailCollapsed ? (
-              <PanelLeftOpen className="w-4 h-4" />
-            ) : (
-              <PanelLeftClose className="w-4 h-4" />
-            )}
-          </button>
-
-          <span className="rounded-lg border border-white/10 bg-white/5 px-2 py-1 font-display text-xs font-semibold text-white whitespace-nowrap truncate max-w-[96px] sm:max-w-[180px]">
-            {dayPillText}
-          </span>
-        </div>
-
-        {/* Center: Compact Glass Toolbar */}
-        <div className="rounded-2xl border border-white/10 bg-slate-900/60 p-1 backdrop-blur-md flex items-center gap-0.5 sm:gap-1 shrink-0">
-          <button
-            type="button"
-            onClick={() => setShowQuestionMap((v) => !v)}
-            className={`inline-flex items-center gap-1 rounded-xl px-2 sm:px-2.5 py-1 text-xs font-medium transition-all whitespace-nowrap ${
-              showQuestionMap
-                ? 'bg-gradient-to-r from-indigo-600 to-violet-600 text-white'
-                : 'text-slate-300 hover:text-white hover:bg-white/5'
-            }`}
-          >
-            <MapIcon className="w-3.5 h-3.5" />
-            <span>Map</span>
-            <kbd className="hidden sm:inline font-mono text-[10px] opacity-75">H</kbd>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowShortcuts((v) => !v)}
-            aria-label="Keyboard shortcuts"
-            className={`hidden sm:inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs font-medium transition-all whitespace-nowrap ${
-              showShortcuts
-                ? 'bg-gradient-to-r from-indigo-600 to-violet-600 text-white'
-                : 'text-slate-300 hover:text-white hover:bg-white/5'
-            }`}
-          >
-            <Keyboard className="w-3.5 h-3.5" />
-            <span>Keys</span>
-            <kbd className="font-mono text-[10px] opacity-75">?</kbd>
-          </button>
-
-          <button
-            type="button"
-            onClick={onToggleAudioMuted}
-            aria-label={audioMuted ? 'Unmute audio' : 'Mute audio'}
-            title={audioMuted ? 'Unmute (M)' : 'Mute (M)'}
-            className={`inline-flex items-center justify-center rounded-xl p-1.5 sm:px-2 sm:py-1 text-xs font-medium transition-all ${
-              !audioMuted
-                ? 'bg-gradient-to-r from-indigo-600 to-violet-600 text-white'
-                : 'text-slate-400 hover:text-white hover:bg-white/5'
-            }`}
-          >
-            {audioMuted ? (
-              <VolumeX className="w-3.5 h-3.5" />
-            ) : (
-              <Volume2 className="w-3.5 h-3.5" />
-            )}
-          </button>
-        </div>
-
-        {/* Right: Finish & Save */}
-        <button
-          type="button"
-          onClick={() => setShowSummary(true)}
-          className="rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:brightness-110 px-2.5 sm:px-3.5 py-1.5 text-xs font-medium text-white inline-flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0"
-        >
-          <Flag className="w-3.5 h-3.5 hidden sm:inline" />
-          <span>Finish &amp; Save</span>
-        </button>
-      </header>
-
-      {/* Main Dark Stage */}
-      <div className="flex-1 flex min-h-0 overflow-hidden relative">
-        {/* Desktop Collapsible/Resizable Dark Rail (hidden on <640px) */}
-        {!desktopRailCollapsed && (
-          <aside
-            className="hidden sm:flex relative border-r border-white/10 bg-slate-950 flex-col shrink-0 select-none overflow-hidden"
-            style={{ width: `${railWidth}px` }}
-          >
-            {renderRailContent(false)}
-            <div
-              role="separator"
-              aria-orientation="vertical"
-              aria-label="Resize left rail"
-              onPointerDown={() => {
-                isResizingRef.current = true;
-                document.body.style.cursor = 'col-resize';
-              }}
-              className="absolute top-0 right-0 bottom-0 w-1.5 cursor-col-resize hover:bg-indigo-400/50 transition-colors"
-            />
-          </aside>
-        )}
-
-        {/* Mobile Slide-Over Overlay Drawer (<640px) */}
-        {mobileRailOpen && (
-          <div
-            className="sm:hidden fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex"
-            onClick={() => setMobileRailOpen(false)}
-          >
-            <aside
-              className="w-72 max-w-[82vw] h-full bg-slate-950 border-r border-white/15 flex flex-col shadow-2xl"
-              onClick={(e) => e.stopPropagation()}
+    <MotionConfig reducedMotion="user">
+      <div className="observe-root fixed inset-0 z-50 h-[100dvh] max-h-[100dvh] w-screen bg-slate-950 text-slate-100 flex flex-col overflow-hidden">
+        {/* Ultra-Slim Dark Top Bar (zero overlap on 390px) */}
+        <header className="border-b border-white/10 px-2.5 sm:px-3 py-1.5 flex items-center justify-between gap-2 shrink-0 bg-slate-950">
+          {/* Left: Exit + Rail Toggle + Day Badge */}
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+            <button
+              type="button"
+              disabled={isDiscarding}
+              aria-busy={isDiscarding}
+              onClick={() => void handleExitClick()}
+              aria-label="Exit live session"
+              title="Exit"
+              className="h-8 w-8 rounded-xl border border-white/10 bg-white/5 text-slate-400 hover:text-white hover:bg-white/10 disabled:opacity-40 flex items-center justify-center transition-colors shrink-0"
             >
-              {renderRailContent(true)}
-            </aside>
+              {isDiscarding ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <ArrowLeft className="w-4 h-4" />
+              )}
+            </button>
+
+            {/* Mobile Drawer Trigger (<640px) */}
+            <button
+              type="button"
+              onClick={() => setMobileRailOpen((o) => !o)}
+              aria-label="Toggle learner map drawer"
+              className="sm:hidden h-8 w-8 rounded-xl border border-white/10 bg-white/5 text-slate-400 hover:text-white flex items-center justify-center transition-colors shrink-0"
+            >
+              <PanelLeftOpen className="w-4 h-4" />
+            </button>
+
+            {/* Desktop Rail Collapse Toggle (>=640px) */}
+            <button
+              type="button"
+              onClick={() => setDesktopRailCollapsed((c) => !c)}
+              aria-label={desktopRailCollapsed ? 'Expand rail' : 'Collapse rail'}
+              className="hidden sm:flex h-8 w-8 rounded-xl border border-white/10 bg-white/5 text-slate-400 hover:text-white hover:bg-white/10 items-center justify-center transition-colors shrink-0"
+            >
+              {desktopRailCollapsed ? (
+                <PanelLeftOpen className="w-4 h-4" />
+              ) : (
+                <PanelLeftClose className="w-4 h-4" />
+              )}
+            </button>
+
+            <span className="rounded-lg border border-white/10 bg-white/5 px-2 py-1 font-display text-xs font-semibold text-white whitespace-nowrap truncate max-w-[96px] sm:max-w-[180px]">
+              {dayPillText}
+            </span>
           </div>
-        )}
 
-        {/* Primary Scoring Grid:
-            - 2 students on mobile portrait (<768px): grid-cols-1 grid-rows-2 fitting 100dvh with ZERO scroll
-            - 2 students on landscape/desktop (>=768px): ALWAYS grid-cols-2 grid-rows-1
-            - 1 student: centered single column */}
-        <main className="flex-1 min-h-0 overflow-hidden p-1.5 sm:p-4 bg-slate-950">
-          <div
-            className={`h-full min-h-0 grid gap-1.5 sm:gap-4 ${
-              isSplit
-                ? 'grid-cols-1 grid-rows-2 md:grid-cols-2 md:grid-rows-1'
-                : 'grid-cols-1 grid-rows-1 max-w-xl mx-auto'
-            }`}
+          {/* Center: Compact Glass Toolbar */}
+          <div className="rounded-2xl border border-white/10 bg-slate-900/60 p-1 backdrop-blur-md flex items-center gap-0.5 sm:gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowQuestionMap((v) => !v)}
+              className={`inline-flex items-center gap-1 rounded-xl px-2 sm:px-2.5 py-1 text-xs font-medium transition-all whitespace-nowrap ${
+                showQuestionMap
+                  ? 'bg-gradient-to-r from-indigo-600 to-violet-600 text-white'
+                  : 'text-slate-300 hover:text-white hover:bg-white/5'
+              }`}
+            >
+              <MapIcon className="w-3.5 h-3.5" />
+              <span>Map</span>
+              <kbd className="hidden sm:inline font-mono text-[10px] opacity-75">H</kbd>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowShortcuts((v) => !v)}
+              aria-label="Keyboard shortcuts"
+              className={`hidden sm:inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs font-medium transition-all whitespace-nowrap ${
+                showShortcuts
+                  ? 'bg-gradient-to-r from-indigo-600 to-violet-600 text-white'
+                  : 'text-slate-300 hover:text-white hover:bg-white/5'
+              }`}
+            >
+              <Keyboard className="w-3.5 h-3.5" />
+              <span>Keys</span>
+              <kbd className="font-mono text-[10px] opacity-75">?</kbd>
+            </button>
+
+            <button
+              type="button"
+              onClick={onToggleAudioMuted}
+              aria-label={audioMuted ? 'Unmute audio' : 'Mute audio'}
+              title={audioMuted ? 'Unmute (M)' : 'Mute (M)'}
+              className={`inline-flex items-center justify-center rounded-xl p-1.5 sm:px-2 sm:py-1 text-xs font-medium transition-all ${
+                !audioMuted
+                  ? 'bg-gradient-to-r from-indigo-600 to-violet-600 text-white'
+                  : 'text-slate-400 hover:text-white hover:bg-white/5'
+              }`}
+            >
+              {audioMuted ? (
+                <VolumeX className="w-3.5 h-3.5" />
+              ) : (
+                <Volume2 className="w-3.5 h-3.5" />
+              )}
+            </button>
+          </div>
+
+          {/* Right: Finish & Save */}
+          <button
+            type="button"
+            onClick={() => setShowSummary(true)}
+            className="rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:brightness-110 px-2.5 sm:px-3.5 py-1.5 text-xs font-medium text-white inline-flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0"
           >
-            {selectedStudents.map((student, idx) => {
-              const isActive = idx === session.activeStudentIndex;
-              const currentQ = session.currentQuestionByStudent[student.id] ?? 1;
-              const maxQ = getMaxQuestionFor(student.id);
-              const currentAttempt = getAttemptFor(student.id, currentQ);
-              const isProbeOpen = currentAttempt?.status === 'probe_open';
+            <Flag className="w-3.5 h-3.5 hidden sm:inline" />
+            <span>Finish &amp; Save</span>
+          </button>
+        </header>
 
-              const studentAttempts = session.attempts.filter(
-                (a) => a.studentId === student.id
-              );
-              const metrics = computeMetrics(studentAttempts);
-              const bandMeta = metrics.percentCBand
-                ? SPECTRUM_META[metrics.percentCBand]
-                : null;
+        {/* Main Dark Stage */}
+        <div className="flex-1 flex min-h-0 overflow-hidden relative">
+          {/* Desktop Collapsible/Resizable Dark Rail (hidden on <640px) */}
+          {!desktopRailCollapsed && (
+            <aside
+              className="hidden sm:flex relative border-r border-white/10 bg-slate-950 flex-col shrink-0 select-none overflow-hidden"
+              style={{ width: `${railWidth}px` }}
+            >
+              {renderRailContent(false)}
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize left rail"
+                onPointerDown={() => {
+                  isResizingRef.current = true;
+                  document.body.style.cursor = 'col-resize';
+                }}
+                className="absolute top-0 right-0 bottom-0 w-1.5 cursor-col-resize hover:bg-indigo-400/50 transition-colors"
+              />
+            </aside>
+          )}
 
-              const initials = student.name
-                .split(' ')
-                .map((p) => p[0])
-                .join('')
-                .slice(0, 2)
-                .toUpperCase();
+          {/* Mobile Slide-Over Overlay Drawer (<640px) */}
+          {mobileRailOpen && (
+            <div
+              className="sm:hidden fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex"
+              onClick={() => setMobileRailOpen(false)}
+            >
+              <aside
+                className="w-72 max-w-[82vw] h-full bg-slate-950 border-r border-white/15 flex flex-col shadow-2xl"
+                onClick={(e) => e.stopPropagation()}
+              >
+                {renderRailContent(true)}
+              </aside>
+            </div>
+          )}
 
-              const rfcLabel =
-                metrics.rfc !== null ? `RFC ${Math.round(metrics.rfc * 100)}%` : 'RFC —';
-              const percentCLabel =
-                metrics.percentC !== null
-                  ? `%c ${Math.round(metrics.percentC)}%`
-                  : '%c —';
+          {/* Primary Scoring Grid:
+              - 2 students on mobile portrait (<768px): grid-cols-1 grid-rows-2 fitting 100dvh with ZERO scroll
+              - 2 students on landscape/desktop (>=768px): ALWAYS grid-cols-2 grid-rows-1
+              - 1 student: centered single column */}
+          <main className="flex-1 min-h-0 overflow-hidden p-1.5 sm:p-4 bg-slate-950">
+            <div
+              className={`h-full min-h-0 grid gap-1.5 sm:gap-4 ${
+                isSplit
+                  ? 'grid-cols-1 grid-rows-2 md:grid-cols-2 md:grid-rows-1'
+                  : 'grid-cols-1 grid-rows-1 max-w-xl mx-auto'
+              }`}
+            >
+              {selectedStudents.map((student, idx) => {
+                const isActive = idx === session.activeStudentIndex;
+                const currentQ = session.currentQuestionByStudent[student.id] ?? 1;
+                const maxQ = getMaxQuestionFor(student.id);
+                const currentAttempt = getAttemptFor(student.id, currentQ);
+                const isProbeOpen = currentAttempt?.status === 'probe_open';
 
-              const circleSizeClass = isSplit
-                ? 'h-[clamp(3.75rem,7.6dvh,4.35rem)] w-[clamp(3.75rem,7.6dvh,4.35rem)] md:h-[clamp(5.25rem,13.5dvh,7.5rem)] md:w-[clamp(5.25rem,13.5dvh,7.5rem)]'
-                : 'h-[clamp(6.75rem,15.5dvh,9rem)] w-[clamp(6.75rem,15.5dvh,9rem)]';
+                const studentAttempts = session.attempts.filter(
+                  (a) => a.studentId === student.id
+                );
+                const metrics = computeMetrics(studentAttempts);
+                const bandMeta = metrics.percentCBand
+                  ? SPECTRUM_META[metrics.percentCBand]
+                  : null;
 
-              const primaryTextClass = isSplit
-                ? 'text-xs md:text-sm lg:text-base'
-                : 'text-[clamp(1.1rem,2.2dvh,1.45rem)]';
+                const feedback =
+                  saveFeedbackByStudent[student.id] ?? createInitialSaveFeedback();
+                const unsavedAttempts = getUnsavedAttemptsSorted(feedback);
+                const lastHit = lastHitByStudent[student.id];
+                const activeAura = auraByStudent[student.id];
+                const isShaking = Boolean(errorShakeByStudent[student.id]);
+                const confettiState = confettiByStudent[student.id];
+                const probeSteps = currentAttempt
+                  ? getExpandedStepsForAttempt(currentAttempt)
+                  : [];
 
-              const probeLabelClass = isSplit
-                ? 'text-[11px] md:text-sm lg:text-base'
-                : 'text-[clamp(1.05rem,2.1dvh,1.4rem)]';
+                const initials = student.name
+                  .split(' ')
+                  .map((p) => p[0])
+                  .join('')
+                  .slice(0, 2)
+                  .toUpperCase();
 
-              const probeSubClass = isSplit
-                ? 'text-[9px] md:text-[11px]'
-                : 'text-xs sm:text-sm';
+                const rfcLabel =
+                  metrics.rfc !== null ? `RFC ${Math.round(metrics.rfc * 100)}%` : 'RFC —';
+                const percentCLabel =
+                  metrics.percentC !== null
+                    ? `%c ${Math.round(metrics.percentC)}%`
+                    : '%c —';
 
-              return (
-                <section
-                  key={student.id}
-                  onClick={() => focusStudent(student.id)}
-                  className={`relative min-h-0 rounded-3xl border shadow-2xl px-3 py-1.5 sm:px-5 sm:py-3.5 flex flex-col justify-between overflow-hidden transition-all cursor-pointer ${
-                    isActive
-                      ? 'border-indigo-300/70 bg-indigo-500/10 ring-2 ring-indigo-300/40'
-                      : 'border-white/10 bg-white/[0.03] hover:border-white/20'
-                  }`}
-                >
-                  <ConfettiBurst
-                    triggerKey={confettiTriggerByStudent[student.id] ?? 0}
-                  />
+                const circleSizeClass = isSplit
+                  ? 'h-[clamp(3.75rem,7.6dvh,4.35rem)] w-[clamp(3.75rem,7.6dvh,4.35rem)] md:h-[clamp(5.25rem,13.5dvh,7.5rem)] md:w-[clamp(5.25rem,13.5dvh,7.5rem)]'
+                  : 'h-[clamp(6.75rem,15.5dvh,9rem)] w-[clamp(6.75rem,15.5dvh,9rem)]';
 
-                  {/* 1. Compact Header + Top-Right Heatmap Icon Button */}
-                  <div className="flex items-start justify-between gap-2 shrink-0">
-                    <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
+                const primaryTextClass = isSplit
+                  ? 'text-xs md:text-sm lg:text-base'
+                  : 'text-[clamp(1.1rem,2.2dvh,1.45rem)]';
+
+                const probeLabelClass = isSplit
+                  ? 'text-[11px] md:text-sm lg:text-base'
+                  : 'text-[clamp(1.05rem,2.1dvh,1.4rem)]';
+
+                const probeSubClass = isSplit
+                  ? 'text-[9px] md:text-[11px]'
+                  : 'text-xs sm:text-sm';
+
+                const pillStyleClass =
+                  feedback.phase === 'saved'
+                    ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200'
+                    : feedback.phase === 'not-saved'
+                    ? 'border-rose-400/50 bg-rose-500/20 text-rose-100'
+                    : feedback.phase === 'saving'
+                    ? 'border-sky-400/40 bg-sky-500/15 text-sky-200'
+                    : 'border-white/10 bg-white/5 text-slate-400';
+
+                const cardBorderClass = isShaking
+                  ? 'border-rose-400/80 bg-rose-950/20 ring-2 ring-rose-500/40'
+                  : isActive
+                  ? 'border-indigo-300/70 bg-indigo-500/10 ring-2 ring-indigo-300/40'
+                  : 'border-white/10 bg-white/[0.03] hover:border-white/20';
+
+                const chosenDockColor = lastHit
+                  ? SPECTRUM_META[lastHit.color].hex
+                  : undefined;
+                const dockBorderClass = chosenDockColor
+                  ? 'observe-dock-chosen'
+                  : 'border-black';
+                const dockStyle = chosenDockColor
+                  ? ({
+                      '--dock-border-color': chosenDockColor,
+                      borderColor: chosenDockColor,
+                    } as React.CSSProperties)
+                  : undefined;
+
+                return (
+                  <section
+                    key={student.id}
+                    data-testid={`student-card-${student.id}`}
+                    data-dock-mode={isProbeOpen ? 'probe' : 'primary'}
+                    data-hit-seq={lastHit?.hitSeq ?? 0}
+                    data-last-hit-color={lastHit?.color ?? ''}
+                    onClick={() => focusStudent(student.id)}
+                    className={`relative min-h-0 rounded-3xl border shadow-2xl px-3 py-1.5 sm:px-5 sm:py-3.5 flex flex-col justify-between overflow-hidden transition-colors cursor-pointer ${cardBorderClass}`}
+                  >
+                    {activeAura && (
                       <div
-                        className={`h-7 w-7 sm:h-9 sm:w-9 rounded-full font-display text-[11px] sm:text-xs font-bold flex items-center justify-center shrink-0 ${
-                          isActive
-                            ? 'bg-indigo-500 text-white'
-                            : 'bg-white/10 text-slate-200'
-                        }`}
-                      >
-                        {initials}
+                        key={activeAura.seq}
+                        aria-hidden="true"
+                        className="card-aura-wash pointer-events-none absolute inset-x-0 top-0 h-24 rounded-t-3xl"
+                        style={{
+                          background: `radial-gradient(ellipse at top, ${SPECTRUM_META[activeAura.color].hex}38 0%, transparent 72%)`,
+                        }}
+                      />
+                    )}
+
+                    <ConfettiBurst
+                      triggerKey={confettiState?.key ?? 0}
+                      variant={confettiState?.variant ?? 'purple'}
+                    />
+
+                    {/* 1. Compact Header + Inline Save-State Pill + Top-Right Heatmap Button */}
+                    <div className="relative z-10 flex items-start justify-between gap-1.5 sm:gap-2 shrink-0">
+                      <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
+                        <div
+                          className={`h-7 w-7 sm:h-9 sm:w-9 rounded-full font-display text-[11px] sm:text-xs font-bold flex items-center justify-center shrink-0 ${
+                            isActive
+                              ? 'bg-indigo-500 text-white'
+                              : 'bg-white/10 text-slate-200'
+                          }`}
+                        >
+                          {initials}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <h2 className="font-display text-sm sm:text-base font-bold text-white truncate leading-tight">
+                              {student.name}
+                            </h2>
+                            <span className="rounded-full border border-white/15 bg-white/5 px-1.5 py-[1px] font-mono text-[10px] text-slate-300 whitespace-nowrap shrink-0">
+                              {dayPillText}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1 sm:gap-1.5 mt-0.5 font-mono tabular-nums min-w-0">
+                            <span className="rounded-full bg-white/10 px-1.5 py-[1px] text-[10px] text-slate-200 whitespace-nowrap">
+                              {rfcLabel}
+                            </span>
+                            <span className="inline-flex items-center gap-1 rounded-full bg-white/10 px-1.5 py-[1px] text-[10px] text-slate-200 whitespace-nowrap">
+                              {bandMeta && (
+                                <span
+                                  className="w-1.5 h-1.5 rounded-full shrink-0"
+                                  style={{ backgroundColor: bandMeta.hex }}
+                                />
+                              )}
+                              <span>{percentCLabel}</span>
+                            </span>
+                          </div>
+                        </div>
                       </div>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <h2 className="font-display text-sm sm:text-base font-bold text-white truncate leading-tight">
-                            {student.name}
-                          </h2>
-                          <span className="rounded-full border border-white/15 bg-white/5 px-1.5 py-[1px] font-mono text-[10px] text-slate-300 whitespace-nowrap shrink-0">
-                            {dayPillText}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-1.5 mt-0.5 font-mono tabular-nums">
-                          <span className="rounded-full bg-white/10 px-1.5 py-[1px] text-[10px] text-slate-200">
-                            {rfcLabel}
-                          </span>
-                          <span className="inline-flex items-center gap-1 rounded-full bg-white/10 px-1.5 py-[1px] text-[10px] text-slate-200">
-                            {bandMeta && (
-                              <span
-                                className="w-1.5 h-1.5 rounded-full shrink-0"
-                                style={{ backgroundColor: bandMeta.hex }}
-                              />
+
+                      {/* Right: Save-State Feedback Pill + Heatmap icon button */}
+                      <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+                        <div
+                          data-testid={`save-status-${student.id}`}
+                          data-save-state={feedback.phase}
+                          role={feedback.phase === 'not-saved' ? 'alert' : 'status'}
+                          aria-live={
+                            feedback.phase === 'not-saved' ? 'assertive' : 'polite'
+                          }
+                          title={feedback.errorDetail || feedback.message}
+                          className={`inline-flex items-center gap-1 min-w-0 max-w-[140px] sm:max-w-[210px] rounded-full border px-2 py-0.5 text-[10px] sm:text-[11px] font-medium transition-colors ${pillStyleClass} ${
+                            isShaking ? 'dock-error-shake' : ''
+                          }`}
+                        >
+                          {feedback.phase === 'saving' ? (
+                            <Loader2 className="w-3 h-3 animate-spin shrink-0 text-sky-300" />
+                          ) : feedback.phase === 'saved' ? (
+                            <CheckCircle2 className="w-3 h-3 shrink-0 text-emerald-300" />
+                          ) : feedback.phase === 'not-saved' ? (
+                            <AlertCircle className="w-3 h-3 shrink-0 text-rose-300" />
+                          ) : (
+                            <span
+                              aria-hidden="true"
+                              className="h-1.5 w-1.5 rounded-full bg-slate-400/70 shrink-0"
+                            />
+                          )}
+                          <span className="truncate">{feedback.message}</span>
+                          {feedback.phase === 'not-saved' &&
+                            unsavedAttempts.length > 0 && (
+                              <button
+                                type="button"
+                                data-testid={`retry-save-${student.id}`}
+                                aria-label={`Retry saving ${student.name}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleRetryUnsaved(student.id);
+                                }}
+                                className="rounded-full bg-rose-500/35 hover:bg-rose-500/55 border border-rose-300/40 px-1.5 py-0.5 text-[10px] font-semibold text-white shrink-0 transition-colors"
+                              >
+                                Retry
+                              </button>
                             )}
-                            <span>{percentCLabel}</span>
-                          </span>
                         </div>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setHeatmapStudentId(student.id);
+                            setShowHeatmap(true);
+                          }}
+                          aria-label={`Open ${student.name} heatmap`}
+                          title={`${student.name} Heatmap`}
+                          className="h-7 w-7 sm:h-8 sm:w-8 rounded-xl border border-white/10 bg-white/5 text-slate-400 hover:text-white hover:bg-white/10 flex items-center justify-center transition-colors shrink-0"
+                        >
+                          <LayoutGrid className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                        </button>
                       </div>
                     </div>
 
-                    {/* Top-right subtle Heatmap icon button */}
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setHeatmapStudentId(student.id);
-                        setShowHeatmap(true);
-                      }}
-                      aria-label={`Open ${student.name} heatmap`}
-                      title={`${student.name} Heatmap`}
-                      className="h-7 w-7 sm:h-8 sm:w-8 rounded-xl border border-white/10 bg-white/5 text-slate-400 hover:text-white hover:bg-white/10 flex items-center justify-center transition-colors shrink-0"
+                    {/* 2 & 4. Center: Inline Probe Counter + Step Trail + Vertical Dock */}
+                    <div
+                      className="relative z-10 flex-1 min-h-0 flex flex-col items-center justify-center gap-1 sm:gap-2"
+                      onClick={(e) => e.stopPropagation()}
                     >
-                      <LayoutGrid className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-                    </button>
-                  </div>
-
-                  {/* 2 & 4. Center: Inline Probe Counter (only if probe open) + Exact Chunks-LMS Vertical Dock */}
-                  <div
-                    className="flex-1 min-h-0 flex flex-col items-center justify-center gap-1 sm:gap-2"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    {isProbeOpen && currentAttempt && (
-                      <div className="flex items-baseline gap-2 shrink-0">
-                        <span className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-widest text-slate-400">
-                          CHUNKS NUMBER
-                        </span>
-                        <span className="font-mono text-base sm:text-lg font-bold text-white tabular-nums">
-                          {currentAttempt.probeEventCount + 1}
-                        </span>
-                      </div>
-                    )}
-
-                    {/* Vertical Pill Housing */}
-                    {isProbeOpen && currentAttempt ? (
-                      <div
-                        aria-label={`${student.name} probe scoring dock`}
-                        className="observe-dock-probe flex flex-col items-center rounded-[3.2rem] border-4 border-slate-600 bg-gradient-to-b from-slate-950 via-slate-800 to-slate-950 p-1.5 md:p-2 gap-1 md:gap-2 shadow-2xl ring-1 ring-black"
-                      >
-                        {PROBE_LIGHTS.map((light) => {
-                          const isFlashing = flashKey?.startsWith(
-                            `${student.id}:${light.action}:`
-                          );
-                          return (
-                            <button
-                              key={light.action}
-                              type="button"
-                              onClick={() =>
-                                handleProbeAction(student.id, light.action)
-                              }
-                              aria-label={`${light.label} ${light.subtext} (${light.shortcut})`}
-                              title={`${light.label} — ${light.subtext} (${light.shortcut})`}
-                              className={`relative ${circleSizeClass} ${light.buttonClass} flex flex-col items-center justify-center leading-tight transition-transform duration-150 active:scale-95 hover:scale-[1.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white ${
-                                isFlashing ? 'scale-105 brightness-125' : ''
-                              }`}
+                      {isProbeOpen && currentAttempt && (
+                        <div className="flex items-center gap-2 shrink-0">
+                          <div className="flex items-baseline gap-1.5">
+                            <span className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-widest text-slate-400">
+                              CHUNKS NUMBER
+                            </span>
+                            <motion.span
+                              key={currentAttempt.probeEventCount + 1}
+                              initial={{ y: 6, opacity: 0.4, scale: 1.2 }}
+                              animate={{ y: 0, opacity: 1, scale: 1 }}
+                              transition={{
+                                type: 'spring',
+                                stiffness: 520,
+                                damping: 26,
+                              }}
+                              className="inline-block font-mono text-base sm:text-lg font-bold text-white tabular-nums"
                             >
-                              {isFlashing && (
-                                <span
-                                  aria-hidden="true"
-                                  className="dock-ripple-ring pointer-events-none absolute inset-0 rounded-full border-2 border-white/80"
-                                />
-                              )}
-                              <span
-                                className={`font-display font-bold ${probeLabelClass}`}
-                              >
-                                {light.label}
-                              </span>
-                              <span
-                                className={`font-medium opacity-80 ${probeSubClass}`}
-                              >
-                                {light.subtext}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    ) : (
-                      <div
-                        aria-label={`${student.name} primary scoring dock`}
-                        className="observe-dock-colors flex flex-col items-center rounded-[3.2rem] border-4 border-slate-600 bg-gradient-to-b from-slate-950 via-slate-800 to-slate-950 p-1.5 md:p-2 gap-1 md:gap-2 shadow-2xl ring-1 ring-black"
-                      >
-                        {PRIMARY_LIGHTS.map((light) => {
-                          const isFlashing = flashKey?.startsWith(
-                            `${student.id}:${light.color}:`
-                          );
-                          return (
-                            <button
-                              key={light.color}
-                              type="button"
-                              onClick={() =>
-                                handlePrimaryScore(student.id, light.color)
-                              }
-                              aria-label={`${light.label} (${light.shortcut})`}
-                              title={`${light.label} (${light.shortcut})`}
-                              className={`observe-dock-color ${light.shadowClass} relative ${circleSizeClass} rounded-full border-4 border-slate-950 ${light.gradientClass} text-white flex items-center justify-center transition-transform duration-150 active:scale-95 hover:scale-[1.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white ${
-                                isFlashing ? 'scale-105 brightness-125' : ''
-                              }`}
-                            >
-                              {isFlashing && (
-                                <span
-                                  aria-hidden="true"
-                                  className="dock-ripple-ring pointer-events-none absolute inset-0 rounded-full border-2 border-white/80"
-                                />
-                              )}
-                              <span
-                                className={`font-display font-bold tracking-tight drop-shadow-xs ${primaryTextClass}`}
-                              >
-                                {light.label}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
+                              {currentAttempt.probeEventCount + 1}
+                            </motion.span>
+                          </div>
 
-                  {/* 5. Bottom of Dock: Tiny Q1/1 Counter (+ subtle < > in single-student mode) */}
-                  <div
-                    className="flex items-center justify-center gap-2 shrink-0"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    {!isSplit && (
+                          <div
+                            aria-hidden="true"
+                            data-testid={`probe-trail-${student.id}`}
+                            data-step-count={probeSteps.length}
+                            title={probeSteps
+                              .map((s) => SPECTRUM_META[s].label)
+                              .join(' → ')}
+                            className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/5 px-1.5 py-0.5 max-w-[110px] overflow-hidden"
+                          >
+                            {probeSteps.slice(-8).map((stepColor, stepIdx) => (
+                              <span
+                                key={`${stepIdx}-${stepColor}`}
+                                data-step-color={stepColor}
+                                className="h-2 w-2 rounded-full shrink-0"
+                                style={{
+                                  backgroundColor: SPECTRUM_META[stepColor].hex,
+                                }}
+                              />
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Vertical Pill Housing (no AnimatePresence mode="wait" so swap is synchronous) */}
+                      {isProbeOpen && currentAttempt ? (
+                        <motion.div
+                          key="probe"
+                          initial={{ opacity: 0, scale: 0.94, y: 4 }}
+                          animate={{ opacity: 1, scale: 1, y: 0 }}
+                          transition={{ duration: 0.14 }}
+                          aria-label={`${student.name} probe scoring dock`}
+                          data-dock-lit={activeAura?.color ?? ''}
+                          data-dock-color={lastHit?.color ?? ''}
+                          data-dock-save-state={feedback.phase}
+                          style={dockStyle}
+                          className={`observe-dock-probe relative flex flex-col items-center rounded-[3.2rem] border-4 ${dockBorderClass} bg-gradient-to-b from-slate-950 via-slate-800 to-slate-950 p-1.5 md:p-2 gap-1 md:gap-2 shadow-2xl ring-1 ring-black transition-[border-color,box-shadow] duration-300 ${
+                            isShaking ? 'dock-error-shake' : ''
+                          }`}
+                        >
+                          {activeAura && (
+                            <span
+                              key={activeAura.seq}
+                              aria-hidden="true"
+                              className="dock-housing-glow pointer-events-none absolute -inset-[4px] rounded-[3.2rem]"
+                              style={
+                                {
+                                  '--dock-glow-color':
+                                    SPECTRUM_META[activeAura.color].hex,
+                                } as React.CSSProperties
+                              }
+                            />
+                          )}
+                          {PROBE_LIGHTS.map((light) => {
+                            const isFlashing = flashByStudent[student.id]?.startsWith(
+                              `${light.action}:`
+                            );
+                            return (
+                              <motion.button
+                                key={light.action}
+                                type="button"
+                                whileHover={{ scale: 1.04, y: -1 }}
+                                whileTap={{ scale: 0.91 }}
+                                animate={
+                                  isFlashing
+                                    ? {
+                                        scale: [1, 1.09, 1],
+                                        filter: [
+                                          'brightness(1)',
+                                          'brightness(1.22)',
+                                          'brightness(1)',
+                                        ],
+                                      }
+                                    : { scale: 1, filter: 'brightness(1)' }
+                                }
+                                transition={
+                                  isFlashing
+                                    ? { duration: 0.28, ease: 'easeOut' }
+                                    : {
+                                        type: 'spring',
+                                        stiffness: 520,
+                                        damping: 24,
+                                      }
+                                }
+                                onClick={() =>
+                                  handleProbeAction(student.id, light.action)
+                                }
+                                aria-label={`${light.label} ${light.subtext} (${light.shortcut})`}
+                                title={`${light.label} — ${light.subtext} (${light.shortcut})`}
+                                className={`relative ${circleSizeClass} ${light.buttonClass} flex flex-col items-center justify-center leading-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white`}
+                              >
+                                {isFlashing && (
+                                  <span
+                                    aria-hidden="true"
+                                    className="dock-ripple-ring pointer-events-none absolute inset-0 rounded-full border-2"
+                                    style={
+                                      {
+                                        '--ripple-color':
+                                          SPECTRUM_META[light.spectrumColor].hex,
+                                      } as React.CSSProperties
+                                    }
+                                  />
+                                )}
+                                <span
+                                  className={`font-display font-bold ${probeLabelClass}`}
+                                >
+                                  {light.label}
+                                </span>
+                                <span
+                                  className={`font-medium opacity-80 ${probeSubClass}`}
+                                >
+                                  {light.subtext}
+                                </span>
+                              </motion.button>
+                            );
+                          })}
+                        </motion.div>
+                      ) : (
+                        <motion.div
+                          key="primary"
+                          initial={{ opacity: 0, scale: 0.94, y: 4 }}
+                          animate={{ opacity: 1, scale: 1, y: 0 }}
+                          transition={{ duration: 0.14 }}
+                          aria-label={`${student.name} primary scoring dock`}
+                          data-dock-lit={activeAura?.color ?? ''}
+                          data-dock-color={lastHit?.color ?? ''}
+                          data-dock-save-state={feedback.phase}
+                          style={dockStyle}
+                          className={`observe-dock-colors relative flex flex-col items-center rounded-[3.2rem] border-4 ${dockBorderClass} bg-gradient-to-b from-slate-950 via-slate-800 to-slate-950 p-1.5 md:p-2 gap-1 md:gap-2 shadow-2xl ring-1 ring-black transition-[border-color,box-shadow] duration-300 ${
+                            isShaking ? 'dock-error-shake' : ''
+                          }`}
+                        >
+                          {activeAura && (
+                            <span
+                              key={activeAura.seq}
+                              aria-hidden="true"
+                              className="dock-housing-glow pointer-events-none absolute -inset-[4px] rounded-[3.2rem]"
+                              style={
+                                {
+                                  '--dock-glow-color':
+                                    SPECTRUM_META[activeAura.color].hex,
+                                } as React.CSSProperties
+                              }
+                            />
+                          )}
+                          {PRIMARY_LIGHTS.map((light) => {
+                            const isFlashing = flashByStudent[student.id]?.startsWith(
+                              `${light.color}:`
+                            );
+                            return (
+                              <motion.button
+                                key={light.color}
+                                type="button"
+                                whileHover={{ scale: 1.04, y: -1 }}
+                                whileTap={{ scale: 0.91 }}
+                                animate={
+                                  isFlashing
+                                    ? {
+                                        scale: [1, 1.09, 1],
+                                        filter: [
+                                          'brightness(1)',
+                                          'brightness(1.22)',
+                                          'brightness(1)',
+                                        ],
+                                      }
+                                    : { scale: 1, filter: 'brightness(1)' }
+                                }
+                                transition={
+                                  isFlashing
+                                    ? { duration: 0.28, ease: 'easeOut' }
+                                    : {
+                                        type: 'spring',
+                                        stiffness: 520,
+                                        damping: 24,
+                                      }
+                                }
+                                onClick={() =>
+                                  handlePrimaryScore(student.id, light.color)
+                                }
+                                aria-label={`${light.label} (${light.shortcut})`}
+                                title={`${light.label} (${light.shortcut})`}
+                                className={`observe-dock-color ${light.shadowClass} relative ${circleSizeClass} rounded-full border-4 border-slate-950 ${light.gradientClass} text-white flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white`}
+                              >
+                                {isFlashing && (
+                                  <span
+                                    aria-hidden="true"
+                                    className="dock-ripple-ring pointer-events-none absolute inset-0 rounded-full border-2"
+                                    style={
+                                      {
+                                        '--ripple-color':
+                                          SPECTRUM_META[light.color].hex,
+                                      } as React.CSSProperties
+                                    }
+                                  />
+                                )}
+                                <span
+                                  className={`font-display font-bold tracking-tight drop-shadow-xs ${primaryTextClass}`}
+                                >
+                                  {light.label}
+                                </span>
+                              </motion.button>
+                            );
+                          })}
+                        </motion.div>
+                      )}
+                    </div>
+
+                    {/* 5. Bottom of Dock: Tiny Q1/1 Counter (+ subtle < > in single-student mode) */}
+                    <div
+                      className="relative z-10 flex items-center justify-center gap-2 shrink-0"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {!isSplit && (
+                        <button
+                          type="button"
+                          disabled={currentQ <= 1}
+                          onClick={() => jumpToQuestion(student.id, currentQ - 1)}
+                          aria-label="Previous question"
+                          className="h-6 w-6 rounded-lg border border-white/10 bg-white/5 text-slate-400 hover:text-white disabled:opacity-25 disabled:cursor-not-allowed flex items-center justify-center transition-colors"
+                        >
+                          <ChevronLeft className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+
                       <button
                         type="button"
-                        disabled={currentQ <= 1}
-                        onClick={() => jumpToQuestion(student.id, currentQ - 1)}
-                        aria-label="Previous question"
-                        className="h-6 w-6 rounded-lg border border-white/10 bg-white/5 text-slate-400 hover:text-white disabled:opacity-25 disabled:cursor-not-allowed flex items-center justify-center transition-colors"
+                        onClick={() => setShowQuestionMap(true)}
+                        className="font-mono text-[11px] font-semibold text-slate-400 hover:text-white tabular-nums transition-colors"
                       >
-                        <ChevronLeft className="w-3.5 h-3.5" />
+                        Q{currentQ}/{maxQ}
                       </button>
-                    )}
 
-                    <button
-                      type="button"
-                      onClick={() => setShowQuestionMap(true)}
-                      className="font-mono text-[11px] font-semibold text-slate-400 hover:text-white tabular-nums transition-colors"
-                    >
-                      Q{currentQ}/{maxQ}
-                    </button>
+                      {!isSplit && (
+                        <button
+                          type="button"
+                          disabled={currentQ >= maxQ}
+                          onClick={() => jumpToQuestion(student.id, currentQ + 1)}
+                          aria-label="Next question"
+                          className="h-6 w-6 rounded-lg border border-white/10 bg-white/5 text-slate-400 hover:text-white disabled:opacity-25 disabled:cursor-not-allowed flex items-center justify-center transition-colors"
+                        >
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </section>
+                );
+              })}
+            </div>
+          </main>
+        </div>
 
-                    {!isSplit && (
-                      <button
-                        type="button"
-                        disabled={currentQ >= maxQ}
-                        onClick={() => jumpToQuestion(student.id, currentQ + 1)}
-                        aria-label="Next question"
-                        className="h-6 w-6 rounded-lg border border-white/10 bg-white/5 text-slate-400 hover:text-white disabled:opacity-25 disabled:cursor-not-allowed flex items-center justify-center transition-colors"
-                      >
-                        <ChevronRight className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
-                </section>
-              );
-            })}
-          </div>
-        </main>
+        {/* Modals */}
+        {showQuestionMap && (
+          <QuestionMapModal
+            students={selectedStudents}
+            attempts={session.attempts}
+            currentQuestionByStudent={session.currentQuestionByStudent}
+            maxQuestionByStudent={session.maxQuestionByStudent}
+            onJumpToQuestion={jumpToQuestion}
+            onClose={() => setShowQuestionMap(false)}
+          />
+        )}
+
+        {showHeatmap && (
+          <ObserveHeatmapModal
+            students={selectedStudents}
+            focusStudentId={heatmapStudentId}
+            attempts={session.attempts}
+            currentQuestionByStudent={session.currentQuestionByStudent}
+            maxQuestionByStudent={session.maxQuestionByStudent}
+            onJumpToQuestion={jumpToQuestion}
+            onClose={() => {
+              setShowHeatmap(false);
+              setHeatmapStudentId(null);
+            }}
+          />
+        )}
+
+        {showShortcuts && (
+          <KeyboardShortcutsModal onClose={() => setShowShortcuts(false)} />
+        )}
+
+        {showSummary && (
+          <SessionSummaryModal
+            title={session.title}
+            students={selectedStudents}
+            attempts={session.attempts}
+            onSaveAndViewAnalysis={async () => {
+              await onFinishAndSave();
+              if (isMountedRef.current) setShowSummary(false);
+            }}
+            onDiscardSession={async () => {
+              await onDiscardSession();
+              if (isMountedRef.current) setShowSummary(false);
+            }}
+            onClose={() => setShowSummary(false)}
+          />
+        )}
       </div>
-
-      {/* Modals */}
-      {showQuestionMap && (
-        <QuestionMapModal
-          students={selectedStudents}
-          attempts={session.attempts}
-          currentQuestionByStudent={session.currentQuestionByStudent}
-          maxQuestionByStudent={session.maxQuestionByStudent}
-          onJumpToQuestion={jumpToQuestion}
-          onClose={() => setShowQuestionMap(false)}
-        />
-      )}
-
-      {showHeatmap && (
-        <ObserveHeatmapModal
-          students={selectedStudents}
-          focusStudentId={heatmapStudentId}
-          attempts={session.attempts}
-          currentQuestionByStudent={session.currentQuestionByStudent}
-          maxQuestionByStudent={session.maxQuestionByStudent}
-          onJumpToQuestion={jumpToQuestion}
-          onClose={() => {
-            setShowHeatmap(false);
-            setHeatmapStudentId(null);
-          }}
-        />
-      )}
-
-      {showShortcuts && (
-        <KeyboardShortcutsModal onClose={() => setShowShortcuts(false)} />
-      )}
-
-      {showSummary && (
-        <SessionSummaryModal
-          title={session.title}
-          students={selectedStudents}
-          attempts={session.attempts}
-          onSaveAndViewAnalysis={async () => {
-            await onFinishAndSave();
-            setShowSummary(false);
-          }}
-          onDiscardSession={() => {
-            setShowSummary(false);
-            onDiscardSession();
-          }}
-          onClose={() => setShowSummary(false)}
-        />
-      )}
-    </div>
+    </MotionConfig>
   );
 };
