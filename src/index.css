@@ -142,31 +142,14 @@
   will-change: opacity, box-shadow;
 }
 
-.observe-dock-state--saving {
+.observe-dock-chosen {
+  border-color: var(--dock-border-color);
   box-shadow:
-    inset 0 0 0 2px rgb(56 189 248 / 0.22),
+    inset 0 0 0 2px rgb(255 255 255 / 0.12),
     inset 10px 0 18px rgb(255 255 255 / 0.03),
     inset -10px 0 18px rgb(0 0 0 / 0.45),
     0 18px 40px rgb(0 0 0 / 0.65),
-    0 0 22px rgb(56 189 248 / 0.32);
-}
-
-.observe-dock-state--saved {
-  box-shadow:
-    inset 0 0 0 2px rgb(52 211 153 / 0.22),
-    inset 10px 0 18px rgb(255 255 255 / 0.03),
-    inset -10px 0 18px rgb(0 0 0 / 0.45),
-    0 18px 40px rgb(0 0 0 / 0.65),
-    0 0 22px rgb(52 211 153 / 0.32);
-}
-
-.observe-dock-state--not-saved {
-  box-shadow:
-    inset 0 0 0 2px rgb(244 63 94 / 0.28),
-    inset 10px 0 18px rgb(255 255 255 / 0.03),
-    inset -10px 0 18px rgb(0 0 0 / 0.45),
-    0 18px 40px rgb(0 0 0 / 0.65),
-    0 0 26px rgb(244 63 94 / 0.45);
+    0 0 24px color-mix(in srgb, var(--dock-border-color) 42%, transparent);
 }
 
 .observe-dock-color--red {

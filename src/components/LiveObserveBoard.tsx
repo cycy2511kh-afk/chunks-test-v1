@@ -6,7 +6,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Flag,
-  Flame,
   Keyboard,
   LayoutGrid,
   Loader2,
@@ -34,7 +33,6 @@ import {
 import {
   applyPrimaryScoreTransition,
   applyProbeActionTransition,
-  computePositiveStreak,
   createInitialSaveFeedback,
   getUnsavedAttemptsSorted,
   SaveFeedbackAction,
@@ -1189,10 +1187,6 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                 const bandMeta = metrics.percentCBand
                   ? SPECTRUM_META[metrics.percentCBand]
                   : null;
-                const positiveStreak = computePositiveStreak(
-                  session.attempts,
-                  student.id
-                );
 
                 const feedback =
                   saveFeedbackByStudent[student.id] ?? createInitialSaveFeedback();
@@ -1250,14 +1244,18 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                   ? 'border-indigo-300/70 bg-indigo-500/10 ring-2 ring-indigo-300/40'
                   : 'border-white/10 bg-white/[0.03] hover:border-white/20';
 
-                const dockStateClass =
-                  feedback.phase === 'not-saved'
-                    ? 'border-rose-400/80 observe-dock-state--not-saved'
-                    : feedback.phase === 'saving'
-                    ? 'border-sky-400/70 observe-dock-state--saving'
-                    : feedback.phase === 'saved'
-                    ? 'border-emerald-400/65 observe-dock-state--saved'
-                    : 'border-slate-600';
+                const chosenDockColor = lastHit
+                  ? SPECTRUM_META[lastHit.color].hex
+                  : undefined;
+                const dockBorderClass = chosenDockColor
+                  ? 'observe-dock-chosen'
+                  : 'border-black';
+                const dockStyle = chosenDockColor
+                  ? ({
+                      '--dock-border-color': chosenDockColor,
+                      borderColor: chosenDockColor,
+                    } as React.CSSProperties)
+                  : undefined;
 
                 return (
                   <section
@@ -1319,16 +1317,6 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                               )}
                               <span>{percentCLabel}</span>
                             </span>
-                            {positiveStreak >= 2 && (
-                              <span
-                                data-testid={`streak-badge-${student.id}`}
-                                title={`${positiveStreak} consecutive Indigo/Purple questions`}
-                                className="inline-flex items-center gap-0.5 rounded-full border border-amber-400/40 bg-amber-500/15 px-1.5 py-[1px] text-[10px] font-semibold text-amber-200 whitespace-nowrap shrink-0"
-                              >
-                                <Flame className="w-2.5 h-2.5 text-amber-300 shrink-0" />
-                                <span>{positiveStreak}x</span>
-                              </span>
-                            )}
                           </div>
                         </div>
                       </div>
@@ -1451,8 +1439,10 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                           transition={{ duration: 0.14 }}
                           aria-label={`${student.name} probe scoring dock`}
                           data-dock-lit={activeAura?.color ?? ''}
+                          data-dock-color={lastHit?.color ?? ''}
                           data-dock-save-state={feedback.phase}
-                          className={`observe-dock-probe relative flex flex-col items-center rounded-[3.2rem] border-4 ${dockStateClass} bg-gradient-to-b from-slate-950 via-slate-800 to-slate-950 p-1.5 md:p-2 gap-1 md:gap-2 shadow-2xl ring-1 ring-black transition-[border-color,box-shadow] duration-300 ${
+                          style={dockStyle}
+                          className={`observe-dock-probe relative flex flex-col items-center rounded-[3.2rem] border-4 ${dockBorderClass} bg-gradient-to-b from-slate-950 via-slate-800 to-slate-950 p-1.5 md:p-2 gap-1 md:gap-2 shadow-2xl ring-1 ring-black transition-[border-color,box-shadow] duration-300 ${
                             isShaking ? 'dock-error-shake' : ''
                           }`}
                         >
@@ -1541,8 +1531,10 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                           transition={{ duration: 0.14 }}
                           aria-label={`${student.name} primary scoring dock`}
                           data-dock-lit={activeAura?.color ?? ''}
+                          data-dock-color={lastHit?.color ?? ''}
                           data-dock-save-state={feedback.phase}
-                          className={`observe-dock-colors relative flex flex-col items-center rounded-[3.2rem] border-4 ${dockStateClass} bg-gradient-to-b from-slate-950 via-slate-800 to-slate-950 p-1.5 md:p-2 gap-1 md:gap-2 shadow-2xl ring-1 ring-black transition-[border-color,box-shadow] duration-300 ${
+                          style={dockStyle}
+                          className={`observe-dock-colors relative flex flex-col items-center rounded-[3.2rem] border-4 ${dockBorderClass} bg-gradient-to-b from-slate-950 via-slate-800 to-slate-950 p-1.5 md:p-2 gap-1 md:gap-2 shadow-2xl ring-1 ring-black transition-[border-color,box-shadow] duration-300 ${
                             isShaking ? 'dock-error-shake' : ''
                           }`}
                         >

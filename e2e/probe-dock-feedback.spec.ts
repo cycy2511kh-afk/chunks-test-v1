@@ -310,7 +310,8 @@ test.describe('Live Probe Dock Feedback, Recovery & R2 Effects (Mocked Supabase)
     await expect(statusPill).toContainText('Not saved');
     await expect(retryBtn).toBeVisible();
     await expect(primaryDock).toHaveAttribute('data-dock-save-state', 'not-saved');
-    await expect(primaryDock).toHaveClass(/observe-dock-state--not-saved/);
+    await expect(primaryDock).toHaveAttribute('data-dock-color', 'purple');
+    await expect(primaryDock).toHaveClass(/observe-dock-chosen/);
 
     // Restore 200 for Q2 — unsaved Q1 must remain surfaced!
     mock.setAttemptsWriteMode('ok');
@@ -320,6 +321,7 @@ test.describe('Live Probe Dock Feedback, Recovery & R2 Effects (Mocked Supabase)
     await expect(statusPill).toContainText('Saved Q2 · 1 unsaved');
     await expect(retryBtn).toBeVisible();
     await expect(primaryDock).toHaveAttribute('data-dock-save-state', 'not-saved');
+    await expect(primaryDock).toHaveAttribute('data-dock-color', 'orange');
 
     // Retry while 200 recovers Q1 and flips pill back to saved
     await retryBtn.click();
@@ -327,7 +329,7 @@ test.describe('Live Probe Dock Feedback, Recovery & R2 Effects (Mocked Supabase)
     await expect(statusPill).toContainText('Saved · Q1 Purple');
     await expect(retryBtn).toHaveCount(0);
     await expect(primaryDock).toHaveAttribute('data-dock-save-state', 'saved');
-    await expect(primaryDock).toHaveClass(/observe-dock-state--saved/);
+    await expect(primaryDock).toHaveClass(/observe-dock-chosen/);
   });
 
   test('Not-saved feedback + Recovery: HTTP 500 on scoring_sessions also shows Not saved and recovers on Retry', async ({
@@ -421,7 +423,7 @@ test.describe('Live Probe Dock Feedback, Recovery & R2 Effects (Mocked Supabase)
     await expect.poll(() => mock.getSessionDeleteCount()).toBe(2);
   });
 
-  test('R2 Interactive effects: hitSeq, lastHitColor, dock-mode transitions, probe-trail dots, and finalized positive streak rules', async ({
+  test('R2 Interactive effects: hitSeq, lastHitColor, dock-mode transitions, probe-trail dots, and chosen dock border color', async ({
     page,
   }) => {
     await setupMockSupabase(page);
@@ -434,21 +436,25 @@ test.describe('Live Probe Dock Feedback, Recovery & R2 Effects (Mocked Supabase)
     const probeTrail = page.getByTestId(`probe-trail-${STUDENT_ALPHA.id}`);
     const streakBadge = page.getByTestId(`streak-badge-${STUDENT_ALPHA.id}`);
 
-    // Initial state
+    // Initial state: dock border defaults to black with no chosen color
     await expect(card).toHaveAttribute('data-dock-mode', 'primary');
     await expect(card).toHaveAttribute('data-hit-seq', '0');
     await expect(card).toHaveAttribute('data-last-hit-color', '');
     await expect(primaryDock).toHaveAttribute('data-dock-save-state', 'idle');
     await expect(primaryDock).toHaveAttribute('data-dock-lit', '');
+    await expect(primaryDock).toHaveAttribute('data-dock-color', '');
+    await expect(primaryDock).toHaveClass(/border-black/);
     await expect(probeTrail).toHaveCount(0);
     await expect(streakBadge).toHaveCount(0);
 
-    // Q1: Green -> Blue -> Indigo (counts as 1 finalized positive question, NOT 2!)
+    // Q1: Green -> Blue -> Indigo
     await scorePrimary(page, STUDENT_ALPHA.name, 'Green');
     await expect(card).toHaveAttribute('data-dock-mode', 'probe');
     await expect(card).toHaveAttribute('data-hit-seq', '1');
     await expect(card).toHaveAttribute('data-last-hit-color', 'green');
     await expect(probeDock).toHaveAttribute('data-dock-lit', 'green');
+    await expect(probeDock).toHaveAttribute('data-dock-color', 'green');
+    await expect(probeDock).toHaveClass(/observe-dock-chosen/);
     await expect(probeDock.locator('.dock-housing-glow')).toBeVisible();
     await expect(probeDock).toHaveAttribute('data-dock-save-state', 'saved');
     await expect(probeTrail).toBeVisible();
@@ -462,6 +468,7 @@ test.describe('Live Probe Dock Feedback, Recovery & R2 Effects (Mocked Supabase)
     await expect(card).toHaveAttribute('data-hit-seq', '2');
     await expect(card).toHaveAttribute('data-last-hit-color', 'blue');
     await expect(probeDock).toHaveAttribute('data-dock-lit', 'blue');
+    await expect(probeDock).toHaveAttribute('data-dock-color', 'blue');
     await expect(probeTrail).toHaveAttribute('data-step-count', '2');
     await expect(probeTrail.locator('[data-step-color]')).toHaveCount(2);
     await expect(streakBadge).toHaveCount(0);
@@ -471,36 +478,39 @@ test.describe('Live Probe Dock Feedback, Recovery & R2 Effects (Mocked Supabase)
     await expect(card).toHaveAttribute('data-hit-seq', '3');
     await expect(card).toHaveAttribute('data-last-hit-color', 'indigo');
     await expect(primaryDock).toHaveAttribute('data-dock-lit', 'indigo');
+    await expect(primaryDock).toHaveAttribute('data-dock-color', 'indigo');
+    await expect(primaryDock).toHaveClass(/observe-dock-chosen/);
     await expect(primaryDock.locator('.dock-housing-glow')).toBeVisible();
     await expect(primaryDock).toHaveAttribute('data-dock-save-state', 'saved');
     await expect(probeTrail).toHaveCount(0);
-    // 1 finalized indigo -> still below >= 2 threshold
     await expect(streakBadge).toHaveCount(0);
 
-    // Q2: Purple -> 2 consecutive finalized positive (Indigo + Purple) -> streak badge 2x appears!
+    // Q2: Purple updates dock border color to purple; streak badge stays removed
     await scorePrimary(page, STUDENT_ALPHA.name, 'Purple');
     await expect(card).toHaveAttribute('data-hit-seq', '4');
     await expect(card).toHaveAttribute('data-last-hit-color', 'purple');
-    await expect(streakBadge).toBeVisible();
-    await expect(streakBadge).toContainText('2x');
+    await expect(primaryDock).toHaveAttribute('data-dock-color', 'purple');
+    await expect(streakBadge).toHaveCount(0);
 
-    // Q3: Open Green probe does NOT prematurely increment streak until finalized with Indigo
+    // Q3: Green -> Indigo -> Red updates dock border color to red
     await scorePrimary(page, STUDENT_ALPHA.name, 'Green');
     await expect(card).toHaveAttribute('data-dock-mode', 'probe');
-    await expect(streakBadge).toContainText('2x');
+    await expect(probeDock).toHaveAttribute('data-dock-color', 'green');
+    await expect(streakBadge).toHaveCount(0);
 
     await scoreProbe(page, STUDENT_ALPHA.name, 'Indigo');
     await expect(card).toHaveAttribute('data-dock-mode', 'primary');
-    await expect(streakBadge).toContainText('3x');
+    await expect(primaryDock).toHaveAttribute('data-dock-color', 'indigo');
+    await expect(streakBadge).toHaveCount(0);
 
-    // Q4: Red resets streak to 0 and hides badge
     await scorePrimary(page, STUDENT_ALPHA.name, 'Red');
     await expect(card).toHaveAttribute('data-hit-seq', '7');
     await expect(card).toHaveAttribute('data-last-hit-color', 'red');
+    await expect(primaryDock).toHaveAttribute('data-dock-color', 'red');
     await expect(streakBadge).toHaveCount(0);
   });
 
-  test('Mobile 390x844 layout fit: 1-student board fits viewport with not-saved + Retry + streak-badge + probe-trail simultaneously visible', async ({
+  test('Mobile 390x844 layout fit: 1-student board fits viewport with not-saved + Retry + probe-trail simultaneously visible', async ({
     page,
   }) => {
     const mock = await setupMockSupabase(page);
@@ -516,13 +526,13 @@ test.describe('Live Probe Dock Feedback, Recovery & R2 Effects (Mocked Supabase)
     );
     await expect(page.getByTestId(`retry-save-${STUDENT_ALPHA.id}`)).toBeVisible();
 
-    // Build 2x positive streak on Q2 & Q3 (Purple, Purple) while Q1 remains unsaved
+    // Score Q2 & Q3 Purple while Q1 remains unsaved
     mock.setAttemptsWriteMode('ok');
     await scorePrimary(page, STUDENT_ALPHA.name, 'Purple');
     await scorePrimary(page, STUDENT_ALPHA.name, 'Purple');
-    await expect(page.getByTestId(`streak-badge-${STUDENT_ALPHA.id}`)).toContainText('2x');
+    await expect(page.getByTestId(`streak-badge-${STUDENT_ALPHA.id}`)).toHaveCount(0);
 
-    // Open Q4 Green -> Blue so probe-trail + CHUNKS NUMBER are visible alongside Retry & streak-badge
+    // Open Q4 Green -> Blue so probe-trail + CHUNKS NUMBER are visible alongside Retry
     await scorePrimary(page, STUDENT_ALPHA.name, 'Green');
     await scoreProbe(page, STUDENT_ALPHA.name, 'Blue');
 
@@ -531,14 +541,14 @@ test.describe('Live Probe Dock Feedback, Recovery & R2 Effects (Mocked Supabase)
       'not-saved',
     );
     await expect(page.getByTestId(`retry-save-${STUDENT_ALPHA.id}`)).toBeVisible();
-    await expect(page.getByTestId(`streak-badge-${STUDENT_ALPHA.id}`)).toBeVisible();
+    await expect(page.getByTestId(`streak-badge-${STUDENT_ALPHA.id}`)).toHaveCount(0);
     await expect(page.getByTestId(`probe-trail-${STUDENT_ALPHA.id}`)).toBeVisible();
 
     await assertLiveBoardFitsViewport(page);
     await assertNoHorizontalOverflow(page);
   });
 
-  test('Mobile 390x844 layout fit: 2-student split-screen fits viewport with not-saved + Retry + streak-badge + probe-trail visible on both cards', async ({
+  test('Mobile 390x844 layout fit: 2-student split-screen fits viewport with not-saved + Retry + probe-trail visible on both cards', async ({
     page,
   }) => {
     const mock = await setupMockSupabase(page);
@@ -555,13 +565,13 @@ test.describe('Live Probe Dock Feedback, Recovery & R2 Effects (Mocked Supabase)
       await scorePrimary(page, student.name, 'Red');
       await expect(page.getByTestId(`retry-save-${student.id}`)).toBeVisible();
 
-      // Q2 & Q3 Purple -> Streak 2x while Q1 remains unsaved
+      // Q2 & Q3 Purple while Q1 remains unsaved
       mock.setAttemptsWriteMode('ok');
       await scorePrimary(page, student.name, 'Purple');
       await scorePrimary(page, student.name, 'Purple');
-      await expect(page.getByTestId(`streak-badge-${student.id}`)).toContainText('2x');
+      await expect(page.getByTestId(`streak-badge-${student.id}`)).toHaveCount(0);
 
-      // Q4 opens probe -> probe-trail + CHUNKS NUMBER visible alongside not-saved + Retry + streak-badge
+      // Q4 opens probe -> probe-trail + CHUNKS NUMBER visible alongside not-saved + Retry
       await scorePrimary(page, student.name, 'Green');
       await scoreProbe(page, student.name, 'Blue');
 
@@ -570,7 +580,7 @@ test.describe('Live Probe Dock Feedback, Recovery & R2 Effects (Mocked Supabase)
         'not-saved',
       );
       await expect(page.getByTestId(`retry-save-${student.id}`)).toBeVisible();
-      await expect(page.getByTestId(`streak-badge-${student.id}`)).toBeVisible();
+      await expect(page.getByTestId(`streak-badge-${student.id}`)).toHaveCount(0);
       await expect(page.getByTestId(`probe-trail-${student.id}`)).toBeVisible();
     }
 
