@@ -246,14 +246,17 @@ export const SessionLauncher: React.FC<SessionLauncherProps> = ({
     if (isLaunchingTest) return;
     setIsLaunchingTest(true);
     try {
-      const [packages, itemsResult] = await Promise.all([
+      const [packages, ...levelResults] = await Promise.all([
         dataStore.listTestPackages(selectedMode),
-        dataStore.listTestItems(selectedMode, selectedSetId, selectedLevel),
+        ...TEST_LEVELS_24.map((spec) =>
+          dataStore.listTestItems(selectedMode, selectedSetId, spec.level)
+        ),
       ]);
+      const allItems = levelResults.flatMap((res) => res.items);
       const matchedPackage = packages.find((p) => p.setId === selectedSetId);
-      const packageId = itemsResult.items[0]?.packageId ?? matchedPackage?.id;
+      const packageId = allItems[0]?.packageId ?? matchedPackage?.id;
       const isPreviewFallback =
-        itemsResult.isPreviewFallback ||
+        levelResults.some((res) => res.isPreviewFallback) ||
         matchedPackage?.isPreviewFallback === true;
 
       const defaultTitle = `${MODULE_META[selectedMode].label} · ${selectedSetId} · L${selectedLevel}`;
@@ -266,7 +269,7 @@ export const SessionLauncher: React.FC<SessionLauncherProps> = ({
         packageId,
         level: selectedLevel,
         isPreviewFallback,
-        items: itemsResult.items,
+        items: allItems,
         runnerOptions: {
           includeNumberPrefix,
           playColorFeedback,

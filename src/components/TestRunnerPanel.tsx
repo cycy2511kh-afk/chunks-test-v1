@@ -4,7 +4,6 @@ import {
   CheckCircle2,
   Copy,
   ExternalLink,
-  Gauge,
   Loader2,
   Play,
   Square,
@@ -22,7 +21,6 @@ import { dataStore } from '../lib/data-store';
 import { resolveNarrationCue } from '../lib/narration-resolver';
 import {
   BLUE_SPEED_DEFAULT,
-  BLUE_SPEED_PRESETS,
   buildPreviewPackageId,
   clampAudioRate,
   getTestLevelSpec,
@@ -50,7 +48,7 @@ export interface TestRunnerPanelProps {
   session: ActiveLiveSession;
   currentQuestion: number;
   audioMuted: boolean;
-  onPlaybackSpeedChange: (speed: number) => void;
+  onPlaybackSpeedChange?: (speed: number) => void;
   onFinishAndSave: () => void;
   onUpdateRunnerOptions?: (opts: TestRunnerOptions) => void;
   onPhaseChange?: (phase: TestRunnerPhase) => void;
@@ -72,7 +70,6 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
   session,
   currentQuestion,
   audioMuted,
-  onPlaybackSpeedChange,
   onFinishAndSave,
   onPhaseChange,
   manualCueTrigger = null,
@@ -81,8 +78,23 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
   const moduleKey: TestModuleKey = session.moduleKey ?? 'green_test';
   const items: TestItem[] = session.testItems ?? [];
   const totalItems = items.length;
-  const level = session.testLevel ?? items[0]?.level ?? 1;
+  const currentItem: TestItem | undefined =
+    currentQuestion >= 1 && currentQuestion <= totalItems
+      ? items[currentQuestion - 1]
+      : undefined;
+  const level = currentItem?.level ?? session.testLevel ?? items[0]?.level ?? 1;
   const levelSpec = useMemo(() => getTestLevelSpec(level), [level]);
+  const levelItems = useMemo(
+    () => items.filter((it) => it.level === level),
+    [items, level]
+  );
+  const totalInLevel = levelItems.length || totalItems;
+  const itemOrderInLevel = useMemo(() => {
+    if (!currentItem) return Math.min(totalInLevel, Math.max(1, currentQuestion));
+    const idx = levelItems.findIndex((it) => it.id === currentItem.id);
+    return idx >= 0 ? idx + 1 : 1;
+  }, [currentItem, currentQuestion, levelItems, totalInLevel]);
+
   const runnerOptions: TestRunnerOptions = useMemo(
     () => ({
       ...DEFAULT_RUNNER_OPTIONS,
@@ -101,7 +113,6 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
   const [audioStatus, setAudioStatus] = useState<
     'idle' | 'prefix' | 'item' | 'manual-read-direct'
   >('idle');
-  const [speedPopoverOpen, setSpeedPopoverOpen] = useState(false);
   const [shareCopied, setShareCopied] = useState(false);
   const [narrationLoaded, setNarrationLoaded] = useState(false);
   const [packageConfigs, setPackageConfigs] = useState<NarrationConfigRecord[]>(
@@ -116,6 +127,7 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
   const introPlayedRef = useRef(false);
   const endtroPlayedRef = useRef(false);
   const prevQuestionRef = useRef<number>(currentQuestion);
+  const prevLevelRef = useRef<number>(level);
   const lastManualCueSeqRef = useRef<number>(0);
   const abortRef = useRef<AbortController | null>(null);
   const narrationLoadPromiseRef = useRef<
@@ -139,19 +151,19 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
     return controller.signal;
   }, [abortActiveAudio]);
 
-  const sessionRunKey = `${session.id}:${session.setId ?? ''}:${session.testLevel ?? ''}:${session.packageId ?? ''}`;
+  // Reset ONLY on session or Set change — NEVER reset to 'ready' on level jump/advance!
+  const sessionRunKey = `${session.id}:${session.setId ?? ''}`;
 
-  // Reset state on session or level/set change + cleanup on unmount
   useEffect(() => {
     isMountedRef.current = true;
     hasStartedRef.current = false;
     introPlayedRef.current = false;
     endtroPlayedRef.current = false;
     prevQuestionRef.current = currentQuestion;
+    prevLevelRef.current = level;
     setPhase('ready');
     setIntroCueLabel(null);
     setAudioStatus('idle');
-    setSpeedPopoverOpen(false);
     onManualCueStatusChange?.({ playing: null, text: null });
 
     return () => {
@@ -207,11 +219,6 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
       }
     }
   }, [abortActiveAudio, audioMuted, audioStatus]);
-
-  const currentItem: TestItem | undefined =
-    currentQuestion >= 1 && currentQuestion <= totalItems
-      ? items[currentQuestion - 1]
-      : undefined;
 
   const isMissingAudioUrl = Boolean(currentItem && !currentItem.audioUrl?.trim());
 
@@ -378,12 +385,13 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
     const activeIdx = Math.max(1, Math.min(totalItems, currentQuestion));
     const firstItem = items[activeIdx - 1];
     if (firstItem) {
-      await playItemByIndex(firstItem, activeIdx);
+      await playItemByIndex(firstItem, itemOrderInLevel);
     }
   }, [
     audioMuted,
     createAbortSignal,
     currentQuestion,
+    itemOrderInLevel,
     items,
     level,
     levelSpec.mode,
@@ -395,14 +403,16 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
     totalItems,
   ]);
 
-  // Handle transitions between active items & endtro (never replays test_intro on back-nav)
+  // Handle transitions between active items, seamless level transitions, & endtro (never replays test_intro on back-nav or level jump)
   useEffect(() => {
     const prevQ = prevQuestionRef.current;
+    const prevLvl = prevLevelRef.current;
     prevQuestionRef.current = currentQuestion;
+    prevLevelRef.current = level;
 
     if (totalItems === 0) return;
 
-    // Entering endtro when all fixed items have been scored
+    // Entering endtro only when all items across all 24 levels have been scored
     if (currentQuestion > totalItems) {
       hasStartedRef.current = true;
       setPhase('endtro');
@@ -443,7 +453,7 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
       return;
     }
 
-    // Returning from endtro, early score during intro, or navigating while started -> stay 'active', NEVER replay test_intro
+    // Returning from endtro, jumping to any level L1..L24, or advancing seamlessly -> stay 'active', NEVER reset to 'ready' or replay test_intro
     if (hasStartedRef.current) {
       const wasIntro = phase === 'intro';
       if (wasIntro && currentQuestion === prevQ) {
@@ -467,11 +477,42 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
           setAudioStatus('idle');
         }
 
-        // Auto-advance only when moving forward to Q_{k+1} <= n and autoAdvance === true
+        const crossedIntoNewLevel = nextItem.level !== prevLvl;
+
+        // Auto-advance when moving forward (or seamlessly crossing Level k -> k+1) and autoAdvance === true
         if (currentQuestion > prevQ && runnerOptions.autoAdvance) {
+          const nextLevelSpec = getTestLevelSpec(nextItem.level);
+          const nextLevelItems = items.filter((it) => it.level === nextItem.level);
+          const nextOrderInLevel = Math.max(
+            1,
+            nextLevelItems.findIndex((it) => it.id === nextItem.id) + 1
+          );
           const timer = window.setTimeout(() => {
             if (!isMountedRef.current) return;
-            void playItemByIndex(nextItem, currentQuestion);
+            const runNext = async () => {
+              if (crossedIntoNewLevel) {
+                const signal = createAbortSignal();
+                const sessionIntroCue = resolveNarrationCue({
+                  targetType: 'session_intro',
+                  mode: nextLevelSpec.mode,
+                  level: nextItem.level,
+                  packageConfigs,
+                  sessionOverrides,
+                });
+                if (sessionIntroCue.shouldPlay && sessionIntroCue.audioUrl) {
+                  const res = await playAudioUrl(sessionIntroCue.audioUrl, {
+                    playbackRate: 1.0,
+                    audioMuted,
+                    signal,
+                  });
+                  if (res === 'aborted' || signal.aborted || !isMountedRef.current) {
+                    return;
+                  }
+                }
+              }
+              await playItemByIndex(nextItem, nextOrderInLevel);
+            };
+            void runNext();
           }, 180);
           return () => window.clearTimeout(timer);
         }
@@ -546,7 +587,6 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
     return (currentItem.hints ?? []).slice(0, maxHints);
   }, [currentItem, moduleKey]);
 
-  const activeSpeed = clampAudioRate(runnerOptions.playbackSpeed);
   const showManualReadDirect =
     phase === 'active' &&
     (isMissingAudioUrl || audioStatus === 'manual-read-direct');
@@ -591,7 +631,7 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
       data-test-phase={phase}
       data-module-key={moduleKey}
       onClick={(e) => e.stopPropagation()}
-      className="relative z-10 w-full rounded-2xl border border-white/10 bg-slate-900/80 px-3 py-2.5 sm:px-4 sm:py-3.5 flex flex-col justify-between gap-2.5 min-h-0 max-h-[34dvh] md:max-h-[76dvh] overflow-y-auto shrink-0"
+      className="relative z-10 w-full rounded-2xl border border-white/10 bg-slate-900/80 px-3 py-2.5 sm:px-4 sm:py-3 flex flex-col justify-between gap-2 min-h-0 max-h-[34dvh] md:max-h-[32dvh] overflow-y-auto shrink-0"
     >
       {/* Main Centered Prompt Body (no cluttered top header badges) */}
       <div className="flex-1 min-h-0 flex flex-col justify-center">
@@ -600,10 +640,10 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
           <div className="rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-3 flex flex-wrap items-center justify-between gap-2.5">
             <div className="space-y-0.5 min-w-0">
               <div className="font-display text-sm sm:text-base font-semibold text-white">
-                Ready · {totalItems} {totalItems === 1 ? 'Item' : 'Items'} (Level {level})
+                Ready · Level {level} ({totalInLevel} {totalInLevel === 1 ? 'Item' : 'Items'})
               </div>
               <p className="text-xs text-slate-400">
-                {levelSpec.handFlowName} ({levelSpec.flowType}) · Click Start Test to unlock audio &amp; begin.
+                {levelSpec.handFlowName} ({levelSpec.flowType}) · Press Start Test once for a continuous 24-level run.
               </p>
             </div>
             <button
@@ -765,7 +805,7 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
         )}
       </div>
 
-      {/* Bottom Footer Bar: Level/Dimension pill + Item progress + Audio Play/Stop + Blue Speed + Red Share */}
+      {/* Bottom Footer Bar: Level/Dimension pill + Item progress + Audio Play/Stop + Red Share (Blue Speed lives in Left Rail slider) */}
       <div
         data-testid="test-runner-footer"
         className="border-t border-white/10 pt-2 flex flex-wrap items-center justify-between gap-1.5 shrink-0"
@@ -779,12 +819,12 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
           </span>
           {phase === 'active' && currentItem && (
             <span className="font-mono text-[11px] font-semibold text-white whitespace-nowrap">
-              Item {currentQuestion}/{totalItems}
+              Item {itemOrderInLevel}/{totalInLevel}
             </span>
           )}
           {audioStatus === 'prefix' && (
             <span className="font-mono text-[10px] text-sky-300 whitespace-nowrap">
-              Playing #{currentQuestion}...
+              Playing #{itemOrderInLevel}...
             </span>
           )}
           {audioStatus === 'item' && (
@@ -800,62 +840,6 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-          {moduleKey === 'blue_test' && phase === 'active' && (
-            <div className="relative">
-              <button
-                type="button"
-                data-testid="blue-speed-button"
-                aria-haspopup="menu"
-                aria-expanded={speedPopoverOpen}
-                onClick={() => setSpeedPopoverOpen((v) => !v)}
-                className="inline-flex items-center gap-1 rounded-lg border border-sky-400/40 bg-sky-500/20 px-2 py-1 font-mono text-[10px] font-semibold text-sky-100 hover:bg-sky-500/30 transition-colors whitespace-nowrap"
-              >
-                <Gauge className="w-3 h-3" />
-                <span>
-                  Playback Speed{' '}
-                  {activeSpeed
-                    .toFixed(activeSpeed % 1 === 0 ? 1 : 2)
-                    .replace(/\.00$/, '.0')}
-                  x
-                </span>
-              </button>
-              {speedPopoverOpen && (
-                <div
-                  role="menu"
-                  aria-label="Playback speed presets"
-                  className="absolute right-0 bottom-full mb-1 z-30 w-36 rounded-xl border border-white/15 bg-slate-900 p-1 shadow-2xl"
-                >
-                  {BLUE_SPEED_PRESETS.map((preset) => {
-                    const selected = Math.abs(activeSpeed - preset) < 0.01;
-                    const label = `${preset
-                      .toFixed(preset % 1 === 0 ? 1 : 2)
-                      .replace(/\.00$/, '.0')}x`;
-                    return (
-                      <button
-                        key={preset}
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={selected}
-                        onClick={() => {
-                          onPlaybackSpeedChange(clampAudioRate(preset));
-                          setSpeedPopoverOpen(false);
-                        }}
-                        className={`w-full flex items-center justify-between rounded-lg px-2.5 py-1 font-mono text-[11px] transition-colors ${
-                          selected
-                            ? 'bg-sky-500/25 text-sky-100 font-semibold'
-                            : 'text-slate-300 hover:bg-white/10'
-                        }`}
-                      >
-                        <span>{label}</span>
-                        {selected && <Check className="w-3 h-3 text-sky-300" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-
           {moduleKey === 'red_test' && redShareUrl && (
             <div data-testid="footer-red-share" className="inline-flex items-center gap-1">
               <button
@@ -899,7 +883,7 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
             ) : (
               <button
                 type="button"
-                onClick={() => void playItemByIndex(currentItem, currentQuestion)}
+                onClick={() => void playItemByIndex(currentItem, itemOrderInLevel)}
                 className="inline-flex items-center gap-1 rounded-lg border border-indigo-400/40 bg-indigo-500/20 px-2.5 py-1 text-[10px] font-semibold text-indigo-100 hover:bg-indigo-500/30 whitespace-nowrap"
               >
                 {audioMuted ? (

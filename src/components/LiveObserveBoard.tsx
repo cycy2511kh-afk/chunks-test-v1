@@ -357,6 +357,42 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
     }
   }, [session]);
 
+  // If a continuous 24-level test starts at a chosen level > 1, position the cursor at that level's first item
+  const alignedInitialSessionIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!session.moduleKey || !session.testItems?.length) return;
+    if (alignedInitialSessionIdRef.current === session.id) return;
+    alignedInitialSessionIdRef.current = session.id;
+
+    const targetLevel = session.testLevel ?? 1;
+    if (targetLevel <= 1 || session.attempts.length > 0) return;
+
+    const firstIdx = session.testItems.findIndex(
+      (it) => it.level === targetLevel
+    );
+    if (firstIdx <= 0) return;
+
+    const studentId = session.studentIds[0];
+    if (!studentId) return;
+    const currentQ = session.currentQuestionByStudent[studentId] ?? 1;
+    if (currentQ !== 1) return;
+
+    const nextQ = firstIdx + 1;
+    const nextSession: ActiveLiveSession = {
+      ...session,
+      currentQuestionByStudent: {
+        ...session.currentQuestionByStudent,
+        [studentId]: nextQ,
+      },
+      maxQuestionByStudent: {
+        ...session.maxQuestionByStudent,
+        [studentId]: session.testItems.length,
+      },
+    };
+    sessionRef.current = nextSession;
+    onUpdateSession(() => nextSession);
+  }, [onUpdateSession, session]);
+
   const selectedStudents = useMemo(
     () =>
       session.studentIds
@@ -809,38 +845,66 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
     async (nextSetId: TestSetId, nextLevel: number) => {
       const current = sessionRef.current;
       if (!current.moduleKey) return;
-      if (
-        current.setId === nextSetId &&
-        (current.testLevel ?? 1) === nextLevel
-      ) {
-        return;
+
+      const sameSet = (current.setId ?? 'Set 1') === nextSetId;
+      const existingItems = current.testItems ?? [];
+
+      // Fast-path: within the same Set, jump directly to nextLevel's first item in the continuous 24-level run (stays 'active', never resets to 'ready')
+      if (sameSet && existingItems.length > 0) {
+        const firstIdx = existingItems.findIndex((it) => it.level === nextLevel);
+        if (firstIdx >= 0) {
+          const nextQ = firstIdx + 1;
+          const nextCurrentQ: Record<string, number> = {
+            ...current.currentQuestionByStudent,
+          };
+          for (const sid of current.studentIds) {
+            nextCurrentQ[sid] = nextQ;
+          }
+          const nextSession: ActiveLiveSession = {
+            ...current,
+            title: `${MODULE_TITLE_LABELS[current.moduleKey]} · ${nextSetId} · L${nextLevel}`,
+            testLevel: nextLevel,
+            currentQuestionByStudent: nextCurrentQ,
+          };
+          sessionRef.current = nextSession;
+          onUpdateSession(() => nextSession);
+          return;
+        }
       }
 
       setIsSwitchingLevel(true);
       setSwitchLevelError(null);
       try {
         const moduleKey = current.moduleKey;
-        const [packages, itemsResult] = await Promise.all([
+        const [packages, ...levelResults] = await Promise.all([
           dataStore.listTestPackages(moduleKey).catch(() => []),
-          dataStore.listTestItems(moduleKey, nextSetId, nextLevel),
+          ...TEST_LEVELS_24.map((spec) =>
+            dataStore.listTestItems(moduleKey, nextSetId, spec.level)
+          ),
         ]);
         if (!isMountedRef.current) return;
 
+        const allItems = levelResults.flatMap((res) => res.items);
         const matchedPackage = packages.find((p) => p.setId === nextSetId);
         const packageId =
-          itemsResult.items[0]?.packageId ??
+          allItems[0]?.packageId ??
           matchedPackage?.id ??
           buildPreviewPackageId(moduleKey, nextSetId);
         const isPreviewFallback =
-          itemsResult.isPreviewFallback ||
+          levelResults.some((res) => res.isPreviewFallback) ||
           matchedPackage?.isPreviewFallback === true;
 
         const latest = sessionRef.current;
+        const firstIdx = Math.max(
+          0,
+          allItems.findIndex((it) => it.level === nextLevel)
+        );
+        const nextQ = firstIdx + 1;
+        const nextTotal = Math.max(1, allItems.length);
         const nextCurrentQ: Record<string, number> = {};
         const nextMaxQ: Record<string, number> = {};
-        const nextTotal = Math.max(1, itemsResult.items.length);
         for (const sid of latest.studentIds) {
-          nextCurrentQ[sid] = 1;
+          nextCurrentQ[sid] = nextQ;
           nextMaxQ[sid] = nextTotal;
         }
 
@@ -850,7 +914,7 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
           setId: nextSetId,
           packageId,
           testLevel: nextLevel,
-          testItems: itemsResult.items,
+          testItems: allItems,
           isPreviewFallback,
           currentQuestionByStudent: nextCurrentQ,
           maxQuestionByStudent: nextMaxQ,
@@ -860,7 +924,7 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
       } catch (err) {
         if (isMountedRef.current) {
           setSwitchLevelError(
-            err instanceof Error ? err.message : 'Failed to switch test level.'
+            err instanceof Error ? err.message : 'Failed to switch test set.'
           );
         }
       } finally {
@@ -1223,20 +1287,67 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
         </div>
       )}
 
-      {/* 1-1 Test Setup Controls (Audio & Narration Setup + Red Companion) */}
+      {/* 1-1 Test Setup Controls (Blue Speed Slider, Audio & Narration Setup, Red Companion) */}
       {isTestMode && (() => {
         const includeNumberPrefix =
           session.runnerOptions?.includeNumberPrefix ?? true;
         const playColorFeedback =
           session.runnerOptions?.playColorFeedback ?? true;
         const autoAdvance = session.runnerOptions?.autoAdvance ?? true;
+        const activeSpeed = clampAudioRate(
+          session.playbackSpeed ??
+            session.runnerOptions?.playbackSpeed ??
+            BLUE_SPEED_DEFAULT
+        );
 
         return (
           <div
             data-testid="test-rail-setup"
-            className="space-y-3 pb-3 border-b border-white/10"
+            className="space-y-2.5 pb-2.5 border-b border-white/10"
             onClick={(e) => e.stopPropagation()}
           >
+            {/* Blue Test Playback Speed Slider (Blue Test only) */}
+            {session.moduleKey === 'blue_test' && (
+              <div
+                data-testid="rail-blue-speed"
+                className="rounded-2xl border border-sky-400/30 bg-sky-500/10 p-2.5 space-y-1.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="rail-blue-speed-slider"
+                    className="font-display text-[10px] font-semibold uppercase tracking-wider text-sky-200"
+                  >
+                    Playback Speed
+                  </label>
+                  <span
+                    data-testid="blue-speed-value"
+                    className="font-mono text-xs font-bold text-white tabular-nums"
+                  >
+                    {activeSpeed.toFixed(1)}x
+                  </span>
+                </div>
+                <input
+                  id="rail-blue-speed-slider"
+                  type="range"
+                  data-testid="blue-speed-slider"
+                  aria-label="Playback Speed"
+                  min={0.5}
+                  max={3.0}
+                  step={0.1}
+                  value={activeSpeed}
+                  onChange={(e) =>
+                    handlePlaybackSpeedChange(Number(e.target.value))
+                  }
+                  className="w-full accent-sky-400 cursor-pointer"
+                />
+                <div className="flex items-center justify-between font-mono text-[9px] text-sky-200/70">
+                  <span>0.5x</span>
+                  <span>1.5x</span>
+                  <span>3.0x</span>
+                </div>
+              </div>
+            )}
+
             {/* Collapsible Audio & Narration Setup Panel */}
             <div
               data-testid="rail-audio-setup"
@@ -1426,11 +1537,27 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
           ? currentAtt.probeEventCount + 1
           : metrics.nDepthMax;
 
+        const currentTestItem =
+          isTestMode && totalTestItems > 0
+            ? session.testItems?.[Math.max(0, currentQ - 1)]
+            : undefined;
+        const activeTestLevel =
+          currentTestItem?.level ?? session.testLevel ?? 1;
+
+        // In continuous 24-level Test Mode, show only the active level's 3-4 item dots (not all 96)
+        const visibleDotItems: Array<{ qNum: number; label: number }> =
+          isTestMode && totalTestItems > 0 && session.testItems
+            ? session.testItems
+                .map((it, i) => ({ it, qNum: i + 1 }))
+                .filter(({ it }) => it.level === activeTestLevel)
+                .map(({ qNum }, localIdx) => ({ qNum, label: localIdx + 1 }))
+            : dotNumbers.map((qNum) => ({ qNum, label: qNum }));
+
         return (
           <div
             key={student.id}
             onClick={() => focusStudent(student.id)}
-            className={`rounded-2xl border p-3 space-y-3 transition-colors cursor-pointer ${
+            className={`rounded-2xl border p-2.5 space-y-2 transition-colors cursor-pointer ${
               isActive
                 ? 'border-indigo-400/50 bg-indigo-500/10'
                 : 'border-white/10 bg-white/[0.02] hover:bg-white/[0.04]'
@@ -1439,7 +1566,7 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
                 <div
-                  className={`h-7 w-7 rounded-full font-display text-[11px] font-bold flex items-center justify-center shrink-0 ${
+                  className={`h-6 w-6 rounded-full font-display text-[10px] font-bold flex items-center justify-center shrink-0 ${
                     isActive
                       ? 'bg-indigo-500 text-white'
                       : 'bg-white/10 text-slate-200'
@@ -1448,17 +1575,19 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                   {initials}
                 </div>
                 <div className="min-w-0">
-                  <div className="font-display text-xs font-semibold text-white truncate">
+                  <div className="font-display text-xs font-semibold text-white truncate leading-tight">
                     {student.name}
                   </div>
-                  <div className="font-mono text-[10px] text-slate-400 tabular-nums">
-                    {metrics.finalizedCount}/{maxQ} done
+                  <div className="font-mono text-[10px] text-slate-400 tabular-nums leading-tight">
+                    {isTestMode
+                      ? `L${activeTestLevel} · ${metrics.finalizedCount} scored`
+                      : `${metrics.finalizedCount}/${maxQ} done`}
                   </div>
                 </div>
               </div>
 
               <div
-                className={`px-2 py-0.5 rounded-lg font-mono text-[11px] font-bold tabular-nums shrink-0 ${
+                className={`px-1.5 py-0.5 rounded-lg font-mono text-[10px] font-bold tabular-nums shrink-0 ${
                   isProbeOpen
                     ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
                     : 'bg-white/5 text-slate-300 border border-white/10'
@@ -1468,12 +1597,12 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
               </div>
             </div>
 
-            {/* Dynamic Circular Dot Heatmap (Active Level Items) */}
+            {/* Active Level Item Dots */}
             <div
-              className="flex flex-wrap gap-2"
+              className="flex flex-wrap gap-1.5"
               onClick={(e) => e.stopPropagation()}
             >
-              {dotNumbers.map((qNum) => {
+              {visibleDotItems.map(({ qNum, label }) => {
                 const att = getAttemptFor(student.id, qNum);
                 const isCurrent = currentQ === qNum;
                 const isOpen = att?.status === 'probe_open';
@@ -1488,12 +1617,12 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                       jumpToQuestion(student.id, qNum);
                       if (isDrawer) setMobileRailOpen(false);
                     }}
-                    title={`${student.name} Q${qNum}${
+                    title={`${student.name} Q${label}${
                       meta ? ` · ${meta.label}` : ''
                     }${depth ? ` (n=${depth})` : ''}`}
-                    className={`h-7 w-7 rounded-full font-mono text-[10px] font-bold flex items-center justify-center tabular-nums transition-transform hover:scale-110 ${
+                    className={`h-6 w-6 rounded-full font-mono text-[10px] font-bold flex items-center justify-center tabular-nums transition-transform hover:scale-110 ${
                       isCurrent
-                        ? 'ring-2 ring-white ring-offset-2 ring-offset-slate-950'
+                        ? 'ring-2 ring-white ring-offset-1 ring-offset-slate-950'
                         : ''
                     }`}
                     style={
@@ -1513,57 +1642,55 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                           }
                     }
                   >
-                    {qNum}
+                    {label}
                   </button>
                 );
               })}
             </div>
 
-            {/* Full 24-Level List Grouped by Dimension (0D–7D / Modes 1–8) inside Active Test Card */}
+            {/* Minimal Set 1/2/3 + Compact 8-Dimension (0D–7D) × 3-Level Grid (L1–L24) */}
             {isTestMode && idx === 0 && (() => {
               const activeSetId: TestSetId = session.setId ?? 'Set 1';
-              const activeLevel = session.testLevel ?? 1;
               return (
                 <div
                   data-testid="rail-dimension-list"
-                  className="pt-2.5 border-t border-white/10 space-y-2.5"
+                  className="pt-2 border-t border-white/10 space-y-1.5"
                   onClick={(e) => e.stopPropagation()}
                 >
-                  <div className="flex items-center justify-between gap-1.5">
-                    <span className="font-display text-[10px] font-semibold uppercase tracking-wider text-slate-300">
-                      Set &amp; 24 Levels (0D–7D)
-                    </span>
+                  <div className="flex items-center justify-between gap-1">
+                    <div
+                      role="group"
+                      aria-label="Switch test set"
+                      className="grid grid-cols-3 gap-1 flex-1"
+                    >
+                      {TEST_SETS.map((setOption) => {
+                        const selected = activeSetId === setOption;
+                        return (
+                          <button
+                            key={setOption}
+                            type="button"
+                            disabled={isSwitchingLevel}
+                            aria-pressed={selected}
+                            onClick={() =>
+                              void handleSwitchTestTarget(
+                                setOption,
+                                activeTestLevel
+                              )
+                            }
+                            className={`rounded-md border px-1 py-0.5 text-[10px] font-semibold transition-colors whitespace-nowrap ${
+                              selected
+                                ? 'border-indigo-400/60 bg-indigo-500/25 text-white'
+                                : 'border-white/10 bg-white/[0.03] text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            {setOption}
+                          </button>
+                        );
+                      })}
+                    </div>
                     {isSwitchingLevel && (
-                      <Loader2 className="w-3 h-3 animate-spin text-indigo-300" />
+                      <Loader2 className="w-3 h-3 animate-spin text-indigo-300 shrink-0" />
                     )}
-                  </div>
-
-                  <div
-                    role="group"
-                    aria-label="Switch test set"
-                    className="grid grid-cols-3 gap-1"
-                  >
-                    {TEST_SETS.map((setOption) => {
-                      const selected = activeSetId === setOption;
-                      return (
-                        <button
-                          key={setOption}
-                          type="button"
-                          disabled={isSwitchingLevel}
-                          aria-pressed={selected}
-                          onClick={() =>
-                            void handleSwitchTestTarget(setOption, activeLevel)
-                          }
-                          className={`rounded-lg border px-1.5 py-1 text-[10px] font-semibold transition-colors whitespace-nowrap ${
-                            selected
-                              ? 'border-indigo-400/50 bg-indigo-500/25 text-indigo-100'
-                              : 'border-white/10 bg-white/5 text-slate-400 hover:text-white hover:bg-white/10'
-                          }`}
-                        >
-                          {setOption}
-                        </button>
-                      );
-                    })}
                   </div>
 
                   {switchLevelError && (
@@ -1575,24 +1702,19 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                     </div>
                   )}
 
-                  <div className="space-y-2">
+                  <div className="space-y-1">
                     {TEST_LEVEL_GROUPS.map((group) => (
                       <div
                         key={group.mode}
                         data-testid={`rail-dim-group-${group.dimension}`}
-                        className="space-y-1"
+                        className="flex items-center gap-1.5"
                       >
-                        <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 px-0.5">
-                          <span className="font-semibold text-slate-300">
-                            {group.dimension} · M{group.mode}
-                          </span>
-                          <span className="rounded bg-white/5 px-1 py-[1px] text-[9px] uppercase">
-                            {group.language}
-                          </span>
-                        </div>
-                        <div className="grid grid-cols-3 gap-1">
+                        <span className="w-7 font-mono text-[10px] font-semibold text-slate-400 shrink-0">
+                          {group.dimension}
+                        </span>
+                        <div className="grid grid-cols-3 gap-1 flex-1">
                           {group.levels.map((spec) => {
-                            const selected = activeLevel === spec.level;
+                            const selected = activeTestLevel === spec.level;
                             return (
                               <button
                                 key={spec.level}
@@ -1600,7 +1722,7 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                                 data-testid={`rail-level-btn-${spec.level}`}
                                 disabled={isSwitchingLevel}
                                 aria-pressed={selected}
-                                title={`Level ${spec.level} · ${spec.handFlowName} (${spec.flowType}) · CVR ${spec.cvrOhm}Ω`}
+                                title={`Level ${spec.level} · M${spec.mode} ${spec.dimension} · ${spec.handFlowName} (${spec.flowType})`}
                                 onClick={() => {
                                   void handleSwitchTestTarget(
                                     activeSetId,
@@ -1608,18 +1730,13 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                                   );
                                   if (isDrawer) setMobileRailOpen(false);
                                 }}
-                                className={`rounded-lg border px-1.5 py-1 text-left transition-colors ${
+                                className={`rounded-md border py-0.5 text-center font-mono text-[10px] transition-colors ${
                                   selected
-                                    ? 'border-indigo-400 bg-indigo-500/30 text-white font-semibold'
+                                    ? 'border-indigo-400 bg-indigo-500/35 text-white font-bold'
                                     : 'border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/10 hover:text-white'
                                 }`}
                               >
-                                <div className="font-mono text-[10px] leading-tight">
-                                  L{spec.level}
-                                </div>
-                                <div className="text-[9px] text-slate-400 truncate leading-tight">
-                                  {spec.flowType}
-                                </div>
+                                L{spec.level}
                               </button>
                             );
                           })}
@@ -1798,7 +1915,7 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                 isSplit
                   ? 'grid-cols-1 grid-rows-2 md:grid-cols-2 md:grid-rows-1'
                   : isTestMode
-                    ? 'grid-cols-1 grid-rows-1 max-w-5xl mx-auto'
+                    ? 'grid-cols-1 grid-rows-1 max-w-2xl mx-auto'
                     : 'grid-cols-1 grid-rows-1 max-w-xl mx-auto'
               }`}
             >
@@ -1851,13 +1968,13 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                 const circleSizeClass = isSplit
                   ? 'h-[clamp(3.75rem,7.6dvh,4.35rem)] w-[clamp(3.75rem,7.6dvh,4.35rem)] md:h-[clamp(5.25rem,13.5dvh,7.5rem)] md:w-[clamp(5.25rem,13.5dvh,7.5rem)]'
                   : isTestMode
-                    ? 'h-[clamp(3.6rem,9.5dvh,4.75rem)] w-[clamp(3.6rem,9.5dvh,4.75rem)] md:h-[clamp(5.5rem,13.5dvh,7.75rem)] md:w-[clamp(5.5rem,13.5dvh,7.75rem)]'
+                    ? 'h-[clamp(3.6rem,9.2dvh,4.75rem)] w-[clamp(3.6rem,9.2dvh,4.75rem)] md:h-[clamp(4.25rem,10.2dvh,5.5rem)] md:w-[clamp(4.25rem,10.2dvh,5.5rem)]'
                     : 'h-[clamp(6.75rem,15.5dvh,9rem)] w-[clamp(6.75rem,15.5dvh,9rem)]';
 
                 const primaryTextClass = isSplit
                   ? 'text-xs md:text-sm lg:text-base'
                   : isTestMode
-                    ? 'text-xs md:text-base lg:text-lg'
+                    ? 'text-xs md:text-sm lg:text-base'
                     : 'text-[clamp(1.1rem,2.2dvh,1.45rem)]';
 
                 const probeLabelClass = isSplit
@@ -2034,30 +2151,15 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                       </div>
                     </div>
 
-                    {/* 2 & 4. Center Stage: Balanced & Centered Sentence Card + Observe Dock */}
+                    {/* 2 & 4. Center Stage: Single Centered Vertical Stack — Observe Dock ON TOP, TestRunnerPanel BELOW */}
                     <div
-                      className={`relative z-10 flex-1 min-h-0 flex items-center justify-center ${
+                      className={`relative z-10 flex-1 min-h-0 flex flex-col items-center justify-center ${
                         isTestMode && idx === 0
-                          ? 'flex-col md:flex-row gap-3 md:gap-8 lg:gap-12 w-full max-w-4xl mx-auto'
-                          : 'flex-col gap-1 sm:gap-2'
+                          ? 'gap-3 sm:gap-4 w-full max-w-2xl mx-auto'
+                          : 'gap-1 sm:gap-2'
                       }`}
                       onClick={(e) => e.stopPropagation()}
                     >
-                      {isTestMode && idx === 0 && (
-                        <div className="w-full md:flex-1 md:min-w-0 md:max-w-lg shrink-0 md:shrink">
-                          <TestRunnerPanel
-                            session={session}
-                            currentQuestion={rawCurrentQ}
-                            audioMuted={audioMuted}
-                            onPlaybackSpeedChange={handlePlaybackSpeedChange}
-                            onFinishAndSave={() => setShowSummary(true)}
-                            onUpdateRunnerOptions={handleUpdateRunnerOptions}
-                            manualCueTrigger={manualCueTrigger}
-                            onManualCueStatusChange={setManualCueStatus}
-                          />
-                        </div>
-                      )}
-
                       <div className="flex flex-col items-center justify-center gap-1 sm:gap-2 shrink-0">
                       {isProbeOpen && currentAttempt && (
                         <div className="flex items-center gap-2 shrink-0">
@@ -2285,6 +2387,21 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                         </motion.div>
                       )}
                       </div>
+
+                      {isTestMode && idx === 0 && (
+                        <div className="w-full max-w-xl shrink-0">
+                          <TestRunnerPanel
+                            session={session}
+                            currentQuestion={rawCurrentQ}
+                            audioMuted={audioMuted}
+                            onPlaybackSpeedChange={handlePlaybackSpeedChange}
+                            onFinishAndSave={() => setShowSummary(true)}
+                            onUpdateRunnerOptions={handleUpdateRunnerOptions}
+                            manualCueTrigger={manualCueTrigger}
+                            onManualCueStatusChange={setManualCueStatus}
+                          />
+                        </div>
+                      )}
                     </div>
 
                     {/* 5. Bottom of Dock: Tiny Q1/1 Counter (+ subtle < > in single-student mode) */}

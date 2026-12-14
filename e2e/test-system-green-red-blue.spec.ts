@@ -1339,9 +1339,28 @@ test.describe('Chunks Test System (Green / Red / Blue), Permissions & Narration 
     await runnerPanel.getByRole('button', { name: 'Start Test' }).click();
     await expect(runnerPanel).toHaveAttribute('data-test-phase', 'active', { timeout: 10_000 });
 
-    // Viewport fit at 390x844 in active phase + decluttered header (colored test dot only, no Preview Catalog / manual-read-direct badges) + bottom footer pill + EN-first display (Level 1)
+    // Viewport fit at 390x844 in active phase + vertical stack (Observe Dock ON TOP, test-runner-panel BELOW) + decluttered header + footer pill + EN-first display (Level 1)
     await assertLiveBoardFitsViewport(page);
     await assertNoHorizontalOverflow(page);
+
+    const dockLocator = page.getByLabel('Alice Chen primary scoring dock');
+    const mobileDockBox = await dockLocator.boundingBox();
+    const mobilePanelBox = await runnerPanel.boundingBox();
+    expect(mobileDockBox).not.toBeNull();
+    expect(mobilePanelBox).not.toBeNull();
+    expect(mobileDockBox!.y).toBeLessThan(mobilePanelBox!.y);
+
+    // Also verify vertical stack (Dock strictly ABOVE panel) on desktop viewport (1280x800)
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await assertLiveBoardFitsViewport(page);
+    const desktopDockBox = await dockLocator.boundingBox();
+    const desktopPanelBox = await runnerPanel.boundingBox();
+    expect(desktopDockBox).not.toBeNull();
+    expect(desktopPanelBox).not.toBeNull();
+    expect(desktopDockBox!.y).toBeLessThan(desktopPanelBox!.y);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await assertLiveBoardFitsViewport(page);
+
     await expect(page.getByTestId('test-module-dot')).toBeVisible();
     await expect(page.getByTestId('preview-catalog-badge')).toHaveCount(0);
     await expect(page.getByTestId('manual-read-direct-badge')).toHaveCount(0);
@@ -1362,7 +1381,7 @@ test.describe('Chunks Test System (Green / Red / Blue), Permissions & Narration 
       await expect(runnerPanel.getByRole('button', { name: optName })).toHaveCount(0);
     }
 
-    // Open mobile drawer -> verify runner options, narration cues, and full 24-Level list grouped by Dimension (0D–7D)
+    // Open mobile drawer -> verify runner options, narration cues, and minimal 24-Level list grouped by Dimension (0D–7D)
     await page.getByRole('button', { name: 'Toggle learner map drawer' }).click();
     const railSetup = page.getByTestId('test-rail-setup');
     await expect(railSetup).toBeVisible();
@@ -1382,12 +1401,11 @@ test.describe('Chunks Test System (Green / Red / Blue), Permissions & Narration 
       await expect(dimList.getByTestId(`rail-dim-group-${dim}`)).toBeVisible();
     }
 
-    // 1-click switch to Level 13 (VI prompt language) via rail 24-level list and confirm VI-first ordering + footer pill update
+    // Single-start continuous run: 1-click jump to Level 13 stays 'active' (NO Start Test button again!) & updates VI-first ordering + footer pill
     await dimList.getByTestId('rail-level-btn-13').click();
-    await expect(runnerPanel).toHaveAttribute('data-test-phase', 'ready', { timeout: 10_000 });
-    await expect(page.getByTestId('footer-level-pill')).toContainText('M5 L13 · 4D');
-    await runnerPanel.getByRole('button', { name: 'Start Test' }).click();
     await expect(runnerPanel).toHaveAttribute('data-test-phase', 'active', { timeout: 10_000 });
+    await expect(runnerPanel.getByRole('button', { name: 'Start Test' })).toHaveCount(0);
+    await expect(page.getByTestId('footer-level-pill')).toContainText('M5 L13 · 4D');
     await expect(page.getByTestId('prompt-sentence-card')).toHaveAttribute(
       'data-prompt-order',
       'vi-first'
@@ -1395,24 +1413,34 @@ test.describe('Chunks Test System (Green / Red / Blue), Permissions & Narration 
     await expect(page.getByTestId('prompt-primary-line')).toContainText('VI');
     await expect(page.getByTestId('prompt-secondary-line')).toContainText('EN');
 
-    // Switch back to Level 1 to finish scoring 4 Green items -> reaches 'endtro' phase -> Finish & Save
+    // Jump back to Level 1 -> stays 'active', score all 4 items of L1 -> seamlessly continues into Level 2 (active)
     await page.getByRole('button', { name: 'Toggle learner map drawer' }).click();
     await page.getByTestId('rail-level-btn-1').click();
-    await expect(runnerPanel).toHaveAttribute('data-test-phase', 'ready', { timeout: 10_000 });
-    await runnerPanel.getByRole('button', { name: 'Start Test' }).click();
     await expect(runnerPanel).toHaveAttribute('data-test-phase', 'active', { timeout: 10_000 });
 
     for (let q = 1; q <= 4; q += 1) {
       await expect(runnerPanel).toContainText(`Item ${q}/4`);
       await scorePrimary(page, 'Alice Chen', 'Purple');
     }
+    await expect(runnerPanel).toHaveAttribute('data-test-phase', 'active', { timeout: 10_000 });
+    await expect(page.getByTestId('footer-level-pill')).toContainText('M1 L2 · 0D');
+
+    // Jump to final Level 24 and complete its 4 items -> reaches 'endtro' phase -> Finish & Save
+    await page.getByRole('button', { name: 'Toggle learner map drawer' }).click();
+    await page.getByTestId('rail-level-btn-24').click();
+    await expect(runnerPanel).toHaveAttribute('data-test-phase', 'active', { timeout: 10_000 });
+    await expect(page.getByTestId('footer-level-pill')).toContainText('M8 L24 · 7D');
+    for (let q = 1; q <= 4; q += 1) {
+      await expect(runnerPanel).toContainText(`Item ${q}/4`);
+      await scorePrimary(page, 'Alice Chen', 'Purple');
+    }
 
     await expect(runnerPanel).toHaveAttribute('data-test-phase', 'endtro', { timeout: 10_000 });
-    await expect(page.getByTestId('test-endtro-card')).toContainText('Test Complete (4/4 scored)');
+    await expect(page.getByTestId('test-endtro-card')).toContainText('Test Complete');
     await saveSessionViaSummary(page);
 
     // =========================================================================
-    // Part B: Blue Test (1:1 Green parity, default 1.5x speed, 6 presets capped at 3.0x)
+    // Part B: Blue Test (1:1 Green parity, speed slider inside Left Rail / Drawer defaulting to 1.5x, max 3.0x)
     // =========================================================================
     await switchMobileNavSection(page, 'Blue Test');
     await expect(page.getByRole('heading', { name: 'Blue Test Launcher' })).toBeVisible();
@@ -1422,27 +1450,21 @@ test.describe('Chunks Test System (Green / Red / Blue), Permissions & Narration 
     await runnerPanel.getByRole('button', { name: 'Start Test' }).click();
     await expect(runnerPanel).toHaveAttribute('data-test-phase', 'active');
 
-    // Verify 1:1 Green item content parity
+    // Verify 1:1 Green item content parity & NO speed popover clutter in main canvas
     await expect(runnerPanel).toContainText('Please arrive early before our morning meeting starts.');
     await expect(runnerPanel).toContainText('Vui lòng đến sớm trước khi cuộc họp sáng bắt đầu.');
+    await expect(runnerPanel.getByTestId('blue-speed-button')).toHaveCount(0);
 
-    // Verify Playback Speed defaults to 1.5x (formatted 1.50x) and exposes all 6 presets up to 3.0x
-    const speedBtn = page.getByTestId('blue-speed-button');
-    await expect(speedBtn).toContainText('Playback Speed 1.50x');
-    await speedBtn.click();
+    // Open mobile drawer -> verify Blue speed slider defaults to 1.5x and adjusts smoothly up to 3.0x
+    await page.getByRole('button', { name: 'Toggle learner map drawer' }).click();
+    const speedSlider = page.getByTestId('blue-speed-slider');
+    await expect(speedSlider).toBeVisible();
+    await expect(speedSlider).toHaveValue('1.5');
+    await expect(page.getByTestId('blue-speed-value')).toHaveText('1.5x');
 
-    const speedMenu = page.getByRole('menu', { name: 'Playback speed presets' });
-    await expect(speedMenu).toBeVisible();
-    const expectedPresets = ['1.0x', '1.25x', '1.50x', '2.0x', '2.50x', '3.0x'];
-    const menuItems = speedMenu.getByRole('menuitemradio');
-    await expect(menuItems).toHaveCount(6);
-    for (let i = 0; i < expectedPresets.length; i += 1) {
-      await expect(menuItems.nth(i)).toHaveText(expectedPresets[i]);
-    }
-
-    // Change speed live to 3.0x (max)
-    await speedMenu.getByRole('menuitemradio', { name: '3.0x' }).click();
-    await expect(speedBtn).toContainText('Playback Speed 3.0x');
+    await speedSlider.fill('3');
+    await expect(page.getByTestId('blue-speed-value')).toHaveText('3.0x');
+    await page.getByRole('button', { name: 'Close learner rail' }).click();
 
     await discardSessionViaSummary(page);
 
@@ -1514,7 +1536,11 @@ test.describe('Chunks Test System (Green / Red / Blue), Permissions & Narration 
       await expect(studentPage.getByTestId('secondary-hint-detail-2')).toHaveText('Noun');
       await expect(secondaryRoot).not.toContainText('kịp hạn chót gấp');
 
-      // Complete Item 2 and Item 3 -> verify companion updates to 'completed'
+      // Jump to Level 24 and complete its 3 items -> reaches endtro & companion updates to 'completed'
+      await page.getByRole('button', { name: 'Toggle learner map drawer' }).click();
+      await page.getByTestId('rail-level-btn-24').click();
+      await expect(runnerPanel).toHaveAttribute('data-test-phase', 'active', { timeout: 10_000 });
+      await scorePrimary(page, 'Alice Chen', 'Purple');
       await scorePrimary(page, 'Alice Chen', 'Purple');
       await scorePrimary(page, 'Alice Chen', 'Purple');
       await expect(runnerPanel).toHaveAttribute('data-test-phase', 'endtro', {
