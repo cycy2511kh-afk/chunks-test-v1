@@ -25,22 +25,26 @@ const MODULE_TOGGLES: Array<{
   key: TestModuleKey;
   label: string;
   activeClass: string;
+  dotClass: string;
 }> = [
   {
     key: 'green_test',
     label: 'Green',
     activeClass:
       'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100',
+    dotClass: 'bg-emerald-500',
   },
   {
     key: 'red_test',
     label: 'Red',
     activeClass: 'border-red-300 bg-red-50 text-red-800 hover:bg-red-100',
+    dotClass: 'bg-red-500',
   },
   {
     key: 'blue_test',
     label: 'Blue',
     activeClass: 'border-sky-300 bg-sky-50 text-sky-800 hover:bg-sky-100',
+    dotClass: 'bg-sky-500',
   },
 ];
 
@@ -422,10 +426,10 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
                 <tr className="border-b border-slate-100 bg-slate-50/70 text-[11px] font-semibold text-slate-500">
                   <th className="py-2.5 px-4">Name</th>
                   <th className="py-2.5 px-3">Username</th>
+                  <th className="py-2.5 px-3">Test Access (G / R / B)</th>
                   <th className="py-2.5 px-3">Role</th>
                   <th className="py-2.5 px-3">Status</th>
                   <th className="py-2.5 px-3 text-right">Students</th>
-                  <th className="py-2.5 px-3">Modules</th>
                   <th className="py-2.5 px-4 text-right">Actions</th>
                 </tr>
               </thead>
@@ -465,6 +469,48 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
                         {acc.username}
                       </td>
                       <td className="py-3 px-3 whitespace-nowrap">
+                        {acc.role === 'admin' ? (
+                          <span className="inline-flex items-center rounded-md border border-red-200 bg-red-50 px-2 py-0.5 text-[11px] font-semibold text-red-800">
+                            Full Access (Admin)
+                          </span>
+                        ) : (
+                          <div className="inline-flex items-center gap-1">
+                            {MODULE_TOGGLES.map((mod) => {
+                              const enabled =
+                                acc.modulePermissions?.[mod.key] === true;
+                              return (
+                                <button
+                                  key={mod.key}
+                                  type="button"
+                                  aria-pressed={enabled}
+                                  aria-label={`Toggle ${mod.label} for ${acc.username}`}
+                                  disabled={isSavingPerm}
+                                  onClick={() =>
+                                    void handleToggleModulePermission(
+                                      acc,
+                                      mod.key,
+                                      mod.label
+                                    )
+                                  }
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
+                                    enabled
+                                      ? mod.activeClass
+                                      : 'border-slate-200 bg-slate-50 text-slate-500 hover:bg-slate-100 hover:text-slate-700'
+                                  }`}
+                                >
+                                  <span
+                                    className={`w-1.5 h-1.5 rounded-full ${
+                                      enabled ? mod.dotClass : 'bg-slate-300'
+                                    }`}
+                                  />
+                                  <span>{mod.label}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 px-3 whitespace-nowrap">
                         <span
                           className={`inline-flex items-center gap-1 font-mono text-[11px] font-semibold ${
                             acc.role === 'admin'
@@ -495,43 +541,6 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
                       </td>
                       <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700">
                         {studentCount}
-                      </td>
-                      <td className="py-3 px-3 whitespace-nowrap">
-                        {acc.role === 'admin' ? (
-                          <span className="inline-flex items-center rounded-md border border-red-200 bg-red-50 px-2 py-0.5 text-[11px] font-semibold text-red-800">
-                            Full Access (Admin)
-                          </span>
-                        ) : (
-                          <div className="inline-flex items-center gap-1">
-                            {MODULE_TOGGLES.map((mod) => {
-                              const enabled =
-                                acc.modulePermissions?.[mod.key] === true;
-                              return (
-                                <button
-                                  key={mod.key}
-                                  type="button"
-                                  aria-pressed={enabled}
-                                  aria-label={`Toggle ${mod.label} for ${acc.username}`}
-                                  disabled={isSavingPerm}
-                                  onClick={() =>
-                                    void handleToggleModulePermission(
-                                      acc,
-                                      mod.key,
-                                      mod.label
-                                    )
-                                  }
-                                  className={`px-2 py-0.5 rounded-md border text-[11px] font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
-                                    enabled
-                                      ? mod.activeClass
-                                      : 'border-slate-200 bg-slate-50 text-slate-400 hover:bg-slate-100 hover:text-slate-600'
-                                  }`}
-                                >
-                                  {mod.label}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
                       </td>
                       <td className="py-3 px-4 text-right whitespace-nowrap">
                         <div className="inline-flex items-center justify-end gap-1.5">

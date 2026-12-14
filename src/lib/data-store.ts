@@ -121,6 +121,7 @@ export interface DataStore {
     userId: string,
     permissions: Partial<ModulePermissions>
   ): Promise<UserAccount>;
+  isTeacherPermissionsPreviewMode(): boolean;
   resetPassword(userId: string, newPassword: string): Promise<void>;
   listStudents(teacherId?: string): Promise<Student[]>;
   createStudent(teacherId: string, name: string): Promise<Student>;
@@ -163,6 +164,7 @@ export interface DataStore {
 
 const AUDIO_MUTED_KEY = 'chunks_scoring_v2_audio_muted';
 const PREVIEW_NARRATION_KEY = 'chunks_preview_narration_v1';
+export const PREVIEW_TEACHER_PERMS_KEY = 'chunks_preview_teacher_perms_v1';
 const ALL_TEST_SETS: TestSetId[] = ['Set 1', 'Set 2', 'Set 3'];
 const ALL_TEST_MODULES: TestModuleKey[] = [
   'green_test',
@@ -560,6 +562,45 @@ export class SupabaseDataStore implements DataStore {
   private previewNarrationMemory: PreviewNarrationStorage | null = null;
   private supportsExtendedSessionColumns = true;
   private supportsExtendedAttemptColumns = true;
+  private teacherPermissionsPreviewFallback = false;
+
+  private getPreviewTeacherPermissions(): Record<string, ModulePermissions> {
+    try {
+      const raw = localStorage.getItem(PREVIEW_TEACHER_PERMS_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw) as Record<
+        string,
+        Partial<ModulePermissions>
+      >;
+      if (!parsed || typeof parsed !== 'object') return {};
+      const out: Record<string, ModulePermissions> = {};
+      for (const [uid, perms] of Object.entries(parsed)) {
+        if (perms && typeof perms === 'object') {
+          out[uid] = normalizeModulePermissions('teacher', perms);
+        }
+      }
+      return out;
+    } catch {
+      return {};
+    }
+  }
+
+  private savePreviewTeacherPermissions(
+    map: Record<string, ModulePermissions>
+  ): void {
+    try {
+      localStorage.setItem(PREVIEW_TEACHER_PERMS_KEY, JSON.stringify(map));
+    } catch {
+      // Ignore storage quota / privacy errors in preview fallback
+    }
+  }
+
+  isTeacherPermissionsPreviewMode(): boolean {
+    if (this.teacherPermissionsPreviewFallback) {
+      return true;
+    }
+    return Object.keys(this.getPreviewTeacherPermissions()).length > 0;
+  }
 
   private getPreviewNarrationState(): PreviewNarrationStorage {
     if (!this.previewNarrationMemory) {
@@ -682,6 +723,8 @@ export class SupabaseDataStore implements DataStore {
     teacherId?: string
   ): Promise<Map<string, ModulePermissions>> {
     const map = new Map<string, ModulePermissions>();
+    let dbTableAbsent = false;
+
     try {
       let query = supabase
         .from('teacher_module_permissions')
@@ -691,26 +734,40 @@ export class SupabaseDataStore implements DataStore {
       }
       const { data, error } = await query;
       if (error || !Array.isArray(data)) {
-        return map;
-      }
-      for (const row of data as TeacherModulePermissionRow[]) {
-        const tid = row.teacher_id ?? teacherId;
-        if (!tid) continue;
-        const current = map.get(tid) ?? {
-          ...DEFAULT_TEACHER_MODULE_PERMISSIONS,
-        };
-        if (
-          row.module_key === 'green_test' ||
-          row.module_key === 'red_test' ||
-          row.module_key === 'blue_test'
-        ) {
-          current[row.module_key] = row.enabled === true;
+        dbTableAbsent = true;
+      } else {
+        for (const row of data as TeacherModulePermissionRow[]) {
+          const tid = row.teacher_id ?? teacherId;
+          if (!tid) continue;
+          const current = map.get(tid) ?? {
+            ...DEFAULT_TEACHER_MODULE_PERMISSIONS,
+          };
+          if (
+            row.module_key === 'green_test' ||
+            row.module_key === 'red_test' ||
+            row.module_key === 'blue_test'
+          ) {
+            current[row.module_key] = row.enabled === true;
+          }
+          map.set(tid, current);
         }
-        map.set(tid, current);
       }
     } catch {
-      // Fallback safely to default permissions when table/mock is absent
+      dbTableAbsent = true;
     }
+
+    if (dbTableAbsent) {
+      this.teacherPermissionsPreviewFallback = true;
+    }
+
+    if (dbTableAbsent || this.teacherPermissionsPreviewFallback) {
+      const localOverrides = this.getPreviewTeacherPermissions();
+      for (const [tid, perms] of Object.entries(localOverrides)) {
+        if (teacherId && tid !== teacherId) continue;
+        map.set(tid, perms);
+      }
+    }
+
     return map;
   }
 
@@ -798,7 +855,21 @@ export class SupabaseDataStore implements DataStore {
       throw new Error(setSessionErr.message);
     }
 
-    return normalizeUserAccount(body.profile);
+    const normalizedProfile = normalizeUserAccount(body.profile);
+    if (
+      normalizedProfile.role === 'teacher' &&
+      !body.profile.modulePermissions
+    ) {
+      const localOverride =
+        this.getPreviewTeacherPermissions()[normalizedProfile.id];
+      if (localOverride) {
+        return {
+          ...normalizedProfile,
+          modulePermissions: localOverride,
+        };
+      }
+    }
+    return normalizedProfile;
   }
 
   async signOut(): Promise<void> {
@@ -896,12 +967,58 @@ export class SupabaseDataStore implements DataStore {
     userId: string,
     permissions: Partial<ModulePermissions>
   ): Promise<UserAccount> {
-    const res = await this.callAdminAccounts<{ account: UserAccount }>({
-      action: 'updateModulePermissions',
-      userId,
-      modulePermissions: permissions,
-    });
-    return normalizeUserAccount(res.account);
+    try {
+      const res = await this.callAdminAccounts<{ account: UserAccount }>({
+        action: 'updateModulePermissions',
+        userId,
+        modulePermissions: permissions,
+      });
+      return normalizeUserAccount(res.account);
+    } catch (err) {
+      if (isAuthInvalidError(err)) {
+        throw err;
+      }
+
+      // Graceful preview fallback when production admin-accounts Edge Function
+      // does not yet support updateModulePermissions (400/404/500/network).
+      this.teacherPermissionsPreviewFallback = true;
+      const stored = this.getPreviewTeacherPermissions();
+      const basePerms = stored[userId] ?? {
+        ...DEFAULT_TEACHER_MODULE_PERMISSIONS,
+      };
+      const mergedPerms = normalizeModulePermissions('teacher', {
+        ...basePerms,
+        ...permissions,
+      });
+      stored[userId] = mergedPerms;
+      this.savePreviewTeacherPermissions(stored);
+
+      try {
+        const { data: profile } = await supabase
+          .from('profiles')
+          .select('id, username, display_name, role, status, created_at')
+          .eq('id', userId)
+          .maybeSingle<ProfileRow>();
+        if (profile) {
+          return mapProfile(
+            profile,
+            profile.role === 'admin' ? ADMIN_MODULE_PERMISSIONS : mergedPerms
+          );
+        }
+      } catch {
+        // Ignore profile lookup errors in preview fallback
+      }
+
+      return {
+        id: userId,
+        username: userId,
+        name: 'Teacher',
+        role: 'teacher',
+        status: 'active',
+        createdAt: new Date().toISOString(),
+        modulePermissions: mergedPerms,
+      };
+    }
   }
 
   async resetPassword(userId: string, newPassword: string): Promise<void> {

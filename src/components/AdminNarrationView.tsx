@@ -7,6 +7,7 @@ import {
   Layers,
   Play,
   Save,
+  ShieldCheck,
   SlidersHorizontal,
   Square,
   Upload,
@@ -31,8 +32,9 @@ import {
 import { TEST_LEVELS_24 } from '../lib/test-catalog-preview';
 import { AdminTestContentTab } from './admin/AdminTestContentTab';
 import { AdminTestRulesTab } from './admin/AdminTestRulesTab';
+import { AdminTestPermissionsTab } from './admin/AdminTestPermissionsTab';
 
-type AdminManagerTab = 'content' | 'audio' | 'rules';
+type AdminManagerTab = 'content' | 'audio' | 'rules' | 'permissions';
 
 interface AdminNarrationViewProps {
   sessions: ObserveSession[];
@@ -794,6 +796,23 @@ export const AdminNarrationView: React.FC<AdminNarrationViewProps> = ({
                 24L
               </span>
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'permissions'}
+              onClick={() => {
+                stopPreviewAudio();
+                setActiveTab('permissions');
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                activeTab === 'permissions'
+                  ? 'bg-white text-red-800 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>Permissions</span>
+            </button>
           </div>
         </div>
 
@@ -827,6 +846,9 @@ export const AdminNarrationView: React.FC<AdminNarrationViewProps> = ({
 
         {/* TAB 3: RULES */}
         {activeTab === 'rules' && <AdminTestRulesTab />}
+
+        {/* TAB 4: PERMISSIONS */}
+        {activeTab === 'permissions' && <AdminTestPermissionsTab />}
 
         {/* TAB 2: AUDIO (Narration Cues + Item Audio Readiness) */}
         {activeTab === 'audio' && (

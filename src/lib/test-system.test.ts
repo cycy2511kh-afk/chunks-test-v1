@@ -70,7 +70,12 @@ vi.mock('./color-audio', async () => {
   };
 });
 
-import { normalizeModulePermissions, SupabaseDataStore } from './data-store';
+import {
+  isAuthInvalidError,
+  normalizeModulePermissions,
+  PREVIEW_TEACHER_PERMS_KEY,
+  SupabaseDataStore,
+} from './data-store';
 import {
   buildRedSecondaryPayload,
   createRedScreenShareUrl,
@@ -1118,5 +1123,117 @@ describe('SupabaseDataStore test system extensions & preview FK safety', () => {
     expect(sessionUpserts[0]).not.toHaveProperty('module_key');
     expect(attemptUpserts).toHaveLength(1);
     expect(attemptUpserts[0]).not.toHaveProperty('test_item_id');
+  });
+
+  it('falls back to localStorage preview overrides when updateModulePermissions fails on unmigrated backend (not 401/403)', async () => {
+    const storeMap = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        storeMap.set(k, v);
+      },
+      removeItem: (k: string) => {
+        storeMap.delete(k);
+      },
+      clear: () => {
+        storeMap.clear();
+      },
+    });
+
+    mockGetSession.mockResolvedValue({
+      data: {
+        session: {
+          access_token: 'valid-token',
+          expires_at: Math.floor(Date.now() / 1000) + 3600,
+        },
+      },
+      error: null,
+    });
+
+    const teacherProfile = {
+      id: 'teacher-preview-1',
+      username: 'teacher.preview',
+      display_name: 'Preview Teacher',
+      role: 'teacher',
+      status: 'active',
+      created_at: '2026-12-14T00:00:00Z',
+    };
+
+    mockSupabaseFrom.mockImplementation((table: string) => {
+      if (table === 'profiles') {
+        return {
+          select: vi.fn(() => ({
+            eq: vi.fn(() => ({
+              maybeSingle: vi.fn(async () => ({
+                data: teacherProfile,
+                error: null,
+              })),
+            })),
+            order: vi.fn(async () => ({
+              data: [teacherProfile],
+              error: null,
+            })),
+          })),
+        };
+      }
+      if (table === 'teacher_module_permissions') {
+        return {
+          select: vi.fn(async () => ({
+            data: null,
+            error: { code: '42P01', message: 'relation does not exist' },
+          })),
+        };
+      }
+      throw new Error(`Unexpected table ${table}`);
+    });
+
+    // 1. Unsupported action (400) -> falls back to localStorage
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: false,
+        status: 400,
+        json: async () => ({ ok: false, error: 'Unsupported action' }),
+      }))
+    );
+
+    const store = new SupabaseDataStore();
+    expect(store.isTeacherPermissionsPreviewMode()).toBe(false);
+
+    const updated = await store.updateModulePermissions('teacher-preview-1', {
+      green_test: true,
+      blue_test: true,
+    });
+
+    expect(store.isTeacherPermissionsPreviewMode()).toBe(true);
+    expect(updated.modulePermissions).toEqual({
+      green_test: true,
+      red_test: false,
+      blue_test: true,
+    });
+    expect(storeMap.get(PREVIEW_TEACHER_PERMS_KEY)).toBeTruthy();
+
+    // 2. listAccounts merges local overrides when teacher_module_permissions table is absent
+    const accounts = await store.listAccounts();
+    expect(accounts).toHaveLength(1);
+    expect(accounts[0].modulePermissions).toEqual({
+      green_test: true,
+      red_test: false,
+      blue_test: true,
+    });
+
+    // 3. 401/403 auth error MUST still throw AuthInvalidError (never swallowed)
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: false,
+        status: 403,
+        json: async () => ({ ok: false, error: 'Admin access required.' }),
+      }))
+    );
+
+    await expect(
+      store.updateModulePermissions('teacher-preview-1', { red_test: true })
+    ).rejects.toSatisfy((err: unknown) => isAuthInvalidError(err));
   });
 });

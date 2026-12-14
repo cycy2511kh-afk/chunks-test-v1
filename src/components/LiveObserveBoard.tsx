@@ -58,7 +58,6 @@ import {
   BLUE_SPEED_DEFAULT,
   buildPreviewPackageId,
   clampAudioRate,
-  getTestLevelSpec,
   TEST_LEVELS_24,
 } from '../lib/test-catalog-preview';
 import { createRedScreenShareUrl } from '../lib/red-sync';
@@ -200,6 +199,24 @@ const MODULE_TITLE_LABELS: Record<TestModuleKey, string> = {
   green_test: 'Green Test',
   red_test: 'Red Test',
   blue_test: 'Blue Test',
+};
+
+const MODULE_DOT_META: Record<
+  TestModuleKey,
+  { dotClass: string; label: string }
+> = {
+  green_test: {
+    dotClass: 'bg-emerald-400 ring-2 ring-emerald-400/30',
+    label: 'Green Test',
+  },
+  red_test: {
+    dotClass: 'bg-rose-500 ring-2 ring-rose-500/30',
+    label: 'Red Test',
+  },
+  blue_test: {
+    dotClass: 'bg-sky-400 ring-2 ring-sky-400/30',
+    label: 'Blue Test',
+  },
 };
 
 const TEST_LEVEL_GROUPS = Array.from({ length: 8 }, (_, idx) => {
@@ -1206,11 +1223,8 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
         </div>
       )}
 
-      {/* 1-1 Test Setup Controls (Set/Dimension/Level Switcher, Audio & Narration Setup, Red Companion) */}
+      {/* 1-1 Test Setup Controls (Audio & Narration Setup + Red Companion) */}
       {isTestMode && (() => {
-        const activeSetId: TestSetId = session.setId ?? 'Set 1';
-        const activeLevel = session.testLevel ?? 1;
-        const activeLevelSpec = getTestLevelSpec(activeLevel);
         const includeNumberPrefix =
           session.runnerOptions?.includeNumberPrefix ?? true;
         const playColorFeedback =
@@ -1223,95 +1237,6 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
             className="space-y-3 pb-3 border-b border-white/10"
             onClick={(e) => e.stopPropagation()}
           >
-            {/* Set & Dimension / Level Switcher */}
-            <div
-              data-testid="rail-test-switcher"
-              className="rounded-2xl border border-white/10 bg-white/[0.03] p-2.5 space-y-2"
-            >
-              <div className="flex items-center justify-between gap-1.5">
-                <span className="font-display text-[11px] font-semibold uppercase tracking-wider text-slate-300">
-                  Set &amp; Level
-                </span>
-                {isSwitchingLevel ? (
-                  <Loader2 className="w-3 h-3 animate-spin text-indigo-300" />
-                ) : (
-                  <span className="font-mono text-[10px] text-slate-400">
-                    M{activeLevelSpec.mode} · {activeLevelSpec.dimension} ·{' '}
-                    {activeLevelSpec.language.toUpperCase()}
-                  </span>
-                )}
-              </div>
-
-              <div
-                role="group"
-                aria-label="Switch test set"
-                className="grid grid-cols-3 gap-1"
-              >
-                {TEST_SETS.map((setOption) => {
-                  const selected = activeSetId === setOption;
-                  return (
-                    <button
-                      key={setOption}
-                      type="button"
-                      disabled={isSwitchingLevel}
-                      aria-pressed={selected}
-                      onClick={() =>
-                        void handleSwitchTestTarget(setOption, activeLevel)
-                      }
-                      className={`rounded-lg border px-1.5 py-1 text-[10px] font-semibold transition-colors whitespace-nowrap ${
-                        selected
-                          ? 'border-indigo-400/50 bg-indigo-500/25 text-indigo-100'
-                          : 'border-white/10 bg-white/5 text-slate-400 hover:text-white hover:bg-white/10'
-                      }`}
-                    >
-                      {setOption}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <select
-                data-testid="rail-level-select"
-                aria-label="Switch test level"
-                disabled={isSwitchingLevel}
-                value={activeLevel}
-                onChange={(e) =>
-                  void handleSwitchTestTarget(activeSetId, Number(e.target.value))
-                }
-                className="w-full rounded-lg border border-white/15 bg-slate-900 px-2 py-1.5 text-[11px] text-slate-100 focus:outline-none focus:border-indigo-400"
-              >
-                {TEST_LEVEL_GROUPS.map((group) => (
-                  <optgroup
-                    key={group.mode}
-                    label={`Mode ${group.mode} · ${group.dimension} (${group.language.toUpperCase()})`}
-                  >
-                    {group.levels.map((spec) => (
-                      <option key={spec.level} value={spec.level}>
-                        L{spec.level} · {spec.handFlowName} ({spec.flowType}) · CVR{' '}
-                        {spec.cvrOhm}Ω
-                      </option>
-                    ))}
-                  </optgroup>
-                ))}
-              </select>
-
-              <div className="flex items-center justify-between text-[10px] text-slate-400 font-mono">
-                <span className="truncate">{activeLevelSpec.handFlowName}</span>
-                <span className="shrink-0">
-                  CVR {activeLevelSpec.cvrOhm}Ω · CCI {activeLevelSpec.cciA}A
-                </span>
-              </div>
-
-              {switchLevelError && (
-                <div
-                  role="alert"
-                  className="rounded-lg border border-rose-400/40 bg-rose-500/15 px-2 py-1 text-[10px] text-rose-200"
-                >
-                  {switchLevelError}
-                </div>
-              )}
-            </div>
-
             {/* Collapsible Audio & Narration Setup Panel */}
             <div
               data-testid="rail-audio-setup"
@@ -1543,7 +1468,7 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
               </div>
             </div>
 
-            {/* Dynamic Circular Dot Heatmap (Starts with ONLY [1]) */}
+            {/* Dynamic Circular Dot Heatmap (Active Level Items) */}
             <div
               className="flex flex-wrap gap-2"
               onClick={(e) => e.stopPropagation()}
@@ -1593,6 +1518,118 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                 );
               })}
             </div>
+
+            {/* Full 24-Level List Grouped by Dimension (0D–7D / Modes 1–8) inside Active Test Card */}
+            {isTestMode && idx === 0 && (() => {
+              const activeSetId: TestSetId = session.setId ?? 'Set 1';
+              const activeLevel = session.testLevel ?? 1;
+              return (
+                <div
+                  data-testid="rail-dimension-list"
+                  className="pt-2.5 border-t border-white/10 space-y-2.5"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="font-display text-[10px] font-semibold uppercase tracking-wider text-slate-300">
+                      Set &amp; 24 Levels (0D–7D)
+                    </span>
+                    {isSwitchingLevel && (
+                      <Loader2 className="w-3 h-3 animate-spin text-indigo-300" />
+                    )}
+                  </div>
+
+                  <div
+                    role="group"
+                    aria-label="Switch test set"
+                    className="grid grid-cols-3 gap-1"
+                  >
+                    {TEST_SETS.map((setOption) => {
+                      const selected = activeSetId === setOption;
+                      return (
+                        <button
+                          key={setOption}
+                          type="button"
+                          disabled={isSwitchingLevel}
+                          aria-pressed={selected}
+                          onClick={() =>
+                            void handleSwitchTestTarget(setOption, activeLevel)
+                          }
+                          className={`rounded-lg border px-1.5 py-1 text-[10px] font-semibold transition-colors whitespace-nowrap ${
+                            selected
+                              ? 'border-indigo-400/50 bg-indigo-500/25 text-indigo-100'
+                              : 'border-white/10 bg-white/5 text-slate-400 hover:text-white hover:bg-white/10'
+                          }`}
+                        >
+                          {setOption}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {switchLevelError && (
+                    <div
+                      role="alert"
+                      className="rounded-lg border border-rose-400/40 bg-rose-500/15 px-2 py-1 text-[10px] text-rose-200"
+                    >
+                      {switchLevelError}
+                    </div>
+                  )}
+
+                  <div className="space-y-2">
+                    {TEST_LEVEL_GROUPS.map((group) => (
+                      <div
+                        key={group.mode}
+                        data-testid={`rail-dim-group-${group.dimension}`}
+                        className="space-y-1"
+                      >
+                        <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 px-0.5">
+                          <span className="font-semibold text-slate-300">
+                            {group.dimension} · M{group.mode}
+                          </span>
+                          <span className="rounded bg-white/5 px-1 py-[1px] text-[9px] uppercase">
+                            {group.language}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-3 gap-1">
+                          {group.levels.map((spec) => {
+                            const selected = activeLevel === spec.level;
+                            return (
+                              <button
+                                key={spec.level}
+                                type="button"
+                                data-testid={`rail-level-btn-${spec.level}`}
+                                disabled={isSwitchingLevel}
+                                aria-pressed={selected}
+                                title={`Level ${spec.level} · ${spec.handFlowName} (${spec.flowType}) · CVR ${spec.cvrOhm}Ω`}
+                                onClick={() => {
+                                  void handleSwitchTestTarget(
+                                    activeSetId,
+                                    spec.level
+                                  );
+                                  if (isDrawer) setMobileRailOpen(false);
+                                }}
+                                className={`rounded-lg border px-1.5 py-1 text-left transition-colors ${
+                                  selected
+                                    ? 'border-indigo-400 bg-indigo-500/30 text-white font-semibold'
+                                    : 'border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/10 hover:text-white'
+                                }`}
+                              >
+                                <div className="font-mono text-[10px] leading-tight">
+                                  L{spec.level}
+                                </div>
+                                <div className="text-[9px] text-slate-400 truncate leading-tight">
+                                  {spec.flowType}
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         );
       })}
@@ -1813,19 +1850,27 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
 
                 const circleSizeClass = isSplit
                   ? 'h-[clamp(3.75rem,7.6dvh,4.35rem)] w-[clamp(3.75rem,7.6dvh,4.35rem)] md:h-[clamp(5.25rem,13.5dvh,7.5rem)] md:w-[clamp(5.25rem,13.5dvh,7.5rem)]'
-                  : 'h-[clamp(6.75rem,15.5dvh,9rem)] w-[clamp(6.75rem,15.5dvh,9rem)]';
+                  : isTestMode
+                    ? 'h-[clamp(3.6rem,9.5dvh,4.75rem)] w-[clamp(3.6rem,9.5dvh,4.75rem)] md:h-[clamp(5.5rem,13.5dvh,7.75rem)] md:w-[clamp(5.5rem,13.5dvh,7.75rem)]'
+                    : 'h-[clamp(6.75rem,15.5dvh,9rem)] w-[clamp(6.75rem,15.5dvh,9rem)]';
 
                 const primaryTextClass = isSplit
                   ? 'text-xs md:text-sm lg:text-base'
-                  : 'text-[clamp(1.1rem,2.2dvh,1.45rem)]';
+                  : isTestMode
+                    ? 'text-xs md:text-base lg:text-lg'
+                    : 'text-[clamp(1.1rem,2.2dvh,1.45rem)]';
 
                 const probeLabelClass = isSplit
                   ? 'text-[11px] md:text-sm lg:text-base'
-                  : 'text-[clamp(1.05rem,2.1dvh,1.4rem)]';
+                  : isTestMode
+                    ? 'text-xs md:text-sm lg:text-base'
+                    : 'text-[clamp(1.05rem,2.1dvh,1.4rem)]';
 
                 const probeSubClass = isSplit
                   ? 'text-[9px] md:text-[11px]'
-                  : 'text-xs sm:text-sm';
+                  : isTestMode
+                    ? 'text-[10px] md:text-xs'
+                    : 'text-xs sm:text-sm';
 
                 const pillStyleClass =
                   feedback.phase === 'saved'
@@ -1895,12 +1940,22 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                         </div>
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5 min-w-0">
+                            {isTestMode && session.moduleKey && (
+                              <span
+                                data-testid="test-module-dot"
+                                title={MODULE_DOT_META[session.moduleKey].label}
+                                aria-label={MODULE_DOT_META[session.moduleKey].label}
+                                className={`h-2.5 w-2.5 rounded-full shrink-0 ${MODULE_DOT_META[session.moduleKey].dotClass}`}
+                              />
+                            )}
                             <h2 className="font-display text-sm sm:text-base font-bold text-white truncate leading-tight">
                               {student.name}
                             </h2>
-                            <span className="rounded-full border border-white/15 bg-white/5 px-1.5 py-[1px] font-mono text-[10px] text-slate-300 whitespace-nowrap shrink-0">
-                              {dayPillText}
-                            </span>
+                            {!isTestMode && (
+                              <span className="rounded-full border border-white/15 bg-white/5 px-1.5 py-[1px] font-mono text-[10px] text-slate-300 whitespace-nowrap shrink-0">
+                                {dayPillText}
+                              </span>
+                            )}
                           </div>
                           <div className="flex items-center gap-1 sm:gap-1.5 mt-0.5 font-mono tabular-nums min-w-0">
                             <span className="rounded-full bg-white/10 px-1.5 py-[1px] text-[10px] text-slate-200 whitespace-nowrap">
@@ -1979,11 +2034,11 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                       </div>
                     </div>
 
-                    {/* 2 & 4. Center Stage: Full-size Observe Dock (+ side-by-side EN-VI Prompt Card on md:+ in Test Mode) */}
+                    {/* 2 & 4. Center Stage: Balanced & Centered Sentence Card + Observe Dock */}
                     <div
                       className={`relative z-10 flex-1 min-h-0 flex items-center justify-center ${
                         isTestMode && idx === 0
-                          ? 'flex-col md:flex-row gap-2 md:gap-6 lg:gap-10'
+                          ? 'flex-col md:flex-row gap-3 md:gap-8 lg:gap-12 w-full max-w-4xl mx-auto'
                           : 'flex-col gap-1 sm:gap-2'
                       }`}
                       onClick={(e) => e.stopPropagation()}

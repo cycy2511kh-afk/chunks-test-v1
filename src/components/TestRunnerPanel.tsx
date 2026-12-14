@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Check,
   CheckCircle2,
+  Copy,
+  ExternalLink,
   Gauge,
   Loader2,
   Play,
@@ -32,6 +34,7 @@ import {
 } from '../lib/test-audio-runner';
 import {
   buildRedSecondaryPayload,
+  createRedScreenShareUrl,
   redScreenSyncBridge,
 } from '../lib/red-sync';
 import type { ActiveLiveSession } from './LiveObserveBoard';
@@ -57,27 +60,6 @@ export interface TestRunnerPanelProps {
     text: string | null;
   }) => void;
 }
-
-const MODULE_BADGES: Record<
-  TestModuleKey,
-  { title: string; pillClass: string; accentClass: string }
-> = {
-  green_test: {
-    title: 'Green Test · Focus',
-    pillClass: 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200',
-    accentClass: 'text-emerald-300',
-  },
-  red_test: {
-    title: 'Red Test · Improv',
-    pillClass: 'border-rose-400/40 bg-rose-500/15 text-rose-200',
-    accentClass: 'text-rose-300',
-  },
-  blue_test: {
-    title: 'Blue Test · Observe',
-    pillClass: 'border-sky-400/40 bg-sky-500/15 text-sky-200',
-    accentClass: 'text-sky-300',
-  },
-};
 
 const DEFAULT_RUNNER_OPTIONS: TestRunnerOptions = {
   includeNumberPrefix: true,
@@ -120,6 +102,7 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
     'idle' | 'prefix' | 'item' | 'manual-read-direct'
   >('idle');
   const [speedPopoverOpen, setSpeedPopoverOpen] = useState(false);
+  const [shareCopied, setShareCopied] = useState(false);
   const [narrationLoaded, setNarrationLoaded] = useState(false);
   const [packageConfigs, setPackageConfigs] = useState<NarrationConfigRecord[]>(
     []
@@ -551,7 +534,6 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
     totalItems,
   ]);
 
-  const moduleMeta = MODULE_BADGES[moduleKey];
   const finalizedCount = session.attempts.filter(
     (a) => a.status === 'finalized'
   ).length;
@@ -569,6 +551,30 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
     phase === 'active' &&
     (isMissingAudioUrl || audioStatus === 'manual-read-direct');
 
+  const redShareUrl = useMemo(() => {
+    if (moduleKey !== 'red_test' || !session.shareToken) return null;
+    const origin =
+      typeof window !== 'undefined'
+        ? window.location.origin
+        : 'https://app.local';
+    return createRedScreenShareUrl(origin, session.id, session.shareToken);
+  }, [moduleKey, session.id, session.shareToken]);
+
+  const handleCopyRedShare = async () => {
+    if (!redShareUrl) return;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(redShareUrl);
+      }
+      setShareCopied(true);
+      window.setTimeout(() => {
+        if (isMountedRef.current) setShareCopied(false);
+      }, 2000);
+    } catch {
+      setShareCopied(true);
+    }
+  };
+
   const isViFirst = currentItem?.promptLanguage === 'vi';
   const primaryLang = isViFirst ? 'VI' : 'EN';
   const secondaryLang = isViFirst ? 'EN' : 'VI';
@@ -585,314 +591,328 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
       data-test-phase={phase}
       data-module-key={moduleKey}
       onClick={(e) => e.stopPropagation()}
-      className="relative z-10 w-full rounded-2xl border border-white/10 bg-slate-900/80 px-3 py-2 sm:px-4 sm:py-3 flex flex-col gap-2 min-h-0 max-h-[16dvh] sm:max-h-[18dvh] md:max-h-[76dvh] overflow-y-auto shrink-0"
+      className="relative z-10 w-full rounded-2xl border border-white/10 bg-slate-900/80 px-3 py-2.5 sm:px-4 sm:py-3.5 flex flex-col justify-between gap-2.5 min-h-0 max-h-[34dvh] md:max-h-[76dvh] overflow-y-auto shrink-0"
     >
-      {/* Minimal Status Strip (no runner option toggles or session setup clutter) */}
-      <div className="flex flex-wrap items-center justify-between gap-1.5 shrink-0">
-        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-          <span
-            className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold whitespace-nowrap ${moduleMeta.pillClass}`}
-          >
-            {moduleMeta.title}
-          </span>
-          <span className="rounded-full border border-white/10 bg-white/5 px-2 py-0.5 font-mono text-[10px] text-slate-300 whitespace-nowrap">
-            M{levelSpec.mode} L{level} · {levelSpec.dimension}
-          </span>
-          {session.isPreviewFallback && (
-            <span
-              data-testid="preview-catalog-badge"
-              className="rounded-full border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-200 whitespace-nowrap"
-            >
-              Preview Catalog
-            </span>
-          )}
-          {showManualReadDirect && (
-            <span
-              data-testid="manual-read-direct-badge"
-              className="rounded-full border border-orange-400/40 bg-orange-500/15 px-2 py-0.5 text-[10px] font-semibold text-orange-200 whitespace-nowrap"
-            >
-              manual-read-direct
-            </span>
-          )}
-        </div>
-      </div>
-
-      {/* Phase: READY */}
-      {phase === 'ready' && (
-        <div className="rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
-          <div className="space-y-0.5 min-w-0">
-            <div className="font-display text-xs sm:text-sm font-semibold text-white">
-              Ready · {totalItems} {totalItems === 1 ? 'Item' : 'Items'} (Level {level})
+      {/* Main Centered Prompt Body (no cluttered top header badges) */}
+      <div className="flex-1 min-h-0 flex flex-col justify-center">
+        {/* Phase: READY */}
+        {phase === 'ready' && (
+          <div className="rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-3 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="space-y-0.5 min-w-0">
+              <div className="font-display text-sm sm:text-base font-semibold text-white">
+                Ready · {totalItems} {totalItems === 1 ? 'Item' : 'Items'} (Level {level})
+              </div>
+              <p className="text-xs text-slate-400">
+                {levelSpec.handFlowName} ({levelSpec.flowType}) · Click Start Test to unlock audio &amp; begin.
+              </p>
             </div>
-            <p className="text-[11px] text-slate-400">
-              {levelSpec.handFlowName} ({levelSpec.flowType}) · Click Start Test to unlock audio &amp; begin.
-            </p>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => void handleStartTest()}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:brightness-110 px-3.5 py-1.5 text-xs font-semibold text-white transition-all whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:brightness-110 px-4 py-2 text-xs font-semibold text-white transition-all whitespace-nowrap shrink-0"
             >
               <Play className="w-3.5 h-3.5 fill-current" />
               <span>Start Test</span>
             </button>
           </div>
-        </div>
-      )}
+        )}
 
-      {/* Phase: INTRO */}
-      {phase === 'intro' && (
-        <div className="rounded-xl border border-indigo-400/30 bg-indigo-500/10 px-3 py-2.5 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <Loader2 className="w-4 h-4 animate-spin text-indigo-300 shrink-0" />
-            <div className="min-w-0">
-              <div className="text-xs font-semibold text-indigo-100">
-                Playing Intro Narration...
-              </div>
-              {introCueLabel && (
-                <p className="text-[11px] text-slate-300 truncate">{introCueLabel}</p>
-              )}
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              abortActiveAudio();
-              setIntroCueLabel(null);
-              setPhase('active');
-            }}
-            className="rounded-lg border border-white/15 bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-white/15 whitespace-nowrap shrink-0"
-          >
-            Skip Intro
-          </button>
-        </div>
-      )}
-
-      {/* Phase: ACTIVE */}
-      {phase === 'active' && currentItem && (
-        <div className="space-y-2">
-          {/* Minimal Item Bar + Essential Play/Stop + Blue Speed Control */}
-          <div className="flex flex-wrap items-center justify-between gap-1.5">
-            <div className="flex items-center gap-1.5 font-mono text-[11px] text-slate-300">
-              <span className="font-bold text-white">
-                Item {currentQuestion}/{totalItems}
-              </span>
-              {audioStatus === 'prefix' && (
-                <span className="text-sky-300">Playing #{currentQuestion}...</span>
-              )}
-              {audioStatus === 'item' && (
-                <span className="text-emerald-300">Playing prompt...</span>
-              )}
-            </div>
-
-            <div className="flex items-center gap-1.5">
-              {moduleKey === 'blue_test' && (
-                <div className="relative">
-                  <button
-                    type="button"
-                    data-testid="blue-speed-button"
-                    aria-haspopup="menu"
-                    aria-expanded={speedPopoverOpen}
-                    onClick={() => setSpeedPopoverOpen((v) => !v)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-sky-400/40 bg-sky-500/20 px-2 py-1 font-mono text-[10px] font-semibold text-sky-100 hover:bg-sky-500/30 transition-colors whitespace-nowrap"
-                  >
-                    <Gauge className="w-3 h-3" />
-                    <span>
-                      Playback Speed{' '}
-                      {activeSpeed
-                        .toFixed(activeSpeed % 1 === 0 ? 1 : 2)
-                        .replace(/\.00$/, '.0')}
-                      x
-                    </span>
-                  </button>
-                  {speedPopoverOpen && (
-                    <div
-                      role="menu"
-                      aria-label="Playback speed presets"
-                      className="absolute right-0 mt-1 z-30 w-36 rounded-xl border border-white/15 bg-slate-900 p-1 shadow-2xl"
-                    >
-                      {BLUE_SPEED_PRESETS.map((preset) => {
-                        const selected = Math.abs(activeSpeed - preset) < 0.01;
-                        const label = `${preset
-                          .toFixed(preset % 1 === 0 ? 1 : 2)
-                          .replace(/\.00$/, '.0')}x`;
-                        return (
-                          <button
-                            key={preset}
-                            type="button"
-                            role="menuitemradio"
-                            aria-checked={selected}
-                            onClick={() => {
-                              onPlaybackSpeedChange(clampAudioRate(preset));
-                              setSpeedPopoverOpen(false);
-                            }}
-                            className={`w-full flex items-center justify-between rounded-lg px-2.5 py-1 font-mono text-[11px] transition-colors ${
-                              selected
-                                ? 'bg-sky-500/25 text-sky-100 font-semibold'
-                                : 'text-slate-300 hover:bg-white/10'
-                            }`}
-                          >
-                            <span>{label}</span>
-                            {selected && <Check className="w-3 h-3 text-sky-300" />}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
+        {/* Phase: INTRO */}
+        {phase === 'intro' && (
+          <div className="rounded-xl border border-indigo-400/30 bg-indigo-500/10 px-3.5 py-3 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Loader2 className="w-4 h-4 animate-spin text-indigo-300 shrink-0" />
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-indigo-100">
+                  Playing Intro Narration...
                 </div>
-              )}
-
-              {audioStatus === 'prefix' || audioStatus === 'item' ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    abortActiveAudio();
-                    setAudioStatus('idle');
-                  }}
-                  className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/10 px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-white/15 whitespace-nowrap"
-                >
-                  <Square className="w-3 h-3 fill-current" />
-                  <span>Stop</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => void playItemByIndex(currentItem, currentQuestion)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-indigo-400/40 bg-indigo-500/20 px-2.5 py-1 text-[10px] font-semibold text-indigo-100 hover:bg-indigo-500/30 whitespace-nowrap"
-                >
-                  {audioMuted ? (
-                    <VolumeX className="w-3 h-3" />
-                  ) : (
-                    <Volume2 className="w-3 h-3" />
-                  )}
-                  <span>Play Item</span>
-                </button>
-              )}
-            </div>
-          </div>
-
-          {showManualReadDirect && (
-            <div className="rounded-lg border border-orange-400/30 bg-orange-500/10 px-2.5 py-1 text-[11px] text-orange-100">
-              <strong>Manual Read Direct:</strong> Audio asset unavailable — read the prompt aloud directly.
-            </div>
-          )}
-
-          {/* Green / Blue EN-VI Sentence Card (promptLanguage-first ordering) */}
-          {(moduleKey === 'green_test' || moduleKey === 'blue_test') && (
-            <div
-              data-testid="prompt-sentence-card"
-              data-prompt-order={isViFirst ? 'vi-first' : 'en-first'}
-              className="rounded-xl border border-white/10 bg-slate-950/75 px-3 py-2.5 sm:px-4 sm:py-3 space-y-1.5"
-            >
-              {primaryText && (
-                <div
-                  data-testid="prompt-primary-line"
-                  className="flex items-baseline gap-2"
-                >
-                  <span className="rounded bg-indigo-500/25 border border-indigo-400/30 px-1.5 py-0.5 font-mono text-[10px] font-bold text-indigo-200 shrink-0">
-                    {primaryLang}
-                  </span>
-                  <p className="text-sm sm:text-base font-semibold leading-snug text-white">
-                    {primaryText}
-                  </p>
-                </div>
-              )}
-              {secondaryText && (
-                <div
-                  data-testid="prompt-secondary-line"
-                  className="flex items-baseline gap-2"
-                >
-                  <span className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-400 shrink-0">
-                    {secondaryLang}
-                  </span>
-                  <p className="text-xs sm:text-sm leading-snug text-slate-400">
-                    {secondaryText}
-                  </p>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Red Test 1..4 Hints Display */}
-          {moduleKey === 'red_test' && (
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
-                <span>
-                  Active Hints ({visibleHints.length}/{currentItem.hintCount ?? visibleHints.length})
-                </span>
-                {visibleHints.length >= 2 && (
-                  <span
-                    data-testid="red-pause-indicator"
-                    className="rounded border border-rose-400/30 bg-rose-500/10 px-1.5 py-0.5 text-rose-200"
-                  >
-                    1.0s (1000ms) pause between hints
-                  </span>
+                {introCueLabel && (
+                  <p className="text-[11px] text-slate-300 truncate">{introCueLabel}</p>
                 )}
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                {visibleHints.map((hint) => (
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                abortActiveAudio();
+                setIntroCueLabel(null);
+                setPhase('active');
+              }}
+              className="rounded-lg border border-white/15 bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-white/15 whitespace-nowrap shrink-0"
+            >
+              Skip Intro
+            </button>
+          </div>
+        )}
+
+        {/* Phase: ACTIVE */}
+        {phase === 'active' && currentItem && (
+          <div className="space-y-2">
+            {/* Green / Blue EN-VI Sentence Card (promptLanguage-first ordering) */}
+            {(moduleKey === 'green_test' || moduleKey === 'blue_test') && (
+              <div
+                data-testid="prompt-sentence-card"
+                data-prompt-order={isViFirst ? 'vi-first' : 'en-first'}
+                className="rounded-xl border border-white/10 bg-slate-950/75 px-3.5 py-3 sm:px-5 sm:py-4 space-y-2"
+              >
+                {primaryText && (
                   <div
-                    key={hint.slot}
-                    data-testid={`red-hint-${hint.slot}`}
-                    className="rounded-xl border border-white/10 bg-slate-950/75 px-2.5 py-1.5 space-y-0.5"
+                    data-testid="prompt-primary-line"
+                    className="flex items-baseline gap-2.5"
                   >
-                    <div className="flex items-center justify-between gap-1.5">
-                      <span className="font-mono text-[10px] font-semibold text-rose-300">
-                        Hint {hint.slot} · {hint.category}
-                      </span>
-                      {hint.detail && (
-                        <span
-                          data-testid={`red-hint-detail-${hint.slot}`}
-                          className="rounded-full border border-indigo-400/40 bg-indigo-500/20 px-1.5 py-[1px] font-mono text-[9px] font-semibold text-indigo-200"
-                        >
-                          {hint.detail}
+                    <span className="rounded bg-indigo-500/25 border border-indigo-400/30 px-1.5 py-0.5 font-mono text-[10px] font-bold text-indigo-200 shrink-0">
+                      {primaryLang}
+                    </span>
+                    <p className="text-sm sm:text-base md:text-lg font-semibold leading-snug text-white">
+                      {primaryText}
+                    </p>
+                  </div>
+                )}
+                {secondaryText && (
+                  <div
+                    data-testid="prompt-secondary-line"
+                    className="flex items-baseline gap-2.5"
+                  >
+                    <span className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-400 shrink-0">
+                      {secondaryLang}
+                    </span>
+                    <p className="text-xs sm:text-sm leading-snug text-slate-400">
+                      {secondaryText}
+                    </p>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Red Test 1..4 Hints Display */}
+            {moduleKey === 'red_test' && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
+                  <span>
+                    Active Hints ({visibleHints.length}/{currentItem.hintCount ?? visibleHints.length})
+                  </span>
+                  {visibleHints.length >= 2 && (
+                    <span
+                      data-testid="red-pause-indicator"
+                      className="rounded border border-rose-400/30 bg-rose-500/10 px-1.5 py-0.5 text-rose-200"
+                    >
+                      1.0s (1000ms) pause between hints
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  {visibleHints.map((hint) => (
+                    <div
+                      key={hint.slot}
+                      data-testid={`red-hint-${hint.slot}`}
+                      className="rounded-xl border border-white/10 bg-slate-950/75 px-2.5 py-1.5 space-y-0.5"
+                    >
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="font-mono text-[10px] font-semibold text-rose-300">
+                          Hint {hint.slot} · {hint.category}
                         </span>
+                        {hint.detail && (
+                          <span
+                            data-testid={`red-hint-detail-${hint.slot}`}
+                            className="rounded-full border border-indigo-400/40 bg-indigo-500/20 px-1.5 py-[1px] font-mono text-[9px] font-semibold text-indigo-200"
+                          >
+                            {hint.detail}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-xs sm:text-sm font-semibold text-white">
+                        {hint.text}
+                      </div>
+                      {hint.translation && (
+                        <div className="text-[10px] text-slate-400">
+                          {hint.translation}
+                        </div>
                       )}
                     </div>
-                    <div className="text-xs sm:text-sm font-semibold text-white">
-                      {hint.text}
-                    </div>
-                    {hint.translation && (
-                      <div className="text-[10px] text-slate-400">
-                        {hint.translation}
-                      </div>
-                    )}
-                  </div>
-                ))}
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Phase: ENDTRO */}
+        {phase === 'endtro' && (
+          <div
+            data-testid="test-endtro-card"
+            className="rounded-xl border border-emerald-400/30 bg-emerald-500/10 px-3.5 py-3 flex flex-wrap items-center justify-between gap-2"
+          >
+            <div className="flex items-start gap-2 min-w-0">
+              <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <div className="font-display text-xs sm:text-sm font-bold text-white">
+                  Test Complete ({finalizedCount}/{totalItems} scored)
+                </div>
+                <p className="text-[11px] text-emerald-100/80">
+                  {introCueLabel ??
+                    'All items in this level are completed. Save to view Analysis or go back to review.'}
+                </p>
               </div>
             </div>
+            <button
+              type="button"
+              onClick={onFinishAndSave}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:brightness-110 px-3.5 py-1.5 text-xs font-semibold text-white transition-all whitespace-nowrap shrink-0"
+            >
+              <span>Finish &amp; Save</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Bottom Footer Bar: Level/Dimension pill + Item progress + Audio Play/Stop + Blue Speed + Red Share */}
+      <div
+        data-testid="test-runner-footer"
+        className="border-t border-white/10 pt-2 flex flex-wrap items-center justify-between gap-1.5 shrink-0"
+      >
+        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+          <span
+            data-testid="footer-level-pill"
+            className="rounded-full border border-white/10 bg-white/5 px-2 py-0.5 font-mono text-[10px] text-slate-300 whitespace-nowrap"
+          >
+            M{levelSpec.mode} L{level} · {levelSpec.dimension}
+          </span>
+          {phase === 'active' && currentItem && (
+            <span className="font-mono text-[11px] font-semibold text-white whitespace-nowrap">
+              Item {currentQuestion}/{totalItems}
+            </span>
+          )}
+          {audioStatus === 'prefix' && (
+            <span className="font-mono text-[10px] text-sky-300 whitespace-nowrap">
+              Playing #{currentQuestion}...
+            </span>
+          )}
+          {audioStatus === 'item' && (
+            <span className="font-mono text-[10px] text-emerald-300 whitespace-nowrap">
+              Playing prompt...
+            </span>
+          )}
+          {showManualReadDirect && (
+            <span className="font-mono text-[10px] text-orange-300/90 whitespace-nowrap">
+              Read aloud
+            </span>
           )}
         </div>
-      )}
 
-      {/* Phase: ENDTRO */}
-      {phase === 'endtro' && (
-        <div
-          data-testid="test-endtro-card"
-          className="rounded-xl border border-emerald-400/30 bg-emerald-500/10 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2"
-        >
-          <div className="flex items-start gap-2 min-w-0">
-            <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0 mt-0.5" />
-            <div className="min-w-0">
-              <div className="font-display text-xs sm:text-sm font-bold text-white">
-                Test Complete ({finalizedCount}/{totalItems} scored)
-              </div>
-              <p className="text-[11px] text-emerald-100/80">
-                {introCueLabel ??
-                  'All items in this level are completed. Save to view Analysis or go back to review.'}
-              </p>
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          {moduleKey === 'blue_test' && phase === 'active' && (
+            <div className="relative">
+              <button
+                type="button"
+                data-testid="blue-speed-button"
+                aria-haspopup="menu"
+                aria-expanded={speedPopoverOpen}
+                onClick={() => setSpeedPopoverOpen((v) => !v)}
+                className="inline-flex items-center gap-1 rounded-lg border border-sky-400/40 bg-sky-500/20 px-2 py-1 font-mono text-[10px] font-semibold text-sky-100 hover:bg-sky-500/30 transition-colors whitespace-nowrap"
+              >
+                <Gauge className="w-3 h-3" />
+                <span>
+                  Playback Speed{' '}
+                  {activeSpeed
+                    .toFixed(activeSpeed % 1 === 0 ? 1 : 2)
+                    .replace(/\.00$/, '.0')}
+                  x
+                </span>
+              </button>
+              {speedPopoverOpen && (
+                <div
+                  role="menu"
+                  aria-label="Playback speed presets"
+                  className="absolute right-0 bottom-full mb-1 z-30 w-36 rounded-xl border border-white/15 bg-slate-900 p-1 shadow-2xl"
+                >
+                  {BLUE_SPEED_PRESETS.map((preset) => {
+                    const selected = Math.abs(activeSpeed - preset) < 0.01;
+                    const label = `${preset
+                      .toFixed(preset % 1 === 0 ? 1 : 2)
+                      .replace(/\.00$/, '.0')}x`;
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={selected}
+                        onClick={() => {
+                          onPlaybackSpeedChange(clampAudioRate(preset));
+                          setSpeedPopoverOpen(false);
+                        }}
+                        className={`w-full flex items-center justify-between rounded-lg px-2.5 py-1 font-mono text-[11px] transition-colors ${
+                          selected
+                            ? 'bg-sky-500/25 text-sky-100 font-semibold'
+                            : 'text-slate-300 hover:bg-white/10'
+                        }`}
+                      >
+                        <span>{label}</span>
+                        {selected && <Check className="w-3 h-3 text-sky-300" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
-          </div>
-          <button
-            type="button"
-            onClick={onFinishAndSave}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:brightness-110 px-3.5 py-1.5 text-xs font-semibold text-white transition-all whitespace-nowrap shrink-0"
-          >
-            <span>Finish &amp; Save</span>
-          </button>
+          )}
+
+          {moduleKey === 'red_test' && redShareUrl && (
+            <div data-testid="footer-red-share" className="inline-flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => void handleCopyRedShare()}
+                className="inline-flex items-center gap-1 rounded-lg border border-rose-400/40 bg-rose-500/15 px-2 py-1 text-[10px] font-semibold text-rose-100 hover:bg-rose-500/25 transition-colors whitespace-nowrap"
+              >
+                {shareCopied ? (
+                  <Check className="w-3 h-3 text-emerald-300" />
+                ) : (
+                  <Copy className="w-3 h-3" />
+                )}
+                <span>{shareCopied ? 'Copied' : 'Share Hints'}</span>
+              </button>
+              <a
+                href={redShareUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="Open Student Hint Screen"
+                title="Open Student Hint Screen in new tab"
+                className="inline-flex items-center justify-center rounded-lg border border-white/15 bg-white/5 p-1 text-slate-300 hover:text-white hover:bg-white/10"
+              >
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            </div>
+          )}
+
+          {phase === 'active' && currentItem && (
+            audioStatus === 'prefix' || audioStatus === 'item' ? (
+              <button
+                type="button"
+                onClick={() => {
+                  abortActiveAudio();
+                  setAudioStatus('idle');
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/10 px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-white/15 whitespace-nowrap"
+              >
+                <Square className="w-3 h-3 fill-current" />
+                <span>Stop</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void playItemByIndex(currentItem, currentQuestion)}
+                className="inline-flex items-center gap-1 rounded-lg border border-indigo-400/40 bg-indigo-500/20 px-2.5 py-1 text-[10px] font-semibold text-indigo-100 hover:bg-indigo-500/30 whitespace-nowrap"
+              >
+                {audioMuted ? (
+                  <VolumeX className="w-3 h-3" />
+                ) : (
+                  <Volume2 className="w-3 h-3" />
+                )}
+                <span>Play Item</span>
+              </button>
+            )
+          )}
         </div>
-      )}
+      </div>
     </div>
   );
 };
