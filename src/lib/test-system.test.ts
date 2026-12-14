@@ -213,39 +213,45 @@ describe('24-Level matrix & preview catalog invariants', () => {
     expect(clampAudioRate(10)).toBe(3.0);
   });
 
-  it('derives Blue preview items 1:1 from Green in the same Set', () => {
+  it('derives Blue preview items 1:1 from Green in the same Set across all 24 levels (216 total items)', () => {
+    let totalItems = 0;
     for (const setId of ['Set 1', 'Set 2', 'Set 3'] as const) {
-      for (const level of [1, 6, 13, 24]) {
+      for (let level = 1; level <= 24; level++) {
         const green = getPreviewTestItems('green_test', setId, level);
         const blue = getPreviewTestItems('blue_test', setId, level);
-        expect(green).toHaveLength(4);
-        expect(blue).toHaveLength(4);
+        const red = getPreviewTestItems('red_test', setId, level);
+        expect(green).toHaveLength(1);
+        expect(blue).toHaveLength(1);
+        expect(red).toHaveLength(1);
+        totalItems += green.length + blue.length + red.length;
 
-        for (let i = 0; i < 4; i++) {
-          expect(green[i].promptLanguage).toBe(level <= 12 ? 'en' : 'vi');
-          expect(green[i].sentenceEn).toBeTruthy();
-          expect(green[i].sentenceVi).toBeTruthy();
+        expect(green[0].promptLanguage).toBe(level <= 12 ? 'en' : 'vi');
+        expect(green[0].sentenceEn).toBeTruthy();
+        expect(green[0].sentenceVi).toBeTruthy();
 
-          expect(blue[i].sourceGreenItemUid).toBe(green[i].itemUid);
-          expect(blue[i].sentenceEn).toBe(green[i].sentenceEn);
-          expect(blue[i].sentenceVi).toBe(green[i].sentenceVi);
-          expect(blue[i].promptTextForTts).toBe(green[i].promptTextForTts);
-          expect(blue[i].promptLanguage).toBe(green[i].promptLanguage);
-        }
+        expect(blue[0].sourceGreenItemUid).toBe(green[0].itemUid);
+        expect(blue[0].sentenceEn).toBe(green[0].sentenceEn);
+        expect(blue[0].sentenceVi).toBe(green[0].sentenceVi);
+        expect(blue[0].promptTextForTts).toBe(green[0].promptTextForTts);
+        expect(blue[0].promptLanguage).toBe(green[0].promptLanguage);
       }
     }
+    expect(totalItems).toBe(216);
+    expect(getPreviewTestItems('green_test', 'Set 1', 1)[0].itemUid).toBe('S1-GRN-01');
+    expect(getPreviewTestItems('blue_test', 'Set 1', 1)[0].itemUid).toBe('S1-BLU-01');
+    expect(getPreviewTestItems('red_test', 'Set 1', 1)[0].itemUid).toBe('S1-RED-01');
   });
 
   it('builds Red preview hints with exact CVR counts, clean Hint 2 spoken text, separate detail, and 1.0s SSML breaks', () => {
     const l1Red = getPreviewTestItems('red_test', 'Set 1', 1);
-    expect(l1Red).toHaveLength(3);
+    expect(l1Red).toHaveLength(1);
     expect(l1Red[0].hintCount).toBe(1);
     expect(l1Red[0].hints).toHaveLength(1);
     expect(l1Red[0].pauseBetweenHintsSec).toBe(0);
     expect(buildRedHintsSsml(l1Red[0].hints!)).not.toContain('<break');
 
     const l10Red = getPreviewTestItems('red_test', 'Set 2', 10);
-    expect(l10Red).toHaveLength(3);
+    expect(l10Red).toHaveLength(1);
     expect(l10Red[0].hintCount).toBe(4);
     expect(l10Red[0].hints).toHaveLength(4);
     expect(l10Red[0].pauseBetweenHintsSec).toBe(1.0);
@@ -940,7 +946,7 @@ describe('SupabaseDataStore test system extensions & preview FK safety', () => {
       4
     );
     expect(isPreviewFallback).toBe(true);
-    expect(items).toHaveLength(3);
+    expect(items).toHaveLength(1);
 
     const uploaded = await store.uploadCustomNarrationAudio({
       fileName: 'intro.mp3',

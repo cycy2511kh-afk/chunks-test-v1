@@ -228,7 +228,7 @@ export const AdminTestContentTab: React.FC<AdminTestContentTabProps> = ({
             </h2>
             <p className="text-[11px] text-slate-500">
               Browse all test items across Sets 1–3, Green / Red / Blue modules,
-              Modes 1–8, and Levels 1–24 (792 total items across 9 packages)
+              Modes 1–8, and Levels 1–24 (24 questions/set · 216 total items across 9 packages)
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">

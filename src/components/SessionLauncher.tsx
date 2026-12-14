@@ -47,21 +47,21 @@ const MODULE_META: Record<
 > = {
   green_test: {
     label: 'Green Test',
-    subtitle: 'Focus · Listen & Respond (4 items)',
+    subtitle: 'Focus · Listen & Respond (24 questions)',
     dotClass: 'bg-emerald-500',
     activeClass: 'border-emerald-300 bg-emerald-50 text-emerald-900',
     buttonClass: 'bg-emerald-700 hover:bg-emerald-800',
   },
   red_test: {
     label: 'Red Test',
-    subtitle: 'Improv · 1–4 Guided Hints (3 items)',
+    subtitle: 'Improv · 1–4 Guided Hints (24 questions)',
     dotClass: 'bg-red-500',
     activeClass: 'border-red-300 bg-red-50 text-red-900',
     buttonClass: 'bg-red-700 hover:bg-red-800',
   },
   blue_test: {
     label: 'Blue Test',
-    subtitle: 'Observe · Speed-Controlled Audio (4 items)',
+    subtitle: 'Observe · Speed-Controlled Audio (24 questions)',
     dotClass: 'bg-sky-500',
     activeClass: 'border-sky-300 bg-sky-50 text-sky-900',
     buttonClass: 'bg-sky-700 hover:bg-sky-800',

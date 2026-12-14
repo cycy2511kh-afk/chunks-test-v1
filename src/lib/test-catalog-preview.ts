@@ -446,331 +446,2109 @@ export function buildPreviewTestPackage(
   };
 }
 
-interface BilingualPair {
+interface GreenCatalogItem24Q {
+  itemUid: string;
+  level: number;
   en: string;
   vi: string;
 }
 
-const GREEN_PREVIEW_BANK: Record<
-  TestSetId,
-  Record<1 | 3 | 5 | 7, BilingualPair[]>
-> = {
-  'Set 1': {
-    1: [
-      {
-        en: 'Please arrive early before our morning meeting starts.',
-        vi: 'Vui lòng đến sớm trước khi cuộc họp sáng bắt đầu.',
-      },
-      {
-        en: 'I always check my schedule over black coffee.',
-        vi: 'Tôi luôn kiểm tra lịch làm việc cùng tách cà phê đen.',
-      },
-      {
-        en: 'She shared helpful notes with the new teammate.',
-        vi: 'Cô ấy đã chia sẻ ghi chú hữu ích cho đồng đội mới.',
-      },
-      {
-        en: 'Let us review the main goals before noon.',
-        vi: 'Chúng ta hãy xem lại các mục tiêu chính trước buổi trưa.',
-      },
-    ],
-    3: [
-      {
-        en: 'Our project team finished the first draft ahead of Friday.',
-        vi: 'Nhóm dự án của chúng tôi đã hoàn thành bản nháp đầu trước thứ Sáu.',
-      },
-      {
-        en: 'Please keep your microphone muted while another colleague presents.',
-        vi: 'Vui lòng tắt micro của bạn trong khi đồng nghiệp khác đang trình bày.',
-      },
-      {
-        en: 'We booked a quiet corner room for client feedback today.',
-        vi: 'Hôm nay chúng tôi đặt phòng góc yên tĩnh để lắng nghe phản hồi khách hàng.',
-      },
-      {
-        en: 'Clear instructions help every newcomer settle into daily routines.',
-        vi: 'Hướng dẫn rõ ràng giúp mọi người mới nhanh chóng quen với nhịp làm việc.',
-      },
-    ],
-    5: [
-      {
-        en: 'Although the deadline moved closer, everyone stayed calm and organized tasks.',
-        vi: 'Mặc dù hạn chót đến gần hơn, mọi người vẫn bình tĩnh và sắp xếp công việc.',
-      },
-      {
-        en: 'After reviewing customer survey results, we simplified the onboarding checklist.',
-        vi: 'Sau khi xem kết quả khảo sát khách hàng, chúng tôi đã đơn giản hóa danh sách hướng dẫn.',
-      },
-      {
-        en: 'Because the traffic looked heavy downtown, they joined the call remotely.',
-        vi: 'Vì giao thông khu trung tâm đông đúc, họ đã tham gia cuộc họp từ xa.',
-      },
-      {
-        en: 'Whenever new updates launch, support agents prepare clear answers beforehand.',
-        vi: 'Mỗi khi có bản cập nhật mới, nhân viên hỗ trợ chuẩn bị sẵn câu trả lời rõ ràng.',
-      },
-    ],
-    7: [
-      {
-        en: 'If we align weekly priorities early on Monday, cross-functional teams avoid unnecessary rework later.',
-        vi: 'Nếu chúng ta thống nhất ưu tiên tuần từ sáng thứ Hai, các nhóm liên phòng ban sẽ tránh làm lại.',
-      },
-      {
-        en: 'Even though unexpected bugs delayed testing, the engineers documented every fix clearly before release.',
-        vi: 'Dù lỗi bất ngờ làm chậm khâu kiểm thử, các kỹ sư vẫn ghi chú rõ từng bản sửa trước khi phát hành.',
-      },
-      {
-        en: 'Sharing constructive feedback in small groups builds lasting trust without slowing daily execution.',
-        vi: 'Chia sẻ góp ý mang tính xây dựng trong nhóm nhỏ tạo niềm tin bền vững mà không làm chậm tiến độ.',
-      },
-      {
-        en: 'Before signing any annual vendor contract, finance managers carefully compare service levels and hidden fees.',
-        vi: 'Trước khi ký hợp đồng nhà cung cấp hàng năm, quản lý tài chính đối chiếu kỹ cam kết và phí ẩn.',
-      },
-    ],
-  },
-  'Set 2': {
-    1: [
-      {
-        en: 'My flight leaves on time despite light rain.',
-        vi: 'Chuyến bay của tôi khởi hành đúng giờ dù có mưa nhẹ.',
-      },
-      {
-        en: 'We found a cozy bakery near the station.',
-        vi: 'Chúng tôi tìm thấy một tiệm bánh ấm cúng gần nhà ga.',
-      },
-      {
-        en: 'Pack comfortable shoes for the weekend walking tour.',
-        vi: 'Hãy mang theo giày thoải mái cho chuyến đi bộ cuối tuần.',
-      },
-      {
-        en: 'Fresh fruit tastes wonderful after a long hike.',
-        vi: 'Trái cây tươi có vị thật tuyệt sau chuyến leo núi dài.',
-      },
-    ],
-    3: [
-      {
-        en: 'Local trains run every ten minutes throughout the busy afternoon.',
-        vi: 'Tàu địa phương chạy mỗi mười phút suốt buổi chiều đông đúc.',
-      },
-      {
-        en: 'Waiters recommended spicy noodle soup on that rainy evening.',
-        vi: 'Nhân viên phục vụ gợi ý món bún cay vào buổi tối mưa đó.',
-      },
-      {
-        en: 'Travellers often exchange digital tickets before entering the museum hall.',
-        vi: 'Du khách thường đổi vé điện tử trước khi bước vào sảnh bảo tàng.',
-      },
-      {
-        en: 'Morning markets offer handmade ceramics and warm roasted chestnuts.',
-        vi: 'Chợ sáng bày bán đồ gốm thủ công và hạt dẻ rang nóng hổi.',
-      },
-    ],
-    5: [
-      {
-        en: 'Since our hotel stood beside the river, we watched sunrise boats pass.',
-        vi: 'Vì khách sạn nằm ngay bên bờ sông, chúng tôi ngắm thuyền qua lúc bình minh.',
-      },
-      {
-        en: 'While waiting at the luggage counter, she wrote postcards to her cousins.',
-        vi: 'Trong lúc chờ ở quầy hành lý, cô ấy viết bưu thiếp gửi cho các anh chị em họ.',
-      },
-      {
-        en: 'Unless the coastal wind grows stronger, the ferry will depart at dusk.',
-        vi: 'Trừ khi gió biển thổi mạnh hơn, chuyến phà sẽ rời bến vào lúc hoàng hôn.',
-      },
-      {
-        en: 'Once everyone checked into their cabins, the tour guide explained safety rules.',
-        vi: 'Ngay khi mọi người nhận xong phòng, hướng dẫn viên giải thích các quy tắc an toàn.',
-      },
-    ],
-    7: [
-      {
-        en: 'Booking museum passes online two weeks ahead saves hours of standing under the midday sun.',
-        vi: 'Đặt vé bảo tàng trực tuyến trước hai tuần giúp tiết kiệm hàng giờ đứng chờ dưới nắng trưa.',
-      },
-      {
-        en: 'Although street maps appeared confusing at first, friendly shopkeepers pointed us straight toward the harbor.',
-        vi: 'Dù bản đồ phố ban đầu hơi rối, các chủ tiệm thân thiện đã chỉ thẳng đường ra bến cảng.',
-      },
-      {
-        en: 'Tasting regional dishes at family-owned stalls taught us more about local history than any guidebook.',
-        vi: 'Thưởng thức món địa phương ở quán gia đình giúp chúng tôi hiểu lịch sử bản xứ hơn mọi cẩm nang.',
-      },
-      {
-        en: 'When unexpected storms cancel mountain trails, flexible travelers discover hidden galleries and quiet tea houses.',
-        vi: 'Khi bão bất ngờ khiến cung leo núi bị hủy, du khách linh hoạt tìm thấy phòng tranh và quán trà yên bình.',
-      },
-    ],
-  },
-  'Set 3': {
-    1: [
-      {
-        en: 'Daily stretching keeps my shoulders relaxed at home.',
-        vi: 'Giãn cơ hằng ngày giúp vai tôi thư giãn khi ở nhà.',
-      },
-      {
-        en: 'Drink enough water after finishing your evening workout.',
-        vi: 'Hãy uống đủ nước sau khi hoàn thành buổi tập buổi tối.',
-      },
-      {
-        en: 'Reading paper books helps me fall asleep faster.',
-        vi: 'Đọc sách giấy giúp tôi đi vào giấc ngủ nhanh hơn.',
-      },
-      {
-        en: 'Warm sunlight fills our small balcony every morning.',
-        vi: 'Ánh nắng ấm áp tràn ngập ban công nhỏ mỗi buổi sáng.',
-      },
-    ],
-    3: [
-      {
-        en: 'Healthy habits grow steadily when you practice small steps daily.',
-        vi: 'Thói quen lành mạnh lớn dần khi bạn duy trì từng bước nhỏ mỗi ngày.',
-      },
-      {
-        en: 'Turn off bright screens thirty minutes before going to sleep.',
-        vi: 'Hãy tắt màn hình sáng chói ba mươi phút trước khi đi ngủ.',
-      },
-      {
-        en: 'Writing three gratitude lines every night improves your weekly mood.',
-        vi: 'Viết ba dòng biết ơn mỗi tối giúp cải thiện tâm trạng cả tuần.',
-      },
-      {
-        en: 'Community parks bring neighbors together for brisk Saturday morning walks.',
-        vi: 'Công viên khu phố gắn kết hàng xóm trong những buổi đi bộ nhanh sáng thứ Bảy.',
-      },
-    ],
-    5: [
-      {
-        en: 'Because home cooking uses fresher ingredients, meals feel lighter and healthier.',
-        vi: 'Vì nấu ăn tại nhà dùng nguyên liệu tươi hơn, bữa ăn trở nên nhẹ bụng và lành mạnh hơn.',
-      },
-      {
-        en: 'Whenever work stress rises quickly, deep breathing slows down racing thoughts.',
-        vi: 'Mỗi khi căng thẳng công việc tăng nhanh, hít thở sâu giúp làm dịu dòng suy nghĩ.',
-      },
-      {
-        en: 'Even short afternoon walks outdoors refresh your focus for complex reading.',
-        vi: 'Ngay cả những chuyến đi bộ ngắn ngoài trời buổi chiều cũng làm mới sự tập trung.',
-      },
-      {
-        en: 'Until you track sleep hours honestly, late-night habits remain hard to spot.',
-        vi: 'Cho đến khi bạn theo dõi giờ ngủ trung thực, thói quen thức khuya vẫn khó nhận ra.',
-      },
-    ],
-    7: [
-      {
-        en: 'Preparing balanced lunches on Sunday evening prevents rushed fast-food choices during busy weekdays.',
-        vi: 'Chuẩn bị bữa trưa cân bằng vào tối Chủ nhật giúp tránh chọn đồ ăn nhanh vội vã trong tuần bận rộn.',
-      },
-      {
-        en: 'Learning a musical instrument slowly trains patience while giving tired minds a joyful creative outlet.',
-        vi: 'Học một nhạc cụ từ tốn rèn tính kiên nhẫn và mang lại lối thoát sáng tạo vui tươi cho trí óc.',
-      },
-      {
-        en: 'Keeping phones outside the bedroom protects deep rest and makes early mornings noticeably calmer.',
-        vi: 'Để điện thoại ngoài phòng ngủ bảo vệ giấc ngủ sâu và giúp buổi sáng sớm thư thái rõ rệt.',
-      },
-      {
-        en: 'When friends commit to cycling together twice weekly, staying active feels effortless instead of like a chore.',
-        vi: 'Khi bạn bè hẹn đạp xe cùng nhau hai lần mỗi tuần, việc vận động trở nên nhẹ nhàng thay vì gánh nặng.',
-      },
-    ],
-  },
-};
-
-interface RedPreviewSeed {
-  chunk: BilingualPair;
-  wordTypeText: BilingualPair;
-  pos: 'Noun' | 'Verb' | 'Adjective' | 'Adverb';
-  logic: BilingualPair;
-  fancy: BilingualPair;
+interface RedCatalogItem24Q {
+  itemUid: string;
+  level: number;
+  hintCount: 1 | 2 | 3 | 4;
+  hints: RedHintItem[];
 }
 
-const RED_PREVIEW_BANK: Record<TestSetId, RedPreviewSeed[]> = {
-  'Set 1': [
+// Authoritative 24Q/set catalog extracted directly from CHUNKS_TEST_PACKAGES_REVIEW_24Q.xlsx
+// 3 Sets x 3 Modules x 24 Levels (1 item per level) = 216 total items
+const GREEN_CATALOG_24Q: Record<TestSetId, GreenCatalogItem24Q[]> = {
+  "Set 1": [
     {
-      chunk: { en: 'kick off the week', vi: 'khởi động tuần mới' },
-      wordTypeText: { en: 'align', vi: 'đồng bộ' },
-      pos: 'Verb',
-      logic: { en: 'so that', vi: 'để mà' },
-      fancy: { en: 'hit the ground running', vi: 'bắt nhịp ngay lập tức' },
+      "itemUid": "S1-GRN-01",
+      "level": 1,
+      "en": "She looked calm and professional at work.",
+      "vi": "Cô ấy trông rất bình tĩnh và chuyên nghiệp."
     },
     {
-      chunk: { en: 'meet a tight deadline', vi: 'kịp hạn chót gấp' },
-      wordTypeText: { en: 'priority', vi: 'ưu tiên' },
-      pos: 'Noun',
-      logic: { en: 'even though', vi: 'mặc dù' },
-      fancy: { en: 'keep things on track', vi: 'giữ mọi thứ đúng tiến độ' },
+      "itemUid": "S1-GRN-02",
+      "level": 2,
+      "en": "Nowadays, many people work remotely from home.",
+      "vi": "Ngày nay, có nhiều người làm việc tại nhà."
     },
     {
-      chunk: { en: 'speak up clearly', vi: 'nói rõ quan điểm' },
-      wordTypeText: { en: 'constructive', vi: 'mang tính xây dựng' },
-      pos: 'Adjective',
-      logic: { en: 'therefore', vi: 'vì vậy' },
-      fancy: { en: 'on the same page', vi: 'cùng chung tiếng nói' },
+      "itemUid": "S1-GRN-03",
+      "level": 3,
+      "en": "Our driver took the fastest route home.",
+      "vi": "Tài xế đã chọn lộ trình nhanh nhất."
     },
+    {
+      "itemUid": "S1-GRN-04",
+      "level": 4,
+      "en": "Staff must verify each order before giving a full refund.",
+      "vi": "Nhân viên phải xác minh đơn hàng trước khi hoàn tiền."
+    },
+    {
+      "itemUid": "S1-GRN-05",
+      "level": 5,
+      "en": "Overconfident people rarely listen well during tough team salary talks.",
+      "vi": "Người tự tin thái quá thường ít khi chịu lắng nghe."
+    },
+    {
+      "itemUid": "S1-GRN-06",
+      "level": 6,
+      "en": "Good leaders never sugarcoat bad news during our weekly meetings.",
+      "vi": "Sếp giỏi không bao giờ nói giảm nói tránh sự thật."
+    },
+    {
+      "itemUid": "S1-GRN-07",
+      "level": 7,
+      "en": "Smart investors learn to cut losses early when stock prices drop fast.",
+      "vi": "Nhà đầu tư giỏi luôn biết cắt lỗ sớm khi giá giảm mạnh."
+    },
+    {
+      "itemUid": "S1-GRN-08",
+      "level": 8,
+      "en": "Even after leaving a job, never bad mouth your former office team.",
+      "vi": "Dù đã nghỉ việc, bạn đừng bao giờ nói xấu đồng nghiệp cũ."
+    },
+    {
+      "itemUid": "S1-GRN-09",
+      "level": 9,
+      "en": "Before approving our budget, the big boss reviewed every page of the project.",
+      "vi": "Trước khi duyệt chi, sếp lớn đã xem từng trang của dự án."
+    },
+    {
+      "itemUid": "S1-GRN-10",
+      "level": 10,
+      "en": "Local officials asked families to stay indoors during the storm to keep everyone safe tonight.",
+      "vi": "Chính quyền khuyên các gia đình nên ở trong nhà suốt cơn bão để an toàn."
+    },
+    {
+      "itemUid": "S1-GRN-11",
+      "level": 11,
+      "en": "Honest debate during team meetings is perfectly normal when everyone wants to reach better results.",
+      "vi": "Việc tranh luận thẳng thắn khi họp là hết sức bình thường để tìm giải pháp tốt."
+    },
+    {
+      "itemUid": "S1-GRN-12",
+      "level": 12,
+      "en": "Please send urgent client questions within office hours so our teammates can rest well tonight.",
+      "vi": "Hãy gửi câu hỏi gấp trong giờ hành chính để đồng nghiệp được nghỉ ngơi buổi tối."
+    },
+    {
+      "itemUid": "S1-GRN-13",
+      "level": 13,
+      "en": "The analyst tested a new sales hypothesis.",
+      "vi": "Nhà phân tích vừa kiểm chứng giả thuyết mới."
+    },
+    {
+      "itemUid": "S1-GRN-14",
+      "level": 14,
+      "en": "That old team slogan sounds too cliche.",
+      "vi": "Câu khẩu hiệu cũ đó nghe hơi sến súa."
+    },
+    {
+      "itemUid": "S1-GRN-15",
+      "level": 15,
+      "en": "He worked hard to repay his mentor.",
+      "vi": "Anh ấy làm việc chăm chỉ để báo đáp."
+    },
+    {
+      "itemUid": "S1-GRN-16",
+      "level": 16,
+      "en": "Everyone likes dining with an easygoing colleague after work.",
+      "vi": "Mọi người đều thích đi ăn cùng đồng nghiệp dễ tính."
+    },
+    {
+      "itemUid": "S1-GRN-17",
+      "level": 17,
+      "en": "He chose to resign politely after finishing his handover.",
+      "vi": "Anh ấy đã xin từ chức sau khi bàn giao xong."
+    },
+    {
+      "itemUid": "S1-GRN-18",
+      "level": 18,
+      "en": "The cafe sells fresh sandwiches to busy office workers.",
+      "vi": "Quán cà phê này bán bánh mì kẹp tươi mỗi sáng."
+    },
+    {
+      "itemUid": "S1-GRN-19",
+      "level": 19,
+      "en": "Feeling sleepy is a common side effect after taking this cold medicine.",
+      "vi": "Buồn ngủ là tác dụng phụ thường gặp sau khi uống thuốc cảm."
+    },
+    {
+      "itemUid": "S1-GRN-20",
+      "level": 20,
+      "en": "Even when debates get tense, keep going until we find clarity.",
+      "vi": "Dù buổi thảo luận căng thẳng, hãy tiếp tục đi tới giải pháp."
+    },
+    {
+      "itemUid": "S1-GRN-21",
+      "level": 21,
+      "en": "A clean landing page turns curious ad clicks into real signups.",
+      "vi": "Một trang đích rõ ràng giúp chuyển lượt nhấp thành đơn hàng."
+    },
+    {
+      "itemUid": "S1-GRN-22",
+      "level": 22,
+      "en": "Fair promotions based on real merit pave the way for stronger trust across every department.",
+      "vi": "Việc thăng chức công bằng theo năng lực giúp mở đường cho sự tin tưởng chung."
+    },
+    {
+      "itemUid": "S1-GRN-23",
+      "level": 23,
+      "en": "Finding an undervalued waterfront home during a housing boom is incredibly rare for first-time buyers.",
+      "vi": "Tìm được căn nhà giá hời khi thị trường sôi động là điều cực kỳ hiếm."
+    },
+    {
+      "itemUid": "S1-GRN-24",
+      "level": 24,
+      "en": "I thought this new software would be hard to learn, but it actually feels quite easy.",
+      "vi": "Tôi tưởng phần mềm mới này rất khó học, nhưng dùng thử rồi thấy khá dễ."
+    }
   ],
-  'Set 2': [
+  "Set 2": [
     {
-      chunk: { en: 'catch an early train', vi: 'bắt chuyến tàu sớm' },
-      wordTypeText: { en: 'itinerary', vi: 'lịch trình' },
-      pos: 'Noun',
-      logic: { en: 'because', vi: 'bởi vì' },
-      fancy: { en: 'off the beaten path', vi: 'khám phá lối đi ít người biết' },
+      "itemUid": "S2-GRN-01",
+      "level": 1,
+      "en": "She happened to catch him leaving early.",
+      "vi": "Cô ấy vô tình bắt gặp anh về sớm."
     },
     {
-      chunk: { en: 'try street food', vi: 'thử món ăn đường phố' },
-      wordTypeText: { en: 'wander', vi: 'dạo quanh' },
-      pos: 'Verb',
-      logic: { en: 'while', vi: 'trong khi' },
-      fancy: { en: 'soak up the atmosphere', vi: 'tận hưởng trọn vẹn không khí' },
+      "itemUid": "S2-GRN-02",
+      "level": 2,
+      "en": "Higher pay often brings a tough trade-off.",
+      "vi": "Mức lương cao thường đi kèm sự đánh đổi."
     },
     {
-      chunk: { en: 'pack light bags', vi: 'xếp hành lý gọn nhẹ' },
-      wordTypeText: { en: 'smoothly', vi: 'suôn sẻ' },
-      pos: 'Adverb',
-      logic: { en: 'otherwise', vi: 'nếu không thì' },
-      fancy: { en: 'travel without a hitch', vi: 'đi lại trơn tru không trở ngại' },
+      "itemUid": "S2-GRN-03",
+      "level": 3,
+      "en": "I can manage both projects on my own.",
+      "vi": "Tôi có thể tự xoay sở cả hai việc."
     },
+    {
+      "itemUid": "S2-GRN-04",
+      "level": 4,
+      "en": "Strict rules helped contain the new outbreak across our city.",
+      "vi": "Quy định chặt chẽ giúp kiềm hãm dịch bệnh lây lan."
+    },
+    {
+      "itemUid": "S2-GRN-05",
+      "level": 5,
+      "en": "Our sales team managed to outperform every rival this year.",
+      "vi": "Đội kinh doanh của tôi đã vượt mặt mọi đối thủ."
+    },
+    {
+      "itemUid": "S2-GRN-06",
+      "level": 6,
+      "en": "Social media trends change rapidly among young users these days.",
+      "vi": "Xu hướng mạng xã hội thay đổi một cách chóng mặt."
+    },
+    {
+      "itemUid": "S2-GRN-07",
+      "level": 7,
+      "en": "Before we book the party hall, please convince me about your budget.",
+      "vi": "Trước khi đặt sảnh tiệc, bạn hãy thuyết phục tôi về ngân sách."
+    },
+    {
+      "itemUid": "S2-GRN-08",
+      "level": 8,
+      "en": "Smart software helps HR teams filter out weak resumes in a few minutes.",
+      "vi": "Phần mềm giúp bộ phận nhân sự lọc ra hồ sơ chưa đạt."
+    },
+    {
+      "itemUid": "S2-GRN-09",
+      "level": 9,
+      "en": "Long career growth depends almost entirely on strong trust built over time.",
+      "vi": "Sự nghiệp bền vững phụ thuộc hoàn toàn vào niềm tin lâu dài."
+    },
+    {
+      "itemUid": "S2-GRN-10",
+      "level": 10,
+      "en": "During our office coffee break, someone brought sweet condensed milk to stir into iced espresso.",
+      "vi": "Trong giờ nghỉ giải lao, một đồng nghiệp mang sữa đặc để pha cùng cà phê đá."
+    },
+    {
+      "itemUid": "S2-GRN-11",
+      "level": 11,
+      "en": "When the argument grew loud near the lobby, a calm security guard stepped between them.",
+      "vi": "Khi cuộc tranh cãi trở nên căng thẳng, nhân viên bảo vệ đã bước vào hòa giải."
+    },
+    {
+      "itemUid": "S2-GRN-12",
+      "level": 12,
+      "en": "Good moderators steer teammates away from side issues so debates stay focused on real solutions.",
+      "vi": "Người điều phối giúp nhóm tránh những vấn đề bên lề để tập trung vào giải pháp."
+    },
+    {
+      "itemUid": "S2-GRN-13",
+      "level": 13,
+      "en": "Remote work grew rapidly during the pandemic.",
+      "vi": "Làm việc từ xa phổ biến suốt đại dịch."
+    },
+    {
+      "itemUid": "S2-GRN-14",
+      "level": 14,
+      "en": "Our standup meetings feel much shorter lately.",
+      "vi": "Các buổi họp dạo gần đây ngắn hơn nhiều."
+    },
+    {
+      "itemUid": "S2-GRN-15",
+      "level": 15,
+      "en": "Always identify the key buyer early on.",
+      "vi": "Hãy xác định đúng khách hàng ngay từ đầu."
+    },
+    {
+      "itemUid": "S2-GRN-16",
+      "level": 16,
+      "en": "Everyone laughed when the band played cheesy music at night.",
+      "vi": "Mọi người đều bật cười khi ban nhạc chơi nhạc sến."
+    },
+    {
+      "itemUid": "S2-GRN-17",
+      "level": 17,
+      "en": "Busy recruiters spend under ten seconds scanning each resume.",
+      "vi": "Những nhà tuyển dụng bận rộn chỉ lướt qua hồ sơ."
+    },
+    {
+      "itemUid": "S2-GRN-18",
+      "level": 18,
+      "en": "Virtually every mentor agrees networking opens hidden career doors.",
+      "vi": "Gần như mọi cố vấn đều khuyên mở rộng kết nối."
+    },
+    {
+      "itemUid": "S2-GRN-19",
+      "level": 19,
+      "en": "Rising grocery costs reduced local purchasing power during the winter quarter.",
+      "vi": "Giá sinh hoạt tăng cao đã làm giảm sức mua của người dân."
+    },
+    {
+      "itemUid": "S2-GRN-20",
+      "level": 20,
+      "en": "Bored shoppers like to roam around the mall on rainy weekends.",
+      "vi": "Nhiều người thích đi lang thang trong trung tâm thương mại cuối tuần."
+    },
+    {
+      "itemUid": "S2-GRN-21",
+      "level": 21,
+      "en": "Engineering and design teams review each sprint task separately before merging.",
+      "vi": "Nhóm kỹ thuật kiểm tra từng công việc một cách riêng biệt."
+    },
+    {
+      "itemUid": "S2-GRN-22",
+      "level": 22,
+      "en": "Support agents are trained to remain courteous even when angry callers raise their voices.",
+      "vi": "Nhân viên chăm sóc khách hàng luôn giữ lịch sự ngay cả khi khách hàng nóng nảy."
+    },
+    {
+      "itemUid": "S2-GRN-23",
+      "level": 23,
+      "en": "Highlighting three remarkable achievements on your summary sheet makes salary negotiations far more persuasive.",
+      "vi": "Việc nêu bật những thành tựu đáng ghi nhận giúp bạn đàm phán lương thuận lợi hơn."
+    },
+    {
+      "itemUid": "S2-GRN-24",
+      "level": 24,
+      "en": "Everyone waited calmly for the official decision on who would lead the finance unit.",
+      "vi": "Cả phòng đang chờ đợi quyết định chính thức về người tiếp quản vị trí trưởng phòng."
+    }
   ],
-  'Set 3': [
+  "Set 3": [
     {
-      chunk: { en: 'build a daily habit', vi: 'xây thói quen hằng ngày' },
-      wordTypeText: { en: 'consistency', vi: 'sự đều đặn' },
-      pos: 'Noun',
-      logic: { en: 'since', vi: 'vì' },
-      fancy: { en: 'recharge your batteries', vi: 'nạp lại năng lượng' },
+      "itemUid": "S3-GRN-01",
+      "level": 1,
+      "en": "This smart feature saves us much time.",
+      "vi": "Tính năng mới này giúp tiết kiệm thời gian."
     },
     {
-      chunk: { en: 'unplug after dinner', vi: 'ngắt kết nối sau bữa tối' },
-      wordTypeText: { en: 'mindful', vi: 'chú tâm' },
-      pos: 'Adjective',
-      logic: { en: 'however', vi: 'tuy nhiên' },
-      fancy: { en: 'wind down naturally', vi: 'thư giãn một cách tự nhiên' },
+      "itemUid": "S3-GRN-02",
+      "level": 2,
+      "en": "Managers highly appreciate honest people at work.",
+      "vi": "Sếp luôn đánh giá cao sự trung thực."
     },
     {
-      chunk: { en: 'stay active outdoors', vi: 'năng vận động ngoài trời' },
-      wordTypeText: { en: 'steadily', vi: 'đều đặn' },
-      pos: 'Adverb',
-      logic: { en: 'as a result', vi: 'kết quả là' },
-      fancy: { en: 'feel in top shape', vi: 'cảm thấy sung sức nhất' },
+      "itemUid": "S3-GRN-03",
+      "level": 3,
+      "en": "Young startups often seek patient early investors.",
+      "vi": "Công ty trẻ luôn tìm kiếm nhà đầu tư."
     },
-  ],
+    {
+      "itemUid": "S3-GRN-04",
+      "level": 4,
+      "en": "Clear feedback after interviews helps you improve for the next round.",
+      "vi": "Phản hồi rõ ràng sau phỏng vấn giúp bạn tiến bộ."
+    },
+    {
+      "itemUid": "S3-GRN-05",
+      "level": 5,
+      "en": "Security guards kept order inside the large weekend shopping mall.",
+      "vi": "Bảo vệ giữ trật tự tại trung tâm mua sắm lớn."
+    },
+    {
+      "itemUid": "S3-GRN-06",
+      "level": 6,
+      "en": "Check each cost note until all project numbers add up.",
+      "vi": "Kiểm tra từng khoản chi để mọi con số hợp lý."
+    },
+    {
+      "itemUid": "S3-GRN-07",
+      "level": 7,
+      "en": "Support staff work hard to please upset customers after any late delivery.",
+      "vi": "Nhân viên luôn cố gắng làm hài lòng khách hàng khi giao trễ."
+    },
+    {
+      "itemUid": "S3-GRN-08",
+      "level": 8,
+      "en": "She hopes to lead a big team one day after gaining more experience.",
+      "vi": "Cô ấy mong một ngày nào đó sẽ dẫn dắt một nhóm lớn."
+    },
+    {
+      "itemUid": "S3-GRN-09",
+      "level": 9,
+      "en": "Passing a short phone interview helps you reach the final round faster.",
+      "vi": "Vượt qua vòng phỏng vấn điện thoại sẽ đưa bạn vào vòng cuối."
+    },
+    {
+      "itemUid": "S3-GRN-10",
+      "level": 10,
+      "en": "Their biodegradable coffee pod quickly became a game changer for busy cafes seeking sustainable brewing.",
+      "vi": "Thiết kế phin lọc mới nhanh chóng trở thành thứ đột phá cho các quán cà phê."
+    },
+    {
+      "itemUid": "S3-GRN-11",
+      "level": 11,
+      "en": "Balancing steady consistency and quiet persistence matters more than choosing between those two career strengths.",
+      "vi": "Sự cân bằng giữa hai thứ đó giúp bạn tiến xa hơn trên con đường sự nghiệp."
+    },
+    {
+      "itemUid": "S3-GRN-12",
+      "level": 12,
+      "en": "Keeping clear boundaries at work protects teammates whenever close friendships turn more serious over time.",
+      "vi": "Giữ ranh giới rõ ràng ở chỗ làm giúp mọi người làm việc thoải mái hơn."
+    },
+    {
+      "itemUid": "S3-GRN-13",
+      "level": 13,
+      "en": "Your creative pitch deck looks truly awesome.",
+      "vi": "Bài thuyết trình hôm nay thật sự tuyệt vời."
+    },
+    {
+      "itemUid": "S3-GRN-14",
+      "level": 14,
+      "en": "Companies need explicit rules on office dating.",
+      "vi": "Công ty cần có quy định thật minh bạch."
+    },
+    {
+      "itemUid": "S3-GRN-15",
+      "level": 15,
+      "en": "Our launch schedule is pretty much ready.",
+      "vi": "Kế hoạch dự án đã gần như hoàn tất."
+    },
+    {
+      "itemUid": "S3-GRN-16",
+      "level": 16,
+      "en": "Only supervisors hold the authority to approve full store refunds.",
+      "vi": "Chỉ có quản lý mới có thẩm quyền duyệt hoàn tiền."
+    },
+    {
+      "itemUid": "S3-GRN-17",
+      "level": 17,
+      "en": "Taking tougher projects helped me prove myself during annual reviews.",
+      "vi": "Nhận dự án khó giúp tôi chứng tỏ được chính mình."
+    },
+    {
+      "itemUid": "S3-GRN-18",
+      "level": 18,
+      "en": "There is no rush when building genuine friendships over lunch.",
+      "vi": "Cứ từ từ, không vội khi xây dựng một tình bạn."
+    },
+    {
+      "itemUid": "S3-GRN-19",
+      "level": 19,
+      "en": "Housing demand looked pretty bad right before interest rates eased last quarter.",
+      "vi": "Tình hình thị trường khá là tệ trước khi lãi suất hạ nhiệt."
+    },
+    {
+      "itemUid": "S3-GRN-20",
+      "level": 20,
+      "en": "Nobody arrives late on their first morning at a new office on purpose.",
+      "vi": "Không ai lại cố tình đến trễ trong ngày đầu tiên đi làm."
+    },
+    {
+      "itemUid": "S3-GRN-21",
+      "level": 21,
+      "en": "Clear communication helps dedicated colleagues get ahead without stepping over anyone else.",
+      "vi": "Kỹ năng giao tiếp tốt sẽ giúp bạn đi đầu trong công việc."
+    },
+    {
+      "itemUid": "S3-GRN-22",
+      "level": 22,
+      "en": "A steady project manager spots staffing gaps early instead of waiting until deadlines slip badly.",
+      "vi": "Một nhà quản lý dự án giỏi luôn phát hiện sớm tình trạng thiếu nhân sự."
+    },
+    {
+      "itemUid": "S3-GRN-23",
+      "level": 23,
+      "en": "Analysts warned that rushing to raise prices during flat demand could push buyers toward competitors.",
+      "vi": "Chuyên gia cảnh báo việc tăng giá vội vàng khi sức mua yếu sẽ làm mất khách."
+    },
+    {
+      "itemUid": "S3-GRN-24",
+      "level": 24,
+      "en": "Fast-loading mobile pages convert curious potential customers far better than cluttered desktop banners online.",
+      "vi": "Trang đích tải nhanh giúp thu hút những khách hàng tiềm năng hiệu quả hơn nhiều."
+    }
+  ]
 };
 
-function formatUid(
-  setId: TestSetId,
-  moduleKey: TestModuleKey,
-  level: number,
-  orderInLevel: number
-): string {
-  const s = SET_INDEX[setId];
-  const mod = MODULE_SHORT_CODES[moduleKey];
-  const lvl = String(level).padStart(2, '0');
-  const ord = String(orderInLevel).padStart(3, '0');
-  return `S${s}-${mod}-L${lvl}-${ord}`;
-}
+const RED_CATALOG_24Q: Record<TestSetId, RedCatalogItem24Q[]> = {
+  "Set 1": [
+    {
+      "itemUid": "S1-RED-01",
+      "level": 1,
+      "hintCount": 1,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Approach",
+          "translation": "Tiếp cận"
+        }
+      ]
+    },
+    {
+      "itemUid": "S1-RED-02",
+      "level": 2,
+      "hintCount": 1,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Context",
+          "translation": "Hoàn cảnh"
+        }
+      ]
+    },
+    {
+      "itemUid": "S1-RED-03",
+      "level": 3,
+      "hintCount": 1,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Business",
+          "translation": "Doanh nghiệp"
+        }
+      ]
+    },
+    {
+      "itemUid": "S1-RED-04",
+      "level": 4,
+      "hintCount": 2,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Coworker",
+          "translation": "Đồng nghiệp"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Verb",
+          "text": "connect",
+          "translation": "kết nối"
+        }
+      ]
+    },
+    {
+      "itemUid": "S1-RED-05",
+      "level": 5,
+      "hintCount": 2,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Candidate",
+          "translation": "Ứng viên"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Verb",
+          "text": "prepare",
+          "translation": "chuẩn bị"
+        }
+      ]
+    },
+    {
+      "itemUid": "S1-RED-06",
+      "level": 6,
+      "hintCount": 2,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Subordinate",
+          "translation": "Cấp dưới"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Noun",
+          "text": "boundary",
+          "translation": "ranh giới"
+        }
+      ]
+    },
+    {
+      "itemUid": "S1-RED-07",
+      "level": 7,
+      "hintCount": 3,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Approve",
+          "translation": "Phê duyệt"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Verb",
+          "text": "verify",
+          "translation": "kiểm tra"
+        },
+        {
+          "slot": 3,
+          "category": "Logic word",
+          "text": "therefore",
+          "translation": "do đó"
+        }
+      ]
+    },
+    {
+      "itemUid": "S1-RED-08",
+      "level": 8,
+      "hintCount": 3,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Capability",
+          "translation": "Năng lực"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Adverb",
+          "text": "steadily",
+          "translation": "đều đặn"
+        },
+        {
+          "slot": 3,
+          "category": "Logic word",
+          "text": "because",
+          "translation": "bởi vì"
+        }
+      ]
+    },
+    {
+      "itemUid": "S1-RED-09",
+      "level": 9,
+      "hintCount": 3,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Consequence",
+          "translation": "Hậu quả"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Adjective",
+          "text": "frustrated",
+          "translation": "bức xúc"
+        },
+        {
+          "slot": 3,
+          "category": "Logic word",
+          "text": "moreover",
+          "translation": "hơn nữa"
+        }
+      ]
+    },
+    {
+      "itemUid": "S1-RED-10",
+      "level": 10,
+      "hintCount": 4,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Experience",
+          "translation": "Trải nghiệm"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Verb",
+          "text": "rebuild",
+          "translation": "tái tạo"
+        },
+        {
+          "slot": 3,
+          "category": "Logic word",
+          "text": "although",
+          "translation": "mặc dù"
+        },
+        {
+          "slot": 4,
+          "category": "Fancy word",
+          "text": "breakthrough",
+          "translation": "đột phá"
+        }
+      ]
+    },
+    {
+      "itemUid": "S1-RED-11",
+      "level": 11,
+      "hintCount": 4,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Campfire",
+          "translation": "Lửa trại"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Verb",
+          "text": "celebrate",
+          "translation": "ăn mừng"
+        },
+        {
+          "slot": 3,
+          "category": "Logic word",
+          "text": "meanwhile",
+          "translation": "đồng thời"
+        },
+        {
+          "slot": 4,
+          "category": "Fancy word",
+          "text": "cherish",
+          "translation": "trân trọng"
+        }
+      ]
+    },
+    {
+      "itemUid": "S1-RED-12",
+      "level": 12,
+      "hintCount": 4,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Exception",
+          "translation": "Ngoại lệ"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Adjective",
+          "text": "reasonable",
+          "translation": "hợp lý"
+        },
+        {
+          "slot": 3,
+          "category": "Logic word",
+          "text": "however",
+          "translation": "tuy nhiên"
+        },
+        {
+          "slot": 4,
+          "category": "Fancy word",
+          "text": "outlook",
+          "translation": "tầm nhìn"
+        }
+      ]
+    },
+    {
+      "itemUid": "S1-RED-13",
+      "level": 13,
+      "hintCount": 1,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Hoàn tiền",
+          "translation": "Refund"
+        }
+      ]
+    },
+    {
+      "itemUid": "S1-RED-14",
+      "level": 14,
+      "hintCount": 1,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Lính mới",
+          "translation": "Newbie"
+        }
+      ]
+    },
+    {
+      "itemUid": "S1-RED-15",
+      "level": 15,
+      "hintCount": 1,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Biên nhận",
+          "translation": "Receipt"
+        }
+      ]
+    },
+    {
+      "itemUid": "S1-RED-16",
+      "level": 16,
+      "hintCount": 2,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Năng nổ",
+          "translation": "Energetic"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Verb",
+          "text": "tôn trọng",
+          "translation": "respect"
+        }
+      ]
+    },
+    {
+      "itemUid": "S1-RED-17",
+      "level": 17,
+      "hintCount": 2,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Thực hiện",
+          "translation": "Conduct"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Noun",
+          "text": "kỷ luật",
+          "translation": "discipline"
+        }
+      ]
+    },
+    {
+      "itemUid": "S1-RED-18",
+      "level": 18,
+      "hintCount": 2,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Hộp thư",
+          "translation": "Mailbox"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Noun",
+          "text": "hạn chót",
+          "translation": "deadline"
+        }
+      ]
+    },
+    {
+      "itemUid": "S1-RED-19",
+      "level": 19,
+      "hintCount": 3,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Mua",
+          "translation": "Purchase"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Noun",
+          "text": "thói quen",
+          "translation": "habit"
+        },
+        {
+          "slot": 3,
+          "category": "Logic word",
+          "text": "bởi vì",
+          "translation": "because"
+        }
+      ]
+    },
+    {
+      "itemUid": "S1-RED-20",
+      "level": 20,
+      "hintCount": 3,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Giám sát",
+          "translation": "Supervise"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Adverb",
+          "text": "chăm chú",
+          "translation": "attentively"
+        },
+        {
+          "slot": 3,
+          "category": "Logic word",
+          "text": "tuy nhiên",
+          "translation": "however"
+        }
+      ]
+    },
+    {
+      "itemUid": "S1-RED-21",
+      "level": 21,
+      "hintCount": 3,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Vòng eo",
+          "translation": "Waistline"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Adjective",
+          "text": "khỏe mạnh",
+          "translation": "healthy"
+        },
+        {
+          "slot": 3,
+          "category": "Logic word",
+          "text": "ngoài ra",
+          "translation": "besides"
+        }
+      ]
+    },
+    {
+      "itemUid": "S1-RED-22",
+      "level": 22,
+      "hintCount": 4,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Doanh số",
+          "translation": "Sales"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Verb",
+          "text": "đánh giá",
+          "translation": "evaluate"
+        },
+        {
+          "slot": 3,
+          "category": "Logic word",
+          "text": "sau cùng",
+          "translation": "finally"
+        },
+        {
+          "slot": 4,
+          "category": "Fancy word",
+          "text": "bứt phá",
+          "translation": "breakthrough"
+        }
+      ]
+    },
+    {
+      "itemUid": "S1-RED-23",
+      "level": 23,
+      "hintCount": 4,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Ưu tiên",
+          "translation": "Prioritize"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Adverb",
+          "text": "khôn ngoan",
+          "translation": "wisely"
+        },
+        {
+          "slot": 3,
+          "category": "Logic word",
+          "text": "mặc dù",
+          "translation": "although"
+        },
+        {
+          "slot": 4,
+          "category": "Fancy word",
+          "text": "tinh tế",
+          "translation": "refined"
+        }
+      ]
+    },
+    {
+      "itemUid": "S1-RED-24",
+      "level": 24,
+      "hintCount": 4,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Giao dịch",
+          "translation": "Transaction"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Adjective",
+          "text": "hiệu quả",
+          "translation": "effective"
+        },
+        {
+          "slot": 3,
+          "category": "Logic word",
+          "text": "hơn nữa",
+          "translation": "moreover"
+        },
+        {
+          "slot": 4,
+          "category": "Fancy word",
+          "text": "then chốt",
+          "translation": "pivotal"
+        }
+      ]
+    }
+  ],
+  "Set 2": [
+    {
+      "itemUid": "S2-RED-01",
+      "level": 1,
+      "hintCount": 1,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Transfer",
+          "translation": "Chuyển khoản"
+        }
+      ]
+    },
+    {
+      "itemUid": "S2-RED-02",
+      "level": 2,
+      "hintCount": 1,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Partner",
+          "translation": "Bạn đời"
+        }
+      ]
+    },
+    {
+      "itemUid": "S2-RED-03",
+      "level": 3,
+      "hintCount": 1,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Donate",
+          "translation": "Viện trợ"
+        }
+      ]
+    },
+    {
+      "itemUid": "S2-RED-04",
+      "level": 4,
+      "hintCount": 2,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Bother",
+          "translation": "Làm phiền"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Verb",
+          "text": "remind",
+          "translation": "nhắc nhở"
+        }
+      ]
+    },
+    {
+      "itemUid": "S2-RED-05",
+      "level": 5,
+      "hintCount": 2,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Oversleep",
+          "translation": "Ngủ quên"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Adverb",
+          "text": "politely",
+          "translation": "lịch sự"
+        }
+      ]
+    },
+    {
+      "itemUid": "S2-RED-06",
+      "level": 6,
+      "hintCount": 2,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Corporation",
+          "translation": "Tập đoàn"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Noun",
+          "text": "schedule",
+          "translation": "lịch trình"
+        }
+      ]
+    },
+    {
+      "itemUid": "S2-RED-07",
+      "level": 7,
+      "hintCount": 3,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Avoid",
+          "translation": "Trốn tránh"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Verb",
+          "text": "notify",
+          "translation": "thông báo"
+        },
+        {
+          "slot": 3,
+          "category": "Logic word",
+          "text": "therefore",
+          "translation": "do đó"
+        }
+      ]
+    },
+    {
+      "itemUid": "S2-RED-08",
+      "level": 8,
+      "hintCount": 3,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Interest",
+          "translation": "Lợi ích"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Adverb",
+          "text": "actively",
+          "translation": "tích cực"
+        },
+        {
+          "slot": 3,
+          "category": "Logic word",
+          "text": "because",
+          "translation": "bởi vì"
+        }
+      ]
+    },
+    {
+      "itemUid": "S2-RED-09",
+      "level": 9,
+      "hintCount": 3,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Tough",
+          "translation": "Cứng rắn"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Adjective",
+          "text": "reliable",
+          "translation": "tin cậy"
+        },
+        {
+          "slot": 3,
+          "category": "Logic word",
+          "text": "if",
+          "translation": "nếu"
+        }
+      ]
+    },
+    {
+      "itemUid": "S2-RED-10",
+      "level": 10,
+      "hintCount": 4,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Objective",
+          "translation": "Khách quan"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Verb",
+          "text": "reflect",
+          "translation": "suy ngẫm"
+        },
+        {
+          "slot": 3,
+          "category": "Logic word",
+          "text": "hence",
+          "translation": "do đó"
+        },
+        {
+          "slot": 4,
+          "category": "Fancy word",
+          "text": "foresight",
+          "translation": "nhìn xa"
+        }
+      ]
+    },
+    {
+      "itemUid": "S2-RED-11",
+      "level": 11,
+      "hintCount": 4,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Aspect",
+          "translation": "Khía cạnh"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Adjective",
+          "text": "steadfast",
+          "translation": "kiên trì"
+        },
+        {
+          "slot": 3,
+          "category": "Logic word",
+          "text": "so",
+          "translation": "nên"
+        },
+        {
+          "slot": 4,
+          "category": "Fancy word",
+          "text": "devotion",
+          "translation": "tận tâm"
+        }
+      ]
+    },
+    {
+      "itemUid": "S2-RED-12",
+      "level": 12,
+      "hintCount": 4,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Threaten",
+          "translation": "Đe dọa"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Adjective",
+          "text": "brave",
+          "translation": "dũng cảm"
+        },
+        {
+          "slot": 3,
+          "category": "Logic word",
+          "text": "yet",
+          "translation": "nhưng"
+        },
+        {
+          "slot": 4,
+          "category": "Fancy word",
+          "text": "glimmer",
+          "translation": "tia sáng"
+        }
+      ]
+    },
+    {
+      "itemUid": "S2-RED-13",
+      "level": 13,
+      "hintCount": 1,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Ngây thơ",
+          "translation": "Naive"
+        }
+      ]
+    },
+    {
+      "itemUid": "S2-RED-14",
+      "level": 14,
+      "hintCount": 1,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Nạn nhân",
+          "translation": "Victim"
+        }
+      ]
+    },
+    {
+      "itemUid": "S2-RED-15",
+      "level": 15,
+      "hintCount": 1,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Bỏ sót",
+          "translation": "Overlook"
+        }
+      ]
+    },
+    {
+      "itemUid": "S2-RED-16",
+      "level": 16,
+      "hintCount": 2,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Bắt mắt",
+          "translation": "Eye-catching"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Adjective",
+          "text": "ấm cúng",
+          "translation": "warm"
+        }
+      ]
+    },
+    {
+      "itemUid": "S2-RED-17",
+      "level": 17,
+      "hintCount": 2,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Tối thiểu",
+          "translation": "Minimum"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Adverb",
+          "text": "chính xác",
+          "translation": "precisely"
+        }
+      ]
+    },
+    {
+      "itemUid": "S2-RED-18",
+      "level": 18,
+      "hintCount": 2,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Nghi ngờ",
+          "translation": "Suspect"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Noun",
+          "text": "ngân sách",
+          "translation": "budget"
+        }
+      ]
+    },
+    {
+      "itemUid": "S2-RED-19",
+      "level": 19,
+      "hintCount": 3,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Dao động",
+          "translation": "Fluctuate"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Noun",
+          "text": "thị trường",
+          "translation": "market"
+        },
+        {
+          "slot": 3,
+          "category": "Logic word",
+          "text": "nên",
+          "translation": "so"
+        }
+      ]
+    },
+    {
+      "itemUid": "S2-RED-20",
+      "level": 20,
+      "hintCount": 3,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Chỉ ra",
+          "translation": "Indicate"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Adverb",
+          "text": "trôi chảy",
+          "translation": "smoothly"
+        },
+        {
+          "slot": 3,
+          "category": "Logic word",
+          "text": "vì",
+          "translation": "because"
+        }
+      ]
+    },
+    {
+      "itemUid": "S2-RED-21",
+      "level": 21,
+      "hintCount": 3,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Đáng sợ",
+          "translation": "Intimidating"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Adjective",
+          "text": "bình tĩnh",
+          "translation": "calm"
+        },
+        {
+          "slot": 3,
+          "category": "Logic word",
+          "text": "nhưng",
+          "translation": "but"
+        }
+      ]
+    },
+    {
+      "itemUid": "S2-RED-22",
+      "level": 22,
+      "hintCount": 4,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Miêu tả",
+          "translation": "Illustrate"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Verb",
+          "text": "khám phá",
+          "translation": "explore"
+        },
+        {
+          "slot": 3,
+          "category": "Logic word",
+          "text": "vì vậy",
+          "translation": "therefore"
+        },
+        {
+          "slot": 4,
+          "category": "Fancy word",
+          "text": "rực rỡ",
+          "translation": "radiant"
+        }
+      ]
+    },
+    {
+      "itemUid": "S2-RED-23",
+      "level": 23,
+      "hintCount": 4,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Tương đối",
+          "translation": "Relative"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Adverb",
+          "text": "rõ nét",
+          "translation": "clearly"
+        },
+        {
+          "slot": 3,
+          "category": "Logic word",
+          "text": "ngược lại",
+          "translation": "however"
+        },
+        {
+          "slot": 4,
+          "category": "Fancy word",
+          "text": "vượt trội",
+          "translation": "outstanding"
+        }
+      ]
+    },
+    {
+      "itemUid": "S2-RED-24",
+      "level": 24,
+      "hintCount": 4,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Thao túng",
+          "translation": "Manipulate"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Adjective",
+          "text": "sáng tạo",
+          "translation": "creative"
+        },
+        {
+          "slot": 3,
+          "category": "Logic word",
+          "text": "ngoài ra",
+          "translation": "besides"
+        },
+        {
+          "slot": 4,
+          "category": "Fancy word",
+          "text": "linh hoạt",
+          "translation": "agile"
+        }
+      ]
+    }
+  ],
+  "Set 3": [
+    {
+      "itemUid": "S3-RED-01",
+      "level": 1,
+      "hintCount": 1,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Exist",
+          "translation": "Tồn tại"
+        }
+      ]
+    },
+    {
+      "itemUid": "S3-RED-02",
+      "level": 2,
+      "hintCount": 1,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Destroy",
+          "translation": "Hủy hoại"
+        }
+      ]
+    },
+    {
+      "itemUid": "S3-RED-03",
+      "level": 3,
+      "hintCount": 1,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Demote",
+          "translation": "Giáng chức"
+        }
+      ]
+    },
+    {
+      "itemUid": "S3-RED-04",
+      "level": 4,
+      "hintCount": 2,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Decoy",
+          "translation": "Chim mồi"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Verb",
+          "text": "interview",
+          "translation": "phỏng vấn"
+        }
+      ]
+    },
+    {
+      "itemUid": "S3-RED-05",
+      "level": 5,
+      "hintCount": 2,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Roughly",
+          "translation": "Vào khoảng"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Adverb",
+          "text": "strictly",
+          "translation": "nghiêm ngặt"
+        }
+      ]
+    },
+    {
+      "itemUid": "S3-RED-06",
+      "level": 6,
+      "hintCount": 2,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Tasteless",
+          "translation": "Vô vị"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Noun",
+          "text": "itinerary",
+          "translation": "lịch trình"
+        }
+      ]
+    },
+    {
+      "itemUid": "S3-RED-07",
+      "level": 7,
+      "hintCount": 3,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Typically",
+          "translation": "Thông thường"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Verb",
+          "text": "compare",
+          "translation": "so sánh"
+        },
+        {
+          "slot": 3,
+          "category": "Logic word",
+          "text": "therefore",
+          "translation": "do đó"
+        }
+      ]
+    },
+    {
+      "itemUid": "S3-RED-08",
+      "level": 8,
+      "hintCount": 3,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Misconstrue",
+          "translation": "Hiểu sai"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Adverb",
+          "text": "widely",
+          "translation": "rộng rãi"
+        },
+        {
+          "slot": 3,
+          "category": "Logic word",
+          "text": "moreover",
+          "translation": "hơn nữa"
+        }
+      ]
+    },
+    {
+      "itemUid": "S3-RED-09",
+      "level": 9,
+      "hintCount": 3,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Mumble",
+          "translation": "Lầm bầm"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Adjective",
+          "text": "practical",
+          "translation": "thực tế"
+        },
+        {
+          "slot": 3,
+          "category": "Logic word",
+          "text": "although",
+          "translation": "mặc dù"
+        }
+      ]
+    },
+    {
+      "itemUid": "S3-RED-10",
+      "level": 10,
+      "hintCount": 4,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Frustrating",
+          "translation": "Nản"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Verb",
+          "text": "simplify",
+          "translation": "tối giản"
+        },
+        {
+          "slot": 3,
+          "category": "Logic word",
+          "text": "finally",
+          "translation": "sau cùng"
+        },
+        {
+          "slot": 4,
+          "category": "Fancy word",
+          "text": "catalyst",
+          "translation": "xúc tác"
+        }
+      ]
+    },
+    {
+      "itemUid": "S3-RED-11",
+      "level": 11,
+      "hintCount": 4,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Stop",
+          "translation": "Can ngăn"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Adverb",
+          "text": "eagerly",
+          "translation": "hào hứng"
+        },
+        {
+          "slot": 3,
+          "category": "Logic word",
+          "text": "unless",
+          "translation": "trừ khi"
+        },
+        {
+          "slot": 4,
+          "category": "Fancy word",
+          "text": "prodigy",
+          "translation": "tài năng"
+        }
+      ]
+    },
+    {
+      "itemUid": "S3-RED-12",
+      "level": 12,
+      "hintCount": 4,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Flow",
+          "translation": "Chảy"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Adjective",
+          "text": "organic",
+          "translation": "tự nhiên"
+        },
+        {
+          "slot": 3,
+          "category": "Logic word",
+          "text": "instead",
+          "translation": "thay vì"
+        },
+        {
+          "slot": 4,
+          "category": "Fancy word",
+          "text": "ripple",
+          "translation": "lan tỏa"
+        }
+      ]
+    },
+    {
+      "itemUid": "S3-RED-13",
+      "level": 13,
+      "hintCount": 1,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Hạn chót",
+          "translation": "Deadline"
+        }
+      ]
+    },
+    {
+      "itemUid": "S3-RED-14",
+      "level": 14,
+      "hintCount": 1,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Cảnh báo",
+          "translation": "Warning"
+        }
+      ]
+    },
+    {
+      "itemUid": "S3-RED-15",
+      "level": 15,
+      "hintCount": 1,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Thất bại",
+          "translation": "Failure"
+        }
+      ]
+    },
+    {
+      "itemUid": "S3-RED-16",
+      "level": 16,
+      "hintCount": 2,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Hoạt động",
+          "translation": "Activity"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Adjective",
+          "text": "năng động",
+          "translation": "active"
+        }
+      ]
+    },
+    {
+      "itemUid": "S3-RED-17",
+      "level": 17,
+      "hintCount": 2,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Cẩn trọng",
+          "translation": "Careful"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Adverb",
+          "text": "chậm rãi",
+          "translation": "slowly"
+        }
+      ]
+    },
+    {
+      "itemUid": "S3-RED-18",
+      "level": 18,
+      "hintCount": 2,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Dấu hiệu",
+          "translation": "Signal"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Noun",
+          "text": "trực giác",
+          "translation": "intuition"
+        }
+      ]
+    },
+    {
+      "itemUid": "S3-RED-19",
+      "level": 19,
+      "hintCount": 3,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Từ bỏ",
+          "translation": "Abandon"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Noun",
+          "text": "kế hoạch",
+          "translation": "plan"
+        },
+        {
+          "slot": 3,
+          "category": "Logic word",
+          "text": "bởi vì",
+          "translation": "because"
+        }
+      ]
+    },
+    {
+      "itemUid": "S3-RED-20",
+      "level": 20,
+      "hintCount": 3,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Khách hàng",
+          "translation": "Customer"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Adverb",
+          "text": "nhẹ nhàng",
+          "translation": "gently"
+        },
+        {
+          "slot": 3,
+          "category": "Logic word",
+          "text": "mặc dù",
+          "translation": "although"
+        }
+      ]
+    },
+    {
+      "itemUid": "S3-RED-21",
+      "level": 21,
+      "hintCount": 3,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Khó tính",
+          "translation": "Demanding"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Adjective",
+          "text": "nghiêm khắc",
+          "translation": "strict"
+        },
+        {
+          "slot": 3,
+          "category": "Logic word",
+          "text": "hơn nữa",
+          "translation": "moreover"
+        }
+      ]
+    },
+    {
+      "itemUid": "S3-RED-22",
+      "level": 22,
+      "hintCount": 4,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Ý tưởng",
+          "translation": "Idea"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Verb",
+          "text": "trình bày",
+          "translation": "present"
+        },
+        {
+          "slot": 3,
+          "category": "Logic word",
+          "text": "vì vậy",
+          "translation": "therefore"
+        },
+        {
+          "slot": 4,
+          "category": "Fancy word",
+          "text": "sắc bén",
+          "translation": "sharp"
+        }
+      ]
+    },
+    {
+      "itemUid": "S3-RED-23",
+      "level": 23,
+      "hintCount": 4,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Hối tiếc",
+          "translation": "Regret"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Adverb",
+          "text": "sâu sắc",
+          "translation": "deeply"
+        },
+        {
+          "slot": 3,
+          "category": "Logic word",
+          "text": "do vậy",
+          "translation": "hence"
+        },
+        {
+          "slot": 4,
+          "category": "Fancy word",
+          "text": "bền bỉ",
+          "translation": "resilient"
+        }
+      ]
+    },
+    {
+      "itemUid": "S3-RED-24",
+      "level": 24,
+      "hintCount": 4,
+      "hints": [
+        {
+          "slot": 1,
+          "category": "Chunks",
+          "text": "Trở ngại",
+          "translation": "Obstacle"
+        },
+        {
+          "slot": 2,
+          "category": "Word types",
+          "detail": "Adjective",
+          "text": "bế tắc",
+          "translation": "stuck"
+        },
+        {
+          "slot": 3,
+          "category": "Logic word",
+          "text": "tuy nhiên",
+          "translation": "however"
+        },
+        {
+          "slot": 4,
+          "category": "Fancy word",
+          "text": "tỏa sáng",
+          "translation": "shine"
+        }
+      ]
+    }
+  ]
+};
 
 function escapeXml(value: string): string {
   return value
@@ -806,41 +2584,32 @@ export function buildRedHintsSsml(
   return `<speak>${cleanTexts.map(escapeXml).join(pauseTag)}</speak>`;
 }
 
-function buildGreenPreviewItems(
+function buildGreenPreviewItem(
   setId: TestSetId,
   level: number
-): TestItem[] {
+): TestItem {
   const spec = getTestLevelSpec(level);
   const pkgId = buildPreviewPackageId('green_test', setId);
-  const pairs = GREEN_PREVIEW_BANK[setId][spec.cvrOhm];
-  const modeShift = (spec.mode - 1) % pairs.length;
+  const entry = GREEN_CATALOG_24Q[setId][spec.level - 1];
 
-  return pairs.map((_, idx) => {
-    const orderInLevel = idx + 1;
-    const pair = pairs[(idx + modeShift) % pairs.length];
-    const sentenceEn = pair.en;
-    const sentenceVi = pair.vi;
-    const itemUid = formatUid(setId, 'green_test', spec.level, orderInLevel);
-
-    return {
-      id: `preview-item-${itemUid.toLowerCase()}`,
-      packageId: pkgId,
-      setId,
-      moduleKey: 'green_test',
-      itemUid,
-      mode: spec.mode,
-      level: spec.level,
-      orderInLevel,
-      cvrOhm: spec.cvrOhm,
-      cciA: spec.cciA,
-      promptLanguage: spec.language,
-      promptTextForTts: spec.language === 'en' ? sentenceEn : sentenceVi,
-      sentenceEn,
-      sentenceVi,
-      pauseBetweenHintsSec: 0,
-      audioUrl: undefined,
-    };
-  });
+  return {
+    id: `preview-item-${entry.itemUid.toLowerCase()}`,
+    packageId: pkgId,
+    setId,
+    moduleKey: 'green_test',
+    itemUid: entry.itemUid,
+    mode: spec.mode,
+    level: spec.level,
+    orderInLevel: 1,
+    cvrOhm: spec.cvrOhm,
+    cciA: spec.cciA,
+    promptLanguage: spec.language,
+    promptTextForTts: spec.language === 'en' ? entry.en : entry.vi,
+    sentenceEn: entry.en,
+    sentenceVi: entry.vi,
+    pauseBetweenHintsSec: 0,
+    audioUrl: undefined,
+  };
 }
 
 export function getPreviewTestItems(
@@ -851,93 +2620,58 @@ export function getPreviewTestItems(
   const spec = getTestLevelSpec(level);
 
   if (moduleKey === 'green_test') {
-    return buildGreenPreviewItems(setId, spec.level);
+    return [buildGreenPreviewItem(setId, spec.level)];
   }
 
   if (moduleKey === 'blue_test') {
     const pkgId = buildPreviewPackageId('blue_test', setId);
-    const greenItems = buildGreenPreviewItems(setId, spec.level);
-    return greenItems.map((greenItem) => {
-      const itemUid = formatUid(
-        setId,
-        'blue_test',
-        spec.level,
-        greenItem.orderInLevel
-      );
-      return {
+    const greenItem = buildGreenPreviewItem(setId, spec.level);
+    const s = SET_INDEX[setId];
+    const lvl = String(spec.level).padStart(2, '0');
+    const itemUid = `S${s}-${MODULE_SHORT_CODES.blue_test}-${lvl}`;
+    return [
+      {
         ...greenItem,
         id: `preview-item-${itemUid.toLowerCase()}`,
         packageId: pkgId,
         moduleKey: 'blue_test',
         itemUid,
         sourceGreenItemUid: greenItem.itemUid,
-      };
-    });
-  }
-
-  // red_test: 3 items per level, exact hintCount (1..4), clean Hint 2 spoken text + separate detail
-  const pkgId = buildPreviewPackageId('red_test', setId);
-  const seeds = RED_PREVIEW_BANK[setId];
-  const lang = spec.language;
-  const otherLang: 'en' | 'vi' = lang === 'en' ? 'vi' : 'en';
-  const hintCount = spec.redHintCount;
-  const pauseBetweenHintsSec = hintCount >= 2 ? 1.0 : 0.0;
-
-  return seeds.map((_, idx) => {
-    const orderInLevel = idx + 1;
-    const seed = seeds[(idx + (spec.mode - 1)) % seeds.length];
-    const itemUid = formatUid(setId, 'red_test', spec.level, orderInLevel);
-
-    const allHints: RedHintItem[] = [
-      {
-        slot: 1,
-        category: 'Chunks',
-        text: seed.chunk[lang],
-        translation: seed.chunk[otherLang],
-      },
-      {
-        slot: 2,
-        category: 'Word types',
-        detail: seed.pos,
-        text: stripPosPrefix(seed.wordTypeText[lang]),
-        translation: seed.wordTypeText[otherLang],
-      },
-      {
-        slot: 3,
-        category: 'Logic word',
-        text: seed.logic[lang],
-        translation: seed.logic[otherLang],
-      },
-      {
-        slot: 4,
-        category: 'Fancy word',
-        text: seed.fancy[lang],
-        translation: seed.fancy[otherLang],
       },
     ];
+  }
 
-    const hints = allHints.slice(0, hintCount);
-    const promptTextForTts = hints
-      .map((h) => h.text)
-      .join(pauseBetweenHintsSec > 0 ? ' [PAUSE 1.0s] ' : ' ');
+  // red_test: 1 item per level (24Q/set), exact hintCount (1..4), clean Hint 2 spoken text + separate POS detail
+  const pkgId = buildPreviewPackageId('red_test', setId);
+  const entry = RED_CATALOG_24Q[setId][spec.level - 1];
+  const hintCount = entry.hintCount;
+  const pauseBetweenHintsSec = hintCount >= 2 ? 1.0 : 0.0;
+  const hints: RedHintItem[] = entry.hints.map((h) => ({
+    ...h,
+    text: h.slot === 2 ? stripPosPrefix(h.text) : h.text,
+  }));
+  const promptTextForTts = hints
+    .map((h) => h.text)
+    .join(pauseBetweenHintsSec > 0 ? ' [PAUSE 1.0s] ' : ' ');
 
-    return {
-      id: `preview-item-${itemUid.toLowerCase()}`,
+  return [
+    {
+      id: `preview-item-${entry.itemUid.toLowerCase()}`,
       packageId: pkgId,
       setId,
       moduleKey: 'red_test',
-      itemUid,
+      itemUid: entry.itemUid,
       mode: spec.mode,
       level: spec.level,
-      orderInLevel,
+      orderInLevel: 1,
       cvrOhm: spec.cvrOhm,
       cciA: spec.cciA,
-      promptLanguage: lang,
+      promptLanguage: spec.language,
       promptTextForTts,
       hintCount,
       hints,
       pauseBetweenHintsSec,
       audioUrl: undefined,
-    };
-  });
+    },
+  ];
 }

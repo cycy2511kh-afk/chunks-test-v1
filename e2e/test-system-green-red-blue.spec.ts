@@ -1364,16 +1364,17 @@ test.describe('Chunks Test System (Green / Red / Blue), Permissions & Narration 
     await expect(page.getByTestId('test-module-dot')).toBeVisible();
     await expect(page.getByTestId('preview-catalog-badge')).toHaveCount(0);
     await expect(page.getByTestId('manual-read-direct-badge')).toHaveCount(0);
-    await expect(page.getByTestId('footer-level-pill')).toContainText('M1 L1 · 0D');
+    await expect(page.getByTestId('footer-level-pill')).toContainText('M1 · 0D');
+    await expect(page.getByTestId('footer-question-counter')).toHaveText('Q1/24');
     await expect(page.getByTestId('prompt-sentence-card')).toHaveAttribute(
       'data-prompt-order',
       'en-first'
     );
     await expect(page.getByTestId('prompt-primary-line')).toContainText(
-      'Please arrive early before our morning meeting starts.'
+      'She looked calm and professional at work.'
     );
     await expect(page.getByTestId('prompt-secondary-line')).toContainText(
-      'Vui lòng đến sớm trước khi cuộc họp sáng bắt đầu.'
+      'Cô ấy trông rất bình tĩnh và chuyên nghiệp.'
     );
 
     // Runner option toggles are moved OUT of main canvas into Left Rail / Mobile Drawer
@@ -1381,8 +1382,14 @@ test.describe('Chunks Test System (Green / Red / Blue), Permissions & Narration 
       await expect(runnerPanel.getByRole('button', { name: optName })).toHaveCount(0);
     }
 
-    // Open mobile drawer -> verify runner options, narration cues, and minimal 24-Level list grouped by Dimension (0D–7D)
+    // Score Q1 (Purple) -> automatically advances to Q2/24 while staying 'active'
+    await scorePrimary(page, 'Alice Chen', 'Purple');
+    await expect(runnerPanel).toHaveAttribute('data-test-phase', 'active', { timeout: 10_000 });
+    await expect(page.getByTestId('footer-question-counter')).toHaveText('Q2/24');
+
+    // Open mobile drawer -> verify NO duplicate 1..4 dot heatmap, unified colored 1..24 dimension grid (Q1 colored purple), runner options, narration cues
     await page.getByRole('button', { name: 'Toggle learner map drawer' }).click();
+    await expect(page.getByTestId('observe-dot-heatmap')).toHaveCount(0);
     const railSetup = page.getByTestId('test-rail-setup');
     await expect(railSetup).toBeVisible();
     for (const optName of ['# Prefix', 'Color Sound', 'Auto-Advance']) {
@@ -1400,40 +1407,38 @@ test.describe('Chunks Test System (Green / Red / Blue), Permissions & Narration 
     for (const dim of ['0D', '1D', '2D', '3D', '4D', '5D', '6D', '7D']) {
       await expect(dimList.getByTestId(`rail-dim-group-${dim}`)).toBeVisible();
     }
+    await expect(dimList.getByTestId('rail-level-btn-1')).toHaveText('1');
+    await expect(dimList.getByTestId('rail-level-btn-1')).toHaveAttribute(
+      'data-attempt-color',
+      'purple'
+    );
+    await expect(dimList.getByTestId('rail-level-btn-13')).toHaveText('13');
+    await expect(dimList.getByTestId('rail-level-btn-24')).toHaveText('24');
 
-    // Single-start continuous run: 1-click jump to Level 13 stays 'active' (NO Start Test button again!) & updates VI-first ordering + footer pill
+    // Single-start continuous run: 1-click jump to Q13 stays 'active' (NO Start Test button again!) & updates VI-first ordering + footer pill
     await dimList.getByTestId('rail-level-btn-13').click();
     await expect(runnerPanel).toHaveAttribute('data-test-phase', 'active', { timeout: 10_000 });
     await expect(runnerPanel.getByRole('button', { name: 'Start Test' })).toHaveCount(0);
-    await expect(page.getByTestId('footer-level-pill')).toContainText('M5 L13 · 4D');
+    await expect(page.getByTestId('footer-level-pill')).toContainText('M5 · 4D');
+    await expect(page.getByTestId('footer-question-counter')).toHaveText('Q13/24');
     await expect(page.getByTestId('prompt-sentence-card')).toHaveAttribute(
       'data-prompt-order',
       'vi-first'
     );
-    await expect(page.getByTestId('prompt-primary-line')).toContainText('VI');
-    await expect(page.getByTestId('prompt-secondary-line')).toContainText('EN');
+    await expect(page.getByTestId('prompt-primary-line')).toContainText(
+      'Nhà phân tích vừa kiểm chứng giả thuyết mới.'
+    );
+    await expect(page.getByTestId('prompt-secondary-line')).toContainText(
+      'The analyst tested a new sales hypothesis.'
+    );
 
-    // Jump back to Level 1 -> stays 'active', score all 4 items of L1 -> seamlessly continues into Level 2 (active)
-    await page.getByRole('button', { name: 'Toggle learner map drawer' }).click();
-    await page.getByTestId('rail-level-btn-1').click();
-    await expect(runnerPanel).toHaveAttribute('data-test-phase', 'active', { timeout: 10_000 });
-
-    for (let q = 1; q <= 4; q += 1) {
-      await expect(runnerPanel).toContainText(`Item ${q}/4`);
-      await scorePrimary(page, 'Alice Chen', 'Purple');
-    }
-    await expect(runnerPanel).toHaveAttribute('data-test-phase', 'active', { timeout: 10_000 });
-    await expect(page.getByTestId('footer-level-pill')).toContainText('M1 L2 · 0D');
-
-    // Jump to final Level 24 and complete its 4 items -> reaches 'endtro' phase -> Finish & Save
+    // Jump to final Q24 and score it -> reaches 'endtro' phase -> Finish & Save
     await page.getByRole('button', { name: 'Toggle learner map drawer' }).click();
     await page.getByTestId('rail-level-btn-24').click();
     await expect(runnerPanel).toHaveAttribute('data-test-phase', 'active', { timeout: 10_000 });
-    await expect(page.getByTestId('footer-level-pill')).toContainText('M8 L24 · 7D');
-    for (let q = 1; q <= 4; q += 1) {
-      await expect(runnerPanel).toContainText(`Item ${q}/4`);
-      await scorePrimary(page, 'Alice Chen', 'Purple');
-    }
+    await expect(page.getByTestId('footer-level-pill')).toContainText('M8 · 7D');
+    await expect(page.getByTestId('footer-question-counter')).toHaveText('Q24/24');
+    await scorePrimary(page, 'Alice Chen', 'Purple');
 
     await expect(runnerPanel).toHaveAttribute('data-test-phase', 'endtro', { timeout: 10_000 });
     await expect(page.getByTestId('test-endtro-card')).toContainText('Test Complete');
@@ -1451,8 +1456,8 @@ test.describe('Chunks Test System (Green / Red / Blue), Permissions & Narration 
     await expect(runnerPanel).toHaveAttribute('data-test-phase', 'active');
 
     // Verify 1:1 Green item content parity & NO speed popover clutter in main canvas
-    await expect(runnerPanel).toContainText('Please arrive early before our morning meeting starts.');
-    await expect(runnerPanel).toContainText('Vui lòng đến sớm trước khi cuộc họp sáng bắt đầu.');
+    await expect(runnerPanel).toContainText('She looked calm and professional at work.');
+    await expect(runnerPanel).toContainText('Cô ấy trông rất bình tĩnh và chuyên nghiệp.');
     await expect(runnerPanel.getByTestId('blue-speed-button')).toHaveCount(0);
 
     // Open mobile drawer -> verify Blue speed slider defaults to 1.5x and adjusts smoothly up to 3.0x
@@ -1482,13 +1487,13 @@ test.describe('Chunks Test System (Green / Red / Blue), Permissions & Narration 
     await runnerPanel.getByRole('button', { name: 'Start Test' }).click();
     await expect(runnerPanel).toHaveAttribute('data-test-phase', 'active');
 
-    // Verify 4 hints on Teacher screen, Hint 2 POS detail badge, and 1.0s pause indicator
+    // Verify 4 hints on Teacher screen (S1-RED-10), Hint 2 POS detail badge, and 1.0s pause indicator
     await expect(page.getByTestId('red-pause-indicator')).toContainText('1.0s (1000ms) pause between hints');
-    await expect(page.getByTestId('red-hint-1')).toContainText('kick off the week');
-    await expect(page.getByTestId('red-hint-2')).toContainText('align');
+    await expect(page.getByTestId('red-hint-1')).toContainText('Experience');
+    await expect(page.getByTestId('red-hint-2')).toContainText('rebuild');
     await expect(page.getByTestId('red-hint-detail-2')).toHaveText('Verb');
-    await expect(page.getByTestId('red-hint-3')).toContainText('so that');
-    await expect(page.getByTestId('red-hint-4')).toContainText('hit the ground running');
+    await expect(page.getByTestId('red-hint-3')).toContainText('although');
+    await expect(page.getByTestId('red-hint-4')).toContainText('breakthrough');
 
     // Extract share URL from the bottom footer bar and open in a second isolated browser context (no teacher auth, no shared localStorage)
     const footerRedShare = page.getByTestId('footer-red-share');
@@ -1513,35 +1518,33 @@ test.describe('Chunks Test System (Green / Red / Blue), Permissions & Narration 
       });
 
       // Verify exact 4 hints + Hint 2 POS detail on student screen
-      await expect(studentPage.getByTestId('secondary-hint-1')).toContainText('kick off the week');
-      await expect(studentPage.getByTestId('secondary-hint-2')).toContainText('align');
+      await expect(studentPage.getByTestId('secondary-hint-1')).toContainText('Experience');
+      await expect(studentPage.getByTestId('secondary-hint-2')).toContainText('rebuild');
       await expect(studentPage.getByTestId('secondary-hint-detail-2')).toHaveText('Verb');
-      await expect(studentPage.getByTestId('secondary-hint-3')).toContainText('so that');
-      await expect(studentPage.getByTestId('secondary-hint-4')).toContainText('hit the ground running');
+      await expect(studentPage.getByTestId('secondary-hint-3')).toContainText('although');
+      await expect(studentPage.getByTestId('secondary-hint-4')).toContainText('breakthrough');
 
       // Verify zero answers, zero translations, and zero teacher color dots/scores exposed
-      await expect(secondaryRoot).not.toContainText('khởi động tuần mới');
+      await expect(secondaryRoot).not.toContainText('Trải nghiệm');
       await expect(secondaryRoot).not.toContainText('Purple');
       await expect(secondaryRoot).not.toContainText('RFC');
       await expect(secondaryRoot).not.toContainText('%c');
       await expect(studentPage.getByLabel(/scoring dock/i)).toHaveCount(0);
 
-      // Advance Teacher from Item 1 -> Item 2 -> verify student companion updates automatically
+      // Advance Teacher from Q10 -> Q11 -> verify student companion updates automatically
       await scorePrimary(page, 'Alice Chen', 'Purple');
-      await expect(runnerPanel).toContainText('Item 2/3');
+      await expect(page.getByTestId('footer-question-counter')).toHaveText('Q11/24');
       await expect(studentPage.getByTestId('secondary-hint-1')).toContainText(
-        'meet a tight deadline',
+        'Campfire',
         { timeout: 10_000 }
       );
-      await expect(studentPage.getByTestId('secondary-hint-detail-2')).toHaveText('Noun');
-      await expect(secondaryRoot).not.toContainText('kịp hạn chót gấp');
+      await expect(studentPage.getByTestId('secondary-hint-detail-2')).toHaveText('Verb');
+      await expect(secondaryRoot).not.toContainText('Lửa trại');
 
-      // Jump to Level 24 and complete its 3 items -> reaches endtro & companion updates to 'completed'
+      // Jump to Q24 and score it -> reaches endtro & companion updates to 'completed'
       await page.getByRole('button', { name: 'Toggle learner map drawer' }).click();
       await page.getByTestId('rail-level-btn-24').click();
       await expect(runnerPanel).toHaveAttribute('data-test-phase', 'active', { timeout: 10_000 });
-      await scorePrimary(page, 'Alice Chen', 'Purple');
-      await scorePrimary(page, 'Alice Chen', 'Purple');
       await scorePrimary(page, 'Alice Chen', 'Purple');
       await expect(runnerPanel).toHaveAttribute('data-test-phase', 'endtro', {
         timeout: 10_000,

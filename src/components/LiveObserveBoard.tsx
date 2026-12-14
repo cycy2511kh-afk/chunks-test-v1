@@ -1544,15 +1544,6 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
         const activeTestLevel =
           currentTestItem?.level ?? session.testLevel ?? 1;
 
-        // In continuous 24-level Test Mode, show only the active level's 3-4 item dots (not all 96)
-        const visibleDotItems: Array<{ qNum: number; label: number }> =
-          isTestMode && totalTestItems > 0 && session.testItems
-            ? session.testItems
-                .map((it, i) => ({ it, qNum: i + 1 }))
-                .filter(({ it }) => it.level === activeTestLevel)
-                .map(({ qNum }, localIdx) => ({ qNum, label: localIdx + 1 }))
-            : dotNumbers.map((qNum) => ({ qNum, label: qNum }));
-
         return (
           <div
             key={student.id}
@@ -1580,7 +1571,7 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                   </div>
                   <div className="font-mono text-[10px] text-slate-400 tabular-nums leading-tight">
                     {isTestMode
-                      ? `L${activeTestLevel} · ${metrics.finalizedCount} scored`
+                      ? `Q${currentQ}/${totalTestItems || 24} · ${metrics.finalizedCount} scored`
                       : `${metrics.finalizedCount}/${maxQ} done`}
                   </div>
                 </div>
@@ -1597,58 +1588,61 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
               </div>
             </div>
 
-            {/* Active Level Item Dots */}
-            <div
-              className="flex flex-wrap gap-1.5"
-              onClick={(e) => e.stopPropagation()}
-            >
-              {visibleDotItems.map(({ qNum, label }) => {
-                const att = getAttemptFor(student.id, qNum);
-                const isCurrent = currentQ === qNum;
-                const isOpen = att?.status === 'probe_open';
-                const meta = att ? SPECTRUM_META[att.effectiveColor] : null;
-                const depth = att ? getAttemptChunkDepth(att) : null;
+            {/* Standard Observe Mode: Dynamic Circular Dot Heatmap (hidden in Test Mode where 1..24 grid IS the question map) */}
+            {!isTestMode && (
+              <div
+                data-testid="observe-dot-heatmap"
+                className="flex flex-wrap gap-1.5"
+                onClick={(e) => e.stopPropagation()}
+              >
+                {dotNumbers.map((qNum) => {
+                  const att = getAttemptFor(student.id, qNum);
+                  const isCurrent = currentQ === qNum;
+                  const isOpen = att?.status === 'probe_open';
+                  const meta = att ? SPECTRUM_META[att.effectiveColor] : null;
+                  const depth = att ? getAttemptChunkDepth(att) : null;
 
-                return (
-                  <button
-                    key={qNum}
-                    type="button"
-                    onClick={() => {
-                      jumpToQuestion(student.id, qNum);
-                      if (isDrawer) setMobileRailOpen(false);
-                    }}
-                    title={`${student.name} Q${label}${
-                      meta ? ` · ${meta.label}` : ''
-                    }${depth ? ` (n=${depth})` : ''}`}
-                    className={`h-6 w-6 rounded-full font-mono text-[10px] font-bold flex items-center justify-center tabular-nums transition-transform hover:scale-110 ${
-                      isCurrent
-                        ? 'ring-2 ring-white ring-offset-1 ring-offset-slate-950'
-                        : ''
-                    }`}
-                    style={
-                      att && meta
-                        ? {
-                            backgroundColor: isOpen
-                              ? 'rgba(34, 197, 94, 0.25)'
-                              : meta.hex,
-                            color: isOpen ? '#86efac' : meta.textOnColor,
-                            border: isOpen
-                              ? `1.5px solid ${SPECTRUM_META.green.hex}`
-                              : 'none',
-                          }
-                        : {
-                            backgroundColor: 'rgba(255, 255, 255, 0.08)',
-                            color: '#94a3b8',
-                          }
-                    }
-                  >
-                    {label}
-                  </button>
-                );
-              })}
-            </div>
+                  return (
+                    <button
+                      key={qNum}
+                      type="button"
+                      onClick={() => {
+                        jumpToQuestion(student.id, qNum);
+                        if (isDrawer) setMobileRailOpen(false);
+                      }}
+                      title={`${student.name} Q${qNum}${
+                        meta ? ` · ${meta.label}` : ''
+                      }${depth ? ` (n=${depth})` : ''}`}
+                      className={`h-6 w-6 rounded-full font-mono text-[10px] font-bold flex items-center justify-center tabular-nums transition-transform hover:scale-110 ${
+                        isCurrent
+                          ? 'ring-2 ring-white ring-offset-1 ring-offset-slate-950'
+                          : ''
+                      }`}
+                      style={
+                        att && meta
+                          ? {
+                              backgroundColor: isOpen
+                                ? 'rgba(34, 197, 94, 0.25)'
+                                : meta.hex,
+                              color: isOpen ? '#86efac' : meta.textOnColor,
+                              border: isOpen
+                                ? `1.5px solid ${SPECTRUM_META.green.hex}`
+                                : 'none',
+                            }
+                          : {
+                              backgroundColor: 'rgba(255, 255, 255, 0.08)',
+                              color: '#94a3b8',
+                            }
+                      }
+                    >
+                      {qNum}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
-            {/* Minimal Set 1/2/3 + Compact 8-Dimension (0D–7D) × 3-Level Grid (L1–L24) */}
+            {/* Test Mode: Unified Set 1/2/3 + Colored 1..24 Question Grid Grouped by Dimension (0D–7D) */}
             {isTestMode && idx === 0 && (() => {
               const activeSetId: TestSetId = session.setId ?? 'Set 1';
               return (
@@ -1714,15 +1708,34 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                         </span>
                         <div className="grid grid-cols-3 gap-1 flex-1">
                           {group.levels.map((spec) => {
-                            const selected = activeTestLevel === spec.level;
+                            const matchedIdx =
+                              session.testItems?.findIndex(
+                                (it) => it.level === spec.level
+                              ) ?? -1;
+                            const qNum =
+                              matchedIdx >= 0 ? matchedIdx + 1 : spec.level;
+                            const att = getAttemptFor(student.id, qNum);
+                            const isOpen = att?.status === 'probe_open';
+                            const meta = att
+                              ? SPECTRUM_META[att.effectiveColor]
+                              : null;
+                            const depth = att ? getAttemptChunkDepth(att) : null;
+                            const isCurrent =
+                              currentQ === qNum || activeTestLevel === spec.level;
+
                             return (
                               <button
                                 key={spec.level}
                                 type="button"
                                 data-testid={`rail-level-btn-${spec.level}`}
+                                data-attempt-color={
+                                  att ? att.effectiveColor : ''
+                                }
                                 disabled={isSwitchingLevel}
-                                aria-pressed={selected}
-                                title={`Level ${spec.level} · M${spec.mode} ${spec.dimension} · ${spec.handFlowName} (${spec.flowType})`}
+                                aria-pressed={isCurrent}
+                                title={`Q${spec.level} · M${spec.mode} ${spec.dimension} · ${spec.handFlowName} (${spec.flowType})${
+                                  meta ? ` · ${meta.label}` : ''
+                                }${depth ? ` (n=${depth})` : ''}`}
                                 onClick={() => {
                                   void handleSwitchTestTarget(
                                     activeSetId,
@@ -1730,13 +1743,32 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                                   );
                                   if (isDrawer) setMobileRailOpen(false);
                                 }}
-                                className={`rounded-md border py-0.5 text-center font-mono text-[10px] transition-colors ${
-                                  selected
-                                    ? 'border-indigo-400 bg-indigo-500/35 text-white font-bold'
-                                    : 'border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/10 hover:text-white'
+                                className={`rounded-md py-0.5 text-center font-mono text-[10px] font-bold tabular-nums transition-all ${
+                                  isCurrent
+                                    ? 'ring-2 ring-white ring-offset-1 ring-offset-slate-950'
+                                    : 'hover:brightness-110'
+                                } ${
+                                  !att
+                                    ? 'border border-white/10 bg-white/[0.05] text-slate-300 hover:bg-white/10 hover:text-white'
+                                    : ''
                                 }`}
+                                style={
+                                  att && meta
+                                    ? {
+                                        backgroundColor: isOpen
+                                          ? 'rgba(34, 197, 94, 0.25)'
+                                          : meta.hex,
+                                        color: isOpen
+                                          ? '#86efac'
+                                          : meta.textOnColor,
+                                        border: isOpen
+                                          ? `1.5px solid ${SPECTRUM_META.green.hex}`
+                                          : '1px solid transparent',
+                                      }
+                                    : undefined
+                                }
                               >
-                                L{spec.level}
+                                {spec.level}
                               </button>
                             );
                           })}

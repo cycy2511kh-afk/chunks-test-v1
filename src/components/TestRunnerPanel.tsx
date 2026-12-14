@@ -385,7 +385,8 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
     const activeIdx = Math.max(1, Math.min(totalItems, currentQuestion));
     const firstItem = items[activeIdx - 1];
     if (firstItem) {
-      await playItemByIndex(firstItem, itemOrderInLevel);
+      const spokenOrder = totalInLevel <= 1 ? activeIdx : itemOrderInLevel;
+      await playItemByIndex(firstItem, spokenOrder);
     }
   }, [
     audioMuted,
@@ -400,6 +401,7 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
     phase,
     playItemByIndex,
     sessionOverrides,
+    totalInLevel,
     totalItems,
   ]);
 
@@ -479,14 +481,17 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
 
         const crossedIntoNewLevel = nextItem.level !== prevLvl;
 
-        // Auto-advance when moving forward (or seamlessly crossing Level k -> k+1) and autoAdvance === true
+        // Auto-advance when moving forward (or seamlessly crossing Q_k -> Q_{k+1}) and autoAdvance === true
         if (currentQuestion > prevQ && runnerOptions.autoAdvance) {
           const nextLevelSpec = getTestLevelSpec(nextItem.level);
           const nextLevelItems = items.filter((it) => it.level === nextItem.level);
-          const nextOrderInLevel = Math.max(
-            1,
-            nextLevelItems.findIndex((it) => it.id === nextItem.id) + 1
-          );
+          const nextOrderInLevel =
+            nextLevelItems.length <= 1
+              ? currentQuestion
+              : Math.max(
+                  1,
+                  nextLevelItems.findIndex((it) => it.id === nextItem.id) + 1
+                );
           const timer = window.setTimeout(() => {
             if (!isMountedRef.current) return;
             const runNext = async () => {
@@ -640,10 +645,12 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
           <div className="rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-3 flex flex-wrap items-center justify-between gap-2.5">
             <div className="space-y-0.5 min-w-0">
               <div className="font-display text-sm sm:text-base font-semibold text-white">
-                Ready · Level {level} ({totalInLevel} {totalInLevel === 1 ? 'Item' : 'Items'})
+                {totalInLevel <= 1
+                  ? `Ready · Q${currentQuestion}/${totalItems}`
+                  : `Ready · Level ${level} (${totalInLevel} Items)`}
               </div>
               <p className="text-xs text-slate-400">
-                {levelSpec.handFlowName} ({levelSpec.flowType}) · Press Start Test once for a continuous 24-level run.
+                {levelSpec.handFlowName} ({levelSpec.flowType}) · Press Start Test once to run all {totalItems} questions continuously.
               </p>
             </div>
             <button
@@ -815,16 +822,23 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
             data-testid="footer-level-pill"
             className="rounded-full border border-white/10 bg-white/5 px-2 py-0.5 font-mono text-[10px] text-slate-300 whitespace-nowrap"
           >
-            M{levelSpec.mode} L{level} · {levelSpec.dimension}
+            {totalInLevel <= 1
+              ? `M${levelSpec.mode} · ${levelSpec.dimension}`
+              : `M${levelSpec.mode} L${level} · ${levelSpec.dimension}`}
           </span>
           {phase === 'active' && currentItem && (
-            <span className="font-mono text-[11px] font-semibold text-white whitespace-nowrap">
-              Item {itemOrderInLevel}/{totalInLevel}
+            <span
+              data-testid="footer-question-counter"
+              className="font-mono text-[11px] font-semibold text-white whitespace-nowrap"
+            >
+              {totalInLevel <= 1
+                ? `Q${currentQuestion}/${totalItems}`
+                : `Item ${itemOrderInLevel}/${totalInLevel}`}
             </span>
           )}
           {audioStatus === 'prefix' && (
             <span className="font-mono text-[10px] text-sky-300 whitespace-nowrap">
-              Playing #{itemOrderInLevel}...
+              Playing #{totalInLevel <= 1 ? currentQuestion : itemOrderInLevel}...
             </span>
           )}
           {audioStatus === 'item' && (
@@ -883,7 +897,12 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
             ) : (
               <button
                 type="button"
-                onClick={() => void playItemByIndex(currentItem, itemOrderInLevel)}
+                onClick={() =>
+                  void playItemByIndex(
+                    currentItem,
+                    totalInLevel <= 1 ? currentQuestion : itemOrderInLevel
+                  )
+                }
                 className="inline-flex items-center gap-1 rounded-lg border border-indigo-400/40 bg-indigo-500/20 px-2.5 py-1 text-[10px] font-semibold text-indigo-100 hover:bg-indigo-500/30 whitespace-nowrap"
               >
                 {audioMuted ? (
