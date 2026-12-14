@@ -965,4 +965,158 @@ describe('SupabaseDataStore test system extensions & preview FK safety', () => {
     expect(configs[0].audioUrlEn).toBe(uploaded.publicUrl);
     expect(isNarrationStale(configs[0], 'en')).toBe(false);
   });
+
+  it('falls back to legacy scoring_sessions and scoring_attempts columns when DB migrations are not yet applied', async () => {
+    const sessionSelectCalls: string[] = [];
+    const attemptSelectCalls: string[] = [];
+    const sessionUpserts: Array<Record<string, unknown>> = [];
+    const attemptUpserts: Array<Record<string, unknown>> = [];
+
+    mockSupabaseFrom.mockImplementation((table: string) => {
+      if (table === 'scoring_sessions') {
+        return {
+          select: vi.fn((cols: string) => {
+            sessionSelectCalls.push(cols);
+            const hasExtended = cols.includes('module_key');
+            const chain = {
+              eq: vi.fn(() => chain),
+              order: vi.fn(() => chain),
+              range: vi.fn(async () =>
+                hasExtended
+                  ? {
+                      data: null,
+                      error: {
+                        code: '42703',
+                        message:
+                          'column scoring_sessions.module_key does not exist',
+                      },
+                    }
+                  : {
+                      data: [
+                        {
+                          id: 'ses-legacy-1',
+                          teacher_id: 'teacher-1',
+                          title: 'Legacy Session',
+                          student_ids: ['stu-1'],
+                          started_at: '2026-12-10T00:00:00Z',
+                          finished_at: '2026-12-10T00:10:00Z',
+                        },
+                      ],
+                      error: null,
+                    }
+              ),
+            };
+            return chain;
+          }),
+          upsert: vi.fn(async (payload: Record<string, unknown>) => {
+            sessionUpserts.push(payload);
+            if ('module_key' in payload) {
+              return {
+                error: {
+                  code: 'PGRST204',
+                  message:
+                    "Could not find the 'module_key' column of 'scoring_sessions' in the schema cache",
+                },
+              };
+            }
+            return { error: null };
+          }),
+        };
+      }
+      if (table === 'scoring_attempts') {
+        return {
+          select: vi.fn((cols: string) => {
+            attemptSelectCalls.push(cols);
+            const hasExtended = cols.includes('test_item_id');
+            const chain = {
+              eq: vi.fn(() => chain),
+              order: vi.fn(() => chain),
+              range: vi.fn(async () =>
+                hasExtended
+                  ? {
+                      data: null,
+                      error: {
+                        code: '42703',
+                        message:
+                          'column scoring_attempts.test_item_id does not exist',
+                      },
+                    }
+                  : {
+                      data: [
+                        {
+                          id: 'att-legacy-1',
+                          session_id: 'ses-legacy-1',
+                          teacher_id: 'teacher-1',
+                          student_id: 'stu-1',
+                          question_number: 1,
+                          status: 'finalized',
+                          entered_probe_flow: false,
+                          probe_event_count: 0,
+                          effective_color: 'green',
+                          timestamp: '2026-12-10T00:01:00Z',
+                        },
+                      ],
+                      error: null,
+                    }
+              ),
+            };
+            return chain;
+          }),
+          upsert: vi.fn(async (payload: Record<string, unknown>) => {
+            attemptUpserts.push(payload);
+            if ('test_item_id' in payload) {
+              return {
+                error: {
+                  code: '42703',
+                  message:
+                    'column scoring_attempts.test_item_id does not exist',
+                },
+              };
+            }
+            return { error: null };
+          }),
+        };
+      }
+      throw new Error(`Unexpected table ${table}`);
+    });
+
+    const store = new SupabaseDataStore();
+    const sessions = await store.listSessions('teacher-1');
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0].id).toBe('ses-legacy-1');
+    expect(sessions[0].attempts).toHaveLength(1);
+    expect(sessionSelectCalls).toHaveLength(2);
+    expect(attemptSelectCalls).toHaveLength(2);
+
+    // Subsequent writes reuse the cached legacy fallback without failing
+    await store.saveLiveAttempt(
+      {
+        id: 'ses-preview-2',
+        teacherId: 'teacher-1',
+        title: 'Green Test Preview',
+        studentIds: ['stu-1'],
+        startedAt: '2026-12-14T00:00:00Z',
+        finishedAt: '2026-12-14T00:05:00Z',
+        moduleKey: 'green_test',
+        setId: 'Set 1',
+        testLevel: 1,
+      },
+      {
+        id: 'att-preview-2',
+        sessionId: 'ses-preview-2',
+        studentId: 'stu-1',
+        questionNumber: 1,
+        status: 'finalized',
+        enteredProbeFlow: false,
+        probeEventCount: 0,
+        effectiveColor: 'green',
+        timestamp: '2026-12-14T00:01:00Z',
+        testItemId: '22222222-2222-4222-8222-222222222222',
+      }
+    );
+    expect(sessionUpserts).toHaveLength(1);
+    expect(sessionUpserts[0]).not.toHaveProperty('module_key');
+    expect(attemptUpserts).toHaveLength(1);
+    expect(attemptUpserts[0]).not.toHaveProperty('test_item_id');
+  });
 });

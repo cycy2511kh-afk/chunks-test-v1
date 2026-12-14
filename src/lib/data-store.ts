@@ -520,6 +520,29 @@ function writePreviewNarrationStorage(data: PreviewNarrationStorage): void {
   }
 }
 
+function isMissingColumnError(
+  error: { message?: string; code?: string } | null | undefined
+): boolean {
+  if (!error) return false;
+  const code = typeof error.code === 'string' ? error.code : '';
+  if (code === '42703' || code === 'PGRST204') return true;
+  const msg =
+    typeof error.message === 'string' ? error.message.toLowerCase() : '';
+  return (
+    (msg.includes('column') && msg.includes('does not exist')) ||
+    (msg.includes('could not find the') && msg.includes('schema cache'))
+  );
+}
+
+const LEGACY_SESSION_COLUMNS =
+  'id, teacher_id, title, student_ids, started_at, finished_at';
+const EXTENDED_SESSION_COLUMNS =
+  'id, teacher_id, title, student_ids, started_at, finished_at, module_key, set_id, package_id, test_level, playback_speed';
+const LEGACY_ATTEMPT_COLUMNS =
+  'id, session_id, teacher_id, student_id, question_number, status, entered_probe_flow, probe_event_count, effective_color, timestamp';
+const EXTENDED_ATTEMPT_COLUMNS =
+  'id, session_id, teacher_id, student_id, question_number, status, entered_probe_flow, probe_event_count, effective_color, timestamp, test_item_id';
+
 function throwIfError(
   error: { message: string; code?: string; status?: number } | null
 ): void {
@@ -535,6 +558,8 @@ export class SupabaseDataStore implements DataStore {
   private sessionQueues = new Map<string, Promise<void>>();
   private createdLiveSessions = new Set<string>();
   private previewNarrationMemory: PreviewNarrationStorage | null = null;
+  private supportsExtendedSessionColumns = true;
+  private supportsExtendedAttemptColumns = true;
 
   private getPreviewNarrationState(): PreviewNarrationStorage {
     if (!this.previewNarrationMemory) {
@@ -961,20 +986,32 @@ export class SupabaseDataStore implements DataStore {
     const fetchAllSessions = async (): Promise<SessionRow[]> => {
       const rows: SessionRow[] = [];
       for (let from = 0; ; from += PAGE_SIZE) {
-        let query = supabase
-          .from('scoring_sessions')
-          .select(
-            'id, teacher_id, title, student_ids, started_at, finished_at, module_key, set_id, package_id, test_level, playback_speed'
-          );
-        if (teacherId) {
-          query = query.eq('teacher_id', teacherId);
+        const runQuery = async (columns: string) => {
+          let query = supabase.from('scoring_sessions').select(columns);
+          if (teacherId) {
+            query = query.eq('teacher_id', teacherId);
+          }
+          return query
+            .order('started_at', { ascending: false })
+            .order('id', { ascending: true })
+            .range(from, from + PAGE_SIZE - 1);
+        };
+
+        let { data, error } = await runQuery(
+          this.supportsExtendedSessionColumns
+            ? EXTENDED_SESSION_COLUMNS
+            : LEGACY_SESSION_COLUMNS
+        );
+        if (
+          error &&
+          this.supportsExtendedSessionColumns &&
+          isMissingColumnError(error)
+        ) {
+          this.supportsExtendedSessionColumns = false;
+          ({ data, error } = await runQuery(LEGACY_SESSION_COLUMNS));
         }
-        const { data, error } = await query
-          .order('started_at', { ascending: false })
-          .order('id', { ascending: true })
-          .range(from, from + PAGE_SIZE - 1);
         throwIfError(error);
-        const batch = (data ?? []) as SessionRow[];
+        const batch = (data ?? []) as unknown as SessionRow[];
         rows.push(...batch);
         if (batch.length < PAGE_SIZE) break;
       }
@@ -984,21 +1021,33 @@ export class SupabaseDataStore implements DataStore {
     const fetchAllAttempts = async (): Promise<AttemptRow[]> => {
       const rows: AttemptRow[] = [];
       for (let from = 0; ; from += PAGE_SIZE) {
-        let query = supabase
-          .from('scoring_attempts')
-          .select(
-            'id, session_id, teacher_id, student_id, question_number, status, entered_probe_flow, probe_event_count, effective_color, timestamp, test_item_id'
-          );
-        if (teacherId) {
-          query = query.eq('teacher_id', teacherId);
+        const runQuery = async (columns: string) => {
+          let query = supabase.from('scoring_attempts').select(columns);
+          if (teacherId) {
+            query = query.eq('teacher_id', teacherId);
+          }
+          return query
+            .order('timestamp', { ascending: true })
+            .order('question_number', { ascending: true })
+            .order('id', { ascending: true })
+            .range(from, from + PAGE_SIZE - 1);
+        };
+
+        let { data, error } = await runQuery(
+          this.supportsExtendedAttemptColumns
+            ? EXTENDED_ATTEMPT_COLUMNS
+            : LEGACY_ATTEMPT_COLUMNS
+        );
+        if (
+          error &&
+          this.supportsExtendedAttemptColumns &&
+          isMissingColumnError(error)
+        ) {
+          this.supportsExtendedAttemptColumns = false;
+          ({ data, error } = await runQuery(LEGACY_ATTEMPT_COLUMNS));
         }
-        const { data, error } = await query
-          .order('timestamp', { ascending: true })
-          .order('question_number', { ascending: true })
-          .order('id', { ascending: true })
-          .range(from, from + PAGE_SIZE - 1);
         throwIfError(error);
-        const batch = (data ?? []) as AttemptRow[];
+        const batch = (data ?? []) as unknown as AttemptRow[];
         rows.push(...batch);
         if (batch.length < PAGE_SIZE) break;
       }
@@ -1039,7 +1088,8 @@ export class SupabaseDataStore implements DataStore {
 
   private buildSessionUpsertPayload(
     sessionMeta: Omit<ObserveSession, 'attempts'>,
-    finishedAt: string
+    finishedAt: string,
+    legacyOnly = !this.supportsExtendedSessionColumns
   ): Record<string, unknown> {
     const payload: Record<string, unknown> = {
       id: sessionMeta.id,
@@ -1050,7 +1100,7 @@ export class SupabaseDataStore implements DataStore {
       finished_at: finishedAt,
     };
 
-    if (sessionMeta.moduleKey) {
+    if (!legacyOnly && sessionMeta.moduleKey) {
       payload.module_key = sessionMeta.moduleKey;
       if (sessionMeta.setId) {
         payload.set_id = sessionMeta.setId;
@@ -1077,7 +1127,8 @@ export class SupabaseDataStore implements DataStore {
       ObserveSession,
       'id' | 'teacherId' | 'packageId' | 'isPreviewFallback'
     >,
-    attempt: Attempt
+    attempt: Attempt,
+    legacyOnly = !this.supportsExtendedAttemptColumns
   ): Record<string, unknown> {
     const isPreview =
       sessionMeta.isPreviewFallback === true ||
@@ -1096,11 +1147,73 @@ export class SupabaseDataStore implements DataStore {
       timestamp: attempt.timestamp,
     };
 
-    if (attempt.testItemId && !isPreview) {
+    if (!legacyOnly && attempt.testItemId && !isPreview) {
       payload.test_item_id = attempt.testItemId;
     }
 
     return payload;
+  }
+
+  private async upsertSessionRowWithFallback(
+    sessionMeta: Omit<ObserveSession, 'attempts'>,
+    finishedAt: string
+  ) {
+    let { error } = await supabase
+      .from('scoring_sessions')
+      .upsert(this.buildSessionUpsertPayload(sessionMeta, finishedAt), {
+        onConflict: 'id',
+      });
+
+    if (
+      error &&
+      this.supportsExtendedSessionColumns &&
+      isMissingColumnError(error)
+    ) {
+      this.supportsExtendedSessionColumns = false;
+      ({ error } = await supabase
+        .from('scoring_sessions')
+        .upsert(this.buildSessionUpsertPayload(sessionMeta, finishedAt, true), {
+          onConflict: 'id',
+        }));
+    }
+
+    return error;
+  }
+
+  private async upsertAttemptRowsWithFallback(
+    sessionMeta: Pick<
+      ObserveSession,
+      'id' | 'teacherId' | 'packageId' | 'isPreviewFallback'
+    >,
+    attempts: Attempt | Attempt[]
+  ) {
+    const buildPayload = (legacyOnly: boolean) =>
+      Array.isArray(attempts)
+        ? attempts.map((a) =>
+            this.buildAttemptUpsertPayload(sessionMeta, a, legacyOnly)
+          )
+        : this.buildAttemptUpsertPayload(sessionMeta, attempts, legacyOnly);
+
+    let { error } = await supabase
+      .from('scoring_attempts')
+      .upsert(buildPayload(!this.supportsExtendedAttemptColumns), {
+        onConflict: 'session_id,student_id,question_number',
+      });
+
+    if (
+      error &&
+      this.supportsExtendedAttemptColumns &&
+      isMissingColumnError(error)
+    ) {
+      this.supportsExtendedAttemptColumns = false;
+      ({ error } = await supabase
+        .from('scoring_attempts')
+        .upsert(buildPayload(true), {
+          onConflict: 'session_id,student_id,question_number',
+        }));
+    }
+
+    return error;
   }
 
   async saveLiveAttempt(
@@ -1117,15 +1230,10 @@ export class SupabaseDataStore implements DataStore {
       }
 
       if (!this.createdLiveSessions.has(sessionMeta.id)) {
-        const { error: sessionErr } = await supabase
-          .from('scoring_sessions')
-          .upsert(
-            this.buildSessionUpsertPayload(
-              sessionMeta,
-              new Date().toISOString()
-            ),
-            { onConflict: 'id' }
-          );
+        const sessionErr = await this.upsertSessionRowWithFallback(
+          sessionMeta,
+          new Date().toISOString()
+        );
 
         if (sessionErr) {
           this.createdLiveSessions.delete(sessionMeta.id);
@@ -1134,11 +1242,10 @@ export class SupabaseDataStore implements DataStore {
         this.createdLiveSessions.add(sessionMeta.id);
       }
 
-      const { error: attemptErr } = await supabase
-        .from('scoring_attempts')
-        .upsert(this.buildAttemptUpsertPayload(sessionMeta, attempt), {
-          onConflict: 'session_id,student_id,question_number',
-        });
+      const attemptErr = await this.upsertAttemptRowsWithFallback(
+        sessionMeta,
+        attempt
+      );
 
       if (attemptErr) {
         this.createdLiveSessions.delete(sessionMeta.id);
@@ -1174,11 +1281,10 @@ export class SupabaseDataStore implements DataStore {
 
   async saveSession(session: ObserveSession): Promise<ObserveSession> {
     return this.enqueueSessionOp(session.id, async () => {
-      const { error: sessionErr } = await supabase
-        .from('scoring_sessions')
-        .upsert(this.buildSessionUpsertPayload(session, session.finishedAt), {
-          onConflict: 'id',
-        });
+      const sessionErr = await this.upsertSessionRowWithFallback(
+        session,
+        session.finishedAt
+      );
 
       if (sessionErr) {
         this.createdLiveSessions.delete(session.id);
@@ -1191,15 +1297,10 @@ export class SupabaseDataStore implements DataStore {
       );
 
       if (finalizedAttempts.length > 0) {
-        const attemptRows = finalizedAttempts.map((a) =>
-          this.buildAttemptUpsertPayload(session, a)
+        const attemptsErr = await this.upsertAttemptRowsWithFallback(
+          session,
+          finalizedAttempts
         );
-
-        const { error: attemptsErr } = await supabase
-          .from('scoring_attempts')
-          .upsert(attemptRows, {
-            onConflict: 'session_id,student_id,question_number',
-          });
 
         throwIfError(attemptsErr);
       }
