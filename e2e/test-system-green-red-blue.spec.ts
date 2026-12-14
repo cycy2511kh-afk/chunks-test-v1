@@ -1339,21 +1339,60 @@ test.describe('Chunks Test System (Green / Red / Blue), Permissions & Narration 
     await runnerPanel.getByRole('button', { name: 'Start Test' }).click();
     await expect(runnerPanel).toHaveAttribute('data-test-phase', 'active', { timeout: 10_000 });
 
-    // Viewport fit at 390x844 in active phase + manual-read-direct fallback badge + EN/VI display
+    // Viewport fit at 390x844 in active phase + manual-read-direct fallback badge + EN-first display (Level 1)
     await assertLiveBoardFitsViewport(page);
     await expect(page.getByTestId('manual-read-direct-badge')).toBeVisible();
-    await expect(runnerPanel).toContainText('Please arrive early before our morning meeting starts.');
-    await expect(runnerPanel).toContainText('Vui lòng đến sớm trước khi cuộc họp sáng bắt đầu.');
+    await expect(page.getByTestId('prompt-sentence-card')).toHaveAttribute(
+      'data-prompt-order',
+      'en-first'
+    );
+    await expect(page.getByTestId('prompt-primary-line')).toContainText(
+      'Please arrive early before our morning meeting starts.'
+    );
+    await expect(page.getByTestId('prompt-secondary-line')).toContainText(
+      'Vui lòng đến sớm trước khi cuộc họp sáng bắt đầu.'
+    );
 
-    // Runner option toggles in TestRunnerPanel
+    // Runner option toggles are moved OUT of main canvas into Left Rail / Mobile Drawer
     for (const optName of ['# Prefix', 'Color Sound', 'Auto-Advance']) {
-      await expect(runnerPanel.getByRole('button', { name: optName })).toHaveAttribute(
+      await expect(runnerPanel.getByRole('button', { name: optName })).toHaveCount(0);
+    }
+
+    // Open mobile drawer -> verify runner options, narration cues, and Set/Level switcher (test VI-first on Level 13, then switch back to Level 1)
+    await page.getByRole('button', { name: 'Toggle learner map drawer' }).click();
+    const railSetup = page.getByTestId('test-rail-setup');
+    await expect(railSetup).toBeVisible();
+    for (const optName of ['# Prefix', 'Color Sound', 'Auto-Advance']) {
+      await expect(railSetup.getByRole('button', { name: optName })).toHaveAttribute(
         'aria-pressed',
         'true'
       );
     }
+    await expect(railSetup.getByRole('button', { name: 'Intro', exact: true })).toBeVisible();
+    await expect(railSetup.getByRole('button', { name: 'Session', exact: true })).toBeVisible();
+    await expect(railSetup.getByRole('button', { name: 'Endtro', exact: true })).toBeVisible();
 
-    // Score all 4 Green items -> reaches 'endtro' phase -> Finish & Save
+    // Switch to Level 13 (VI prompt language) via rail switcher and confirm VI-first ordering
+    await railSetup.getByTestId('rail-level-select').selectOption('13');
+    await page.getByRole('button', { name: 'Close learner rail' }).click();
+    await expect(runnerPanel).toHaveAttribute('data-test-phase', 'ready', { timeout: 10_000 });
+    await runnerPanel.getByRole('button', { name: 'Start Test' }).click();
+    await expect(runnerPanel).toHaveAttribute('data-test-phase', 'active', { timeout: 10_000 });
+    await expect(page.getByTestId('prompt-sentence-card')).toHaveAttribute(
+      'data-prompt-order',
+      'vi-first'
+    );
+    await expect(page.getByTestId('prompt-primary-line')).toContainText('VI');
+    await expect(page.getByTestId('prompt-secondary-line')).toContainText('EN');
+
+    // Switch back to Level 1 to finish scoring 4 Green items -> reaches 'endtro' phase -> Finish & Save
+    await page.getByRole('button', { name: 'Toggle learner map drawer' }).click();
+    await page.getByTestId('rail-level-select').selectOption('1');
+    await page.getByRole('button', { name: 'Close learner rail' }).click();
+    await expect(runnerPanel).toHaveAttribute('data-test-phase', 'ready', { timeout: 10_000 });
+    await runnerPanel.getByRole('button', { name: 'Start Test' }).click();
+    await expect(runnerPanel).toHaveAttribute('data-test-phase', 'active', { timeout: 10_000 });
+
     for (let q = 1; q <= 4; q += 1) {
       await expect(runnerPanel).toContainText(`Item ${q}/4`);
       await scorePrimary(page, 'Alice Chen', 'Purple');
@@ -1420,11 +1459,15 @@ test.describe('Chunks Test System (Green / Red / Blue), Permissions & Narration 
     await expect(page.getByTestId('red-hint-3')).toContainText('so that');
     await expect(page.getByTestId('red-hint-4')).toContainText('hit the ground running');
 
-    // Extract share URL and open in a second isolated browser context (no teacher auth, no shared localStorage)
-    const shareHref = await page
+    // Extract share URL from the Left Rail / Mobile Drawer and open in a second isolated browser context (no teacher auth, no shared localStorage)
+    await page.getByRole('button', { name: 'Toggle learner map drawer' }).click();
+    const redCompanionSection = page.getByTestId('rail-red-companion');
+    await expect(redCompanionSection).toBeVisible();
+    const shareHref = await redCompanionSection
       .getByRole('link', { name: 'Open Student Hint Screen' })
       .getAttribute('href');
     expect(shareHref).toMatch(/\/shared\/red\/.+\?token=.+/);
+    await page.getByRole('button', { name: 'Close learner rail' }).click();
 
     const studentContext = await browser.newContext({
       viewport: { width: 390, height: 844 },

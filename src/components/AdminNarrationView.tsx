@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  BookOpen,
   CheckCircle2,
   FileAudio,
   Layers,
   Play,
   Save,
+  SlidersHorizontal,
   Square,
   Upload,
   Volume2,
@@ -15,6 +17,7 @@ import {
   NarrationConfigRecord,
   NarrationTargetType,
   ObserveSession,
+  TestItem,
   TestModuleKey,
   TestPackage,
   TestSetId,
@@ -26,6 +29,10 @@ import {
   sha256Hex,
 } from '../lib/narration-resolver';
 import { TEST_LEVELS_24 } from '../lib/test-catalog-preview';
+import { AdminTestContentTab } from './admin/AdminTestContentTab';
+import { AdminTestRulesTab } from './admin/AdminTestRulesTab';
+
+type AdminManagerTab = 'content' | 'audio' | 'rules';
 
 interface AdminNarrationViewProps {
   sessions: ObserveSession[];
@@ -100,6 +107,7 @@ function formatKeyLabel(
 export const AdminNarrationView: React.FC<AdminNarrationViewProps> = ({
   sessions,
 }) => {
+  const [activeTab, setActiveTab] = useState<AdminManagerTab>('audio');
   const [scopeTab, setScopeTab] = useState<'package' | 'session'>('package');
 
   // Packages state
@@ -108,6 +116,15 @@ export const AdminNarrationView: React.FC<AdminNarrationViewProps> = ({
   const [selectedSetId, setSelectedSetId] = useState<TestSetId>('Set 1');
   const [selectedModuleKey, setSelectedModuleKey] =
     useState<TestModuleKey>('green_test');
+
+  // Package items cache (shared between Content tab and Audio tab readiness strip)
+  const itemsCacheRef = useRef<
+    Map<string, { items: TestItem[]; isPreviewFallback: boolean }>
+  >(new Map());
+  const [packageItems, setPackageItems] = useState<TestItem[]>([]);
+  const [packageItemsPreviewFallback, setPackageItemsPreviewFallback] =
+    useState<boolean>(true);
+  const [loadingPackageItems, setLoadingPackageItems] = useState<boolean>(false);
 
   // Session overrides state
   const testSessions = useMemo(
@@ -220,6 +237,53 @@ export const AdminNarrationView: React.FC<AdminNarrationViewProps> = ({
   const isPackagesPreviewFallback = useMemo(
     () => packages.length > 0 && packages.every((p) => p.isPreviewFallback === true),
     [packages]
+  );
+
+  // Load all 24 levels of items for active Set × Module (cached per package key)
+  useEffect(() => {
+    const cacheKey = `${selectedSetId}:${selectedModuleKey}`;
+    const cached = itemsCacheRef.current.get(cacheKey);
+    if (cached) {
+      setPackageItems(cached.items);
+      setPackageItemsPreviewFallback(cached.isPreviewFallback);
+      setLoadingPackageItems(false);
+      return;
+    }
+
+    let active = true;
+    setLoadingPackageItems(true);
+    Promise.all(
+      TEST_LEVELS_24.map((spec) =>
+        dataStore.listTestItems(selectedModuleKey, selectedSetId, spec.level)
+      )
+    )
+      .then((results) => {
+        if (!active) return;
+        const merged = results.flatMap((r) => r.items);
+        const allPreview = results.every((r) => r.isPreviewFallback);
+        itemsCacheRef.current.set(cacheKey, {
+          items: merged,
+          isPreviewFallback: allPreview,
+        });
+        setPackageItems(merged);
+        setPackageItemsPreviewFallback(allPreview);
+      })
+      .catch(() => {
+        if (!active) return;
+        setPackageItems([]);
+      })
+      .finally(() => {
+        if (active) setLoadingPackageItems(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [selectedModuleKey, selectedSetId]);
+
+  const itemAudioReadyCount = useMemo(
+    () => packageItems.filter((item) => Boolean(item.audioUrl)).length,
+    [packageItems]
   );
 
   const selectedPackage: TestPackage | undefined = useMemo(
@@ -658,47 +722,77 @@ export const AdminNarrationView: React.FC<AdminNarrationViewProps> = ({
   return (
     <div className="flex-1 overflow-y-auto bg-slate-50">
       <div className="max-w-6xl mx-auto space-y-3 px-4 py-4">
-        {/* Header */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+        {/* Top Workspace Header + 3-Section Tabs (Content | Audio | Rules) */}
+        <div className="flex flex-wrap items-center justify-between gap-3 px-1">
           <div>
             <h1 className="font-display text-lg font-bold tracking-tight text-slate-900">
-              Narration &amp; Test Cues
+              Tests &amp; Narration Manager
             </h1>
             <p className="text-xs text-slate-500">
-              Configure two-tier Intro, Session Intro, and Endtro audio cues per
-              package or per session
+              Manage all Green, Red, and Blue test items, narration audio cues,
+              and 24-level scoring rules
             </p>
           </div>
           <div
             role="tablist"
-            aria-label="Narration scope"
+            aria-label="Test management sections"
             className="inline-flex items-center p-0.5 bg-slate-200/70 rounded-xl border border-slate-200"
           >
             <button
               type="button"
               role="tab"
-              aria-selected={scopeTab === 'package'}
-              onClick={() => setScopeTab('package')}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
-                scopeTab === 'package'
+              aria-selected={activeTab === 'content'}
+              onClick={() => {
+                stopPreviewAudio();
+                setActiveTab('content');
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                activeTab === 'content'
                   ? 'bg-white text-red-800 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Package Configs
+              <BookOpen className="w-3.5 h-3.5" />
+              <span>Content</span>
+              {packageItems.length > 0 && (
+                <span className="rounded bg-slate-100 px-1.5 py-0.2 font-mono text-[10px] text-slate-600">
+                  {packageItems.length}
+                </span>
+              )}
             </button>
             <button
               type="button"
               role="tab"
-              aria-selected={scopeTab === 'session'}
-              onClick={() => setScopeTab('session')}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
-                scopeTab === 'session'
+              aria-selected={activeTab === 'audio'}
+              onClick={() => setActiveTab('audio')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                activeTab === 'audio'
                   ? 'bg-white text-red-800 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Session Overrides
+              <Volume2 className="w-3.5 h-3.5" />
+              <span>Audio</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'rules'}
+              onClick={() => {
+                stopPreviewAudio();
+                setActiveTab('rules');
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                activeTab === 'rules'
+                  ? 'bg-white text-red-800 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>Rules</span>
+              <span className="rounded bg-slate-100 px-1.5 py-0.2 font-mono text-[10px] text-slate-600">
+                24L
+              </span>
             </button>
           </div>
         </div>
@@ -717,7 +811,72 @@ export const AdminNarrationView: React.FC<AdminNarrationViewProps> = ({
           </div>
         )}
 
-        {/* Scope Selector Panel */}
+        {/* TAB 1: CONTENT */}
+        {activeTab === 'content' && (
+          <AdminTestContentTab
+            selectedSetId={selectedSetId}
+            onSelectSetId={setSelectedSetId}
+            selectedModuleKey={selectedModuleKey}
+            onSelectModuleKey={setSelectedModuleKey}
+            items={packageItems}
+            loadingItems={loadingPackageItems}
+            isPreviewFallback={packageItemsPreviewFallback}
+            onJumpToAudio={() => setActiveTab('audio')}
+          />
+        )}
+
+        {/* TAB 3: RULES */}
+        {activeTab === 'rules' && <AdminTestRulesTab />}
+
+        {/* TAB 2: AUDIO (Narration Cues + Item Audio Readiness) */}
+        {activeTab === 'audio' && (
+          <div className="space-y-3" data-testid="admin-audio-tab">
+            {/* Audio Subheader + Scope Switcher */}
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+              <div>
+                <h2 className="font-display text-sm font-bold tracking-tight text-slate-900">
+                  Narration &amp; Test Cues
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Configure two-tier Intro, Session Intro, and Endtro audio cues per
+                  package or per session
+                </p>
+              </div>
+              <div
+                role="tablist"
+                aria-label="Narration scope"
+                className="inline-flex items-center p-0.5 bg-slate-200/70 rounded-xl border border-slate-200"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={scopeTab === 'package'}
+                  onClick={() => setScopeTab('package')}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                    scopeTab === 'package'
+                      ? 'bg-white text-red-800 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Package Configs
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={scopeTab === 'session'}
+                  onClick={() => setScopeTab('session')}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                    scopeTab === 'session'
+                      ? 'bg-white text-red-800 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Session Overrides
+                </button>
+              </div>
+            </div>
+
+            {/* Scope Selector Panel */}
         <section className="rounded-xl border border-slate-200/80 bg-white shadow-sm overflow-hidden">
           <div className="min-h-10 px-4 py-2.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
             <h2 className="font-display text-sm font-semibold text-slate-900">
@@ -858,7 +1017,45 @@ export const AdminNarrationView: React.FC<AdminNarrationViewProps> = ({
           </div>
         </section>
 
-        {/* Main Editor Card */}
+            {/* Package Item Audio Coverage Strip */}
+            {scopeTab === 'package' && (
+              <div
+                data-testid="package-audio-coverage"
+                className="rounded-xl border border-slate-200/80 bg-white px-4 py-2.5 shadow-sm flex flex-wrap items-center justify-between gap-2 text-xs"
+              >
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <FileAudio className="w-4 h-4 text-slate-600 shrink-0" />
+                  <span className="font-semibold text-slate-800">
+                    Item Audio Readiness ({selectedSetId} ·{' '}
+                    {TEST_MODULES.find((m) => m.key === selectedModuleKey)?.label}):
+                  </span>
+                  {loadingPackageItems ? (
+                    <span className="text-slate-400">Checking items...</span>
+                  ) : (
+                    <>
+                      <span className="inline-flex items-center rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-emerald-800">
+                        {itemAudioReadyCount} / {packageItems.length} items with audio
+                      </span>
+                      <span className="inline-flex items-center rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-amber-800">
+                        {Math.max(0, packageItems.length - itemAudioReadyCount)} manual-read-direct
+                      </span>
+                    </>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    stopPreviewAudio();
+                    setActiveTab('content');
+                  }}
+                  className="px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[11px] font-semibold text-slate-700 transition-colors"
+                >
+                  Inspect Items in Content →
+                </button>
+              </div>
+            )}
+
+            {/* Main Editor Card */}
         <section className="rounded-xl border border-slate-200/80 bg-white shadow-sm overflow-hidden">
           <div className="min-h-10 px-4 py-2.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -1320,6 +1517,8 @@ export const AdminNarrationView: React.FC<AdminNarrationViewProps> = ({
             </div>
           )}
         </section>
+          </div>
+        )}
       </div>
     </div>
   );

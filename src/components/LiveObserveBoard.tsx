@@ -2,9 +2,14 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   ArrowLeft,
+  Check,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
+  Copy,
+  ExternalLink,
   Flag,
   Keyboard,
   LayoutGrid,
@@ -12,6 +17,8 @@ import {
   Map as MapIcon,
   PanelLeftClose,
   PanelLeftOpen,
+  Play,
+  SlidersHorizontal,
   Volume2,
   VolumeX,
   X,
@@ -19,6 +26,7 @@ import {
 import { MotionConfig, motion } from 'motion/react';
 import {
   Attempt,
+  NarrationTargetType,
   ObserveSession,
   PrimaryColor,
   SpectrumColor,
@@ -45,7 +53,15 @@ import {
 } from '../lib/live-save';
 import { playColorClick } from '../lib/color-audio';
 import { playColorFeedbackCue } from '../lib/test-audio-runner';
-import { clampAudioRate } from '../lib/test-catalog-preview';
+import { dataStore } from '../lib/data-store';
+import {
+  BLUE_SPEED_DEFAULT,
+  buildPreviewPackageId,
+  clampAudioRate,
+  getTestLevelSpec,
+  TEST_LEVELS_24,
+} from '../lib/test-catalog-preview';
+import { createRedScreenShareUrl } from '../lib/red-sync';
 import { ConfettiBurst, ConfettiVariant } from './ConfettiBurst';
 import {
   KeyboardShortcutsModal,
@@ -53,7 +69,10 @@ import {
   QuestionMapModal,
   SessionSummaryModal,
 } from './ObserveModals';
-import { TestRunnerPanel } from './TestRunnerPanel';
+import {
+  ManualNarrationTrigger,
+  TestRunnerPanel,
+} from './TestRunnerPanel';
 
 export interface ActiveLiveSession {
   id: string;
@@ -175,6 +194,26 @@ const PROBE_LIGHTS: Array<{
   },
 ];
 
+const TEST_SETS: TestSetId[] = ['Set 1', 'Set 2', 'Set 3'];
+
+const MODULE_TITLE_LABELS: Record<TestModuleKey, string> = {
+  green_test: 'Green Test',
+  red_test: 'Red Test',
+  blue_test: 'Blue Test',
+};
+
+const TEST_LEVEL_GROUPS = Array.from({ length: 8 }, (_, idx) => {
+  const mode = idx + 1;
+  const levels = TEST_LEVELS_24.filter((spec) => spec.mode === mode);
+  const first = levels[0];
+  return {
+    mode,
+    dimension: first?.dimension ?? `${idx}D`,
+    language: first?.language ?? (mode <= 4 ? 'en' : 'vi'),
+    levels,
+  };
+});
+
 function extractDayLabel(title: string): string {
   const match = title.match(/Day\s+\d+/i);
   if (match) return match[0];
@@ -212,6 +251,18 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [showSummary, setShowSummary] = useState(false);
   const [isDiscarding, setIsDiscarding] = useState(false);
+
+  // Left-rail test setup controls (Set/Dimension/Level switcher, Audio & Narration setup, Red companion link)
+  const [railAudioOpen, setRailAudioOpen] = useState(true);
+  const [isSwitchingLevel, setIsSwitchingLevel] = useState(false);
+  const [switchLevelError, setSwitchLevelError] = useState<string | null>(null);
+  const [manualCueTrigger, setManualCueTrigger] =
+    useState<ManualNarrationTrigger | null>(null);
+  const [manualCueStatus, setManualCueStatus] = useState<{
+    playing: NarrationTargetType | null;
+    text: string | null;
+  }>({ playing: null, text: null });
+  const [shareCopied, setShareCopied] = useState(false);
 
   // Synchronous session & feedback refs so rapid clicks/keystrokes never read stale closures
   const sessionRef = useRef<ActiveLiveSession>(session);
@@ -716,6 +767,128 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
     [onUpdateSession]
   );
 
+  const handleToggleRunnerOption = useCallback(
+    (key: keyof Omit<TestRunnerOptions, 'playbackSpeed'>) => {
+      const current = sessionRef.current;
+      const base: TestRunnerOptions = {
+        includeNumberPrefix: current.runnerOptions?.includeNumberPrefix ?? true,
+        playColorFeedback: current.runnerOptions?.playColorFeedback ?? true,
+        autoAdvance: current.runnerOptions?.autoAdvance ?? true,
+        playbackSpeed: clampAudioRate(
+          current.playbackSpeed ??
+            current.runnerOptions?.playbackSpeed ??
+            BLUE_SPEED_DEFAULT
+        ),
+      };
+      handleUpdateRunnerOptions({
+        ...base,
+        [key]: !base[key],
+      });
+    },
+    [handleUpdateRunnerOptions]
+  );
+
+  const handleSwitchTestTarget = useCallback(
+    async (nextSetId: TestSetId, nextLevel: number) => {
+      const current = sessionRef.current;
+      if (!current.moduleKey) return;
+      if (
+        current.setId === nextSetId &&
+        (current.testLevel ?? 1) === nextLevel
+      ) {
+        return;
+      }
+
+      setIsSwitchingLevel(true);
+      setSwitchLevelError(null);
+      try {
+        const moduleKey = current.moduleKey;
+        const [packages, itemsResult] = await Promise.all([
+          dataStore.listTestPackages(moduleKey).catch(() => []),
+          dataStore.listTestItems(moduleKey, nextSetId, nextLevel),
+        ]);
+        if (!isMountedRef.current) return;
+
+        const matchedPackage = packages.find((p) => p.setId === nextSetId);
+        const packageId =
+          itemsResult.items[0]?.packageId ??
+          matchedPackage?.id ??
+          buildPreviewPackageId(moduleKey, nextSetId);
+        const isPreviewFallback =
+          itemsResult.isPreviewFallback ||
+          matchedPackage?.isPreviewFallback === true;
+
+        const latest = sessionRef.current;
+        const nextCurrentQ: Record<string, number> = {};
+        const nextMaxQ: Record<string, number> = {};
+        const nextTotal = Math.max(1, itemsResult.items.length);
+        for (const sid of latest.studentIds) {
+          nextCurrentQ[sid] = 1;
+          nextMaxQ[sid] = nextTotal;
+        }
+
+        const nextSession: ActiveLiveSession = {
+          ...latest,
+          title: `${MODULE_TITLE_LABELS[moduleKey]} · ${nextSetId} · L${nextLevel}`,
+          setId: nextSetId,
+          packageId,
+          testLevel: nextLevel,
+          testItems: itemsResult.items,
+          isPreviewFallback,
+          currentQuestionByStudent: nextCurrentQ,
+          maxQuestionByStudent: nextMaxQ,
+        };
+        sessionRef.current = nextSession;
+        onUpdateSession(() => nextSession);
+      } catch (err) {
+        if (isMountedRef.current) {
+          setSwitchLevelError(
+            err instanceof Error ? err.message : 'Failed to switch test level.'
+          );
+        }
+      } finally {
+        if (isMountedRef.current) {
+          setIsSwitchingLevel(false);
+        }
+      }
+    },
+    [onUpdateSession]
+  );
+
+  const handleTriggerManualCue = useCallback(
+    (targetType: NarrationTargetType) => {
+      setManualCueTrigger((prev) => ({
+        targetType,
+        seq: (prev?.seq ?? 0) + 1,
+      }));
+    },
+    []
+  );
+
+  const redShareUrl = useMemo(() => {
+    if (session.moduleKey !== 'red_test' || !session.shareToken) return null;
+    const origin =
+      typeof window !== 'undefined'
+        ? window.location.origin
+        : 'https://app.local';
+    return createRedScreenShareUrl(origin, session.id, session.shareToken);
+  }, [session.id, session.moduleKey, session.shareToken]);
+
+  const handleCopyRedShareUrl = useCallback(async () => {
+    if (!redShareUrl) return;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(redShareUrl);
+      }
+      setShareCopied(true);
+      window.setTimeout(() => {
+        if (isMountedRef.current) setShareCopied(false);
+      }, 2000);
+    } catch {
+      setShareCopied(true);
+    }
+  }, [redShareUrl]);
+
   const handlePrimaryScore = useCallback(
     (studentId: string, color: PrimaryColor) => {
       const current = sessionRef.current;
@@ -858,6 +1031,7 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
         target &&
         (target.tagName === 'INPUT' ||
           target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
           target.isContentEditable);
       if (isTyping) return;
 
@@ -1019,7 +1193,7 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
       {isDrawer && (
         <div className="flex items-center justify-between pb-2 border-b border-white/10">
           <span className="font-display text-xs font-semibold text-white">
-            Learner Map
+            {isTestMode ? 'Test Setup & Map' : 'Learner Map'}
           </span>
           <button
             type="button"
@@ -1031,6 +1205,276 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
           </button>
         </div>
       )}
+
+      {/* 1-1 Test Setup Controls (Set/Dimension/Level Switcher, Audio & Narration Setup, Red Companion) */}
+      {isTestMode && (() => {
+        const activeSetId: TestSetId = session.setId ?? 'Set 1';
+        const activeLevel = session.testLevel ?? 1;
+        const activeLevelSpec = getTestLevelSpec(activeLevel);
+        const includeNumberPrefix =
+          session.runnerOptions?.includeNumberPrefix ?? true;
+        const playColorFeedback =
+          session.runnerOptions?.playColorFeedback ?? true;
+        const autoAdvance = session.runnerOptions?.autoAdvance ?? true;
+
+        return (
+          <div
+            data-testid="test-rail-setup"
+            className="space-y-3 pb-3 border-b border-white/10"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Set & Dimension / Level Switcher */}
+            <div
+              data-testid="rail-test-switcher"
+              className="rounded-2xl border border-white/10 bg-white/[0.03] p-2.5 space-y-2"
+            >
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="font-display text-[11px] font-semibold uppercase tracking-wider text-slate-300">
+                  Set &amp; Level
+                </span>
+                {isSwitchingLevel ? (
+                  <Loader2 className="w-3 h-3 animate-spin text-indigo-300" />
+                ) : (
+                  <span className="font-mono text-[10px] text-slate-400">
+                    M{activeLevelSpec.mode} · {activeLevelSpec.dimension} ·{' '}
+                    {activeLevelSpec.language.toUpperCase()}
+                  </span>
+                )}
+              </div>
+
+              <div
+                role="group"
+                aria-label="Switch test set"
+                className="grid grid-cols-3 gap-1"
+              >
+                {TEST_SETS.map((setOption) => {
+                  const selected = activeSetId === setOption;
+                  return (
+                    <button
+                      key={setOption}
+                      type="button"
+                      disabled={isSwitchingLevel}
+                      aria-pressed={selected}
+                      onClick={() =>
+                        void handleSwitchTestTarget(setOption, activeLevel)
+                      }
+                      className={`rounded-lg border px-1.5 py-1 text-[10px] font-semibold transition-colors whitespace-nowrap ${
+                        selected
+                          ? 'border-indigo-400/50 bg-indigo-500/25 text-indigo-100'
+                          : 'border-white/10 bg-white/5 text-slate-400 hover:text-white hover:bg-white/10'
+                      }`}
+                    >
+                      {setOption}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <select
+                data-testid="rail-level-select"
+                aria-label="Switch test level"
+                disabled={isSwitchingLevel}
+                value={activeLevel}
+                onChange={(e) =>
+                  void handleSwitchTestTarget(activeSetId, Number(e.target.value))
+                }
+                className="w-full rounded-lg border border-white/15 bg-slate-900 px-2 py-1.5 text-[11px] text-slate-100 focus:outline-none focus:border-indigo-400"
+              >
+                {TEST_LEVEL_GROUPS.map((group) => (
+                  <optgroup
+                    key={group.mode}
+                    label={`Mode ${group.mode} · ${group.dimension} (${group.language.toUpperCase()})`}
+                  >
+                    {group.levels.map((spec) => (
+                      <option key={spec.level} value={spec.level}>
+                        L{spec.level} · {spec.handFlowName} ({spec.flowType}) · CVR{' '}
+                        {spec.cvrOhm}Ω
+                      </option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+
+              <div className="flex items-center justify-between text-[10px] text-slate-400 font-mono">
+                <span className="truncate">{activeLevelSpec.handFlowName}</span>
+                <span className="shrink-0">
+                  CVR {activeLevelSpec.cvrOhm}Ω · CCI {activeLevelSpec.cciA}A
+                </span>
+              </div>
+
+              {switchLevelError && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-rose-400/40 bg-rose-500/15 px-2 py-1 text-[10px] text-rose-200"
+                >
+                  {switchLevelError}
+                </div>
+              )}
+            </div>
+
+            {/* Collapsible Audio & Narration Setup Panel */}
+            <div
+              data-testid="rail-audio-setup"
+              className="rounded-2xl border border-white/10 bg-white/[0.03] overflow-hidden"
+            >
+              <button
+                type="button"
+                aria-expanded={railAudioOpen}
+                onClick={() => setRailAudioOpen((v) => !v)}
+                className="w-full flex items-center justify-between gap-2 px-2.5 py-2 text-left hover:bg-white/[0.04] transition-colors"
+              >
+                <span className="inline-flex items-center gap-1.5 font-display text-[11px] font-semibold uppercase tracking-wider text-slate-300">
+                  <SlidersHorizontal className="w-3 h-3 text-indigo-300" />
+                  <span>Audio &amp; Narration</span>
+                </span>
+                {railAudioOpen ? (
+                  <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                )}
+              </button>
+
+              {railAudioOpen && (
+                <div className="px-2.5 pb-2.5 pt-1 space-y-2.5 border-t border-white/10">
+                  {/* Manual Narration Cues */}
+                  <div className="space-y-1">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                      Narration Cues
+                    </div>
+                    <div className="grid grid-cols-3 gap-1">
+                      {(
+                        [
+                          { key: 'test_intro', label: 'Intro' },
+                          { key: 'session_intro', label: 'Session' },
+                          { key: 'test_endtro', label: 'Endtro' },
+                        ] as const
+                      ).map((cueBtn) => {
+                        const isPlaying =
+                          manualCueStatus.playing === cueBtn.key;
+                        return (
+                          <button
+                            key={cueBtn.key}
+                            type="button"
+                            onClick={() => handleTriggerManualCue(cueBtn.key)}
+                            className={`inline-flex items-center justify-center gap-1 rounded-lg border px-1.5 py-1 text-[10px] font-semibold transition-colors whitespace-nowrap ${
+                              isPlaying
+                                ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-100'
+                                : 'border-white/10 bg-white/5 text-slate-300 hover:text-white hover:bg-white/10'
+                            }`}
+                          >
+                            {isPlaying ? (
+                              <Loader2 className="w-2.5 h-2.5 animate-spin shrink-0" />
+                            ) : (
+                              <Play className="w-2.5 h-2.5 shrink-0 fill-current" />
+                            )}
+                            <span>{cueBtn.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {manualCueStatus.text && (
+                      <p className="text-[10px] text-slate-400 truncate">
+                        {manualCueStatus.text}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Runner Option Toggles */}
+                  <div className="space-y-1">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                      Runner Options
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      <button
+                        type="button"
+                        aria-pressed={includeNumberPrefix}
+                        onClick={() =>
+                          handleToggleRunnerOption('includeNumberPrefix')
+                        }
+                        className={`rounded-lg border px-2 py-1 text-[10px] font-medium transition-colors whitespace-nowrap ${
+                          includeNumberPrefix
+                            ? 'border-indigo-400/40 bg-indigo-500/20 text-indigo-100'
+                            : 'border-white/10 bg-white/5 text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        # Prefix
+                      </button>
+
+                      <button
+                        type="button"
+                        aria-pressed={playColorFeedback}
+                        onClick={() =>
+                          handleToggleRunnerOption('playColorFeedback')
+                        }
+                        className={`rounded-lg border px-2 py-1 text-[10px] font-medium transition-colors whitespace-nowrap ${
+                          playColorFeedback
+                            ? 'border-indigo-400/40 bg-indigo-500/20 text-indigo-100'
+                            : 'border-white/10 bg-white/5 text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        Color Sound
+                      </button>
+
+                      <button
+                        type="button"
+                        aria-pressed={autoAdvance}
+                        onClick={() => handleToggleRunnerOption('autoAdvance')}
+                        className={`rounded-lg border px-2 py-1 text-[10px] font-medium transition-colors whitespace-nowrap ${
+                          autoAdvance
+                            ? 'border-indigo-400/40 bg-indigo-500/20 text-indigo-100'
+                            : 'border-white/10 bg-white/5 text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        Auto-Advance
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Red Companion Link Setup (Red Test only) */}
+            {session.moduleKey === 'red_test' && redShareUrl && (
+              <div
+                data-testid="rail-red-companion"
+                className="rounded-2xl border border-rose-400/30 bg-rose-500/10 p-2.5 space-y-1.5"
+              >
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-rose-200">
+                  Student Hint Screen
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyRedShareUrl()}
+                    className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg border border-rose-400/40 bg-rose-500/20 px-2 py-1.5 text-[10px] font-semibold text-rose-100 hover:bg-rose-500/30 transition-colors whitespace-nowrap"
+                  >
+                    {shareCopied ? (
+                      <Check className="w-3 h-3 text-emerald-300 shrink-0" />
+                    ) : (
+                      <Copy className="w-3 h-3 shrink-0" />
+                    )}
+                    <span>
+                      {shareCopied
+                        ? 'Link Copied'
+                        : 'Share Student Hint Screen'}
+                    </span>
+                  </button>
+                  <a
+                    href={redShareUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    aria-label="Open Student Hint Screen"
+                    title="Open Student Hint Screen in new tab"
+                    className="inline-flex items-center justify-center rounded-lg border border-white/15 bg-white/10 p-1.5 text-slate-200 hover:text-white hover:bg-white/15 shrink-0"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {selectedStudents.map((student, idx) => {
         const isActive = idx === session.activeStudentIndex;
@@ -1270,9 +1714,10 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
 
         {/* Main Dark Stage */}
         <div className="flex-1 flex min-h-0 overflow-hidden relative">
-          {/* Desktop Collapsible/Resizable Dark Rail (hidden on <640px) */}
-          {!desktopRailCollapsed && (
+          {/* Desktop Collapsible/Resizable Dark Rail (hidden on <640px; unmounted while mobile drawer is open to avoid duplicate controls in DOM) */}
+          {!desktopRailCollapsed && !mobileRailOpen && (
             <aside
+              data-testid="desktop-learner-rail"
               className="hidden sm:flex relative border-r border-white/10 bg-slate-950 flex-col shrink-0 select-none overflow-hidden"
               style={{ width: `${railWidth}px` }}
             >
@@ -1297,6 +1742,7 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
               onClick={() => setMobileRailOpen(false)}
             >
               <aside
+                data-testid="mobile-learner-drawer"
                 className="w-72 max-w-[82vw] h-full bg-slate-950 border-r border-white/15 flex flex-col shadow-2xl"
                 onClick={(e) => e.stopPropagation()}
               >
@@ -1314,7 +1760,9 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
               className={`h-full min-h-0 grid gap-1.5 sm:gap-4 ${
                 isSplit
                   ? 'grid-cols-1 grid-rows-2 md:grid-cols-2 md:grid-rows-1'
-                  : 'grid-cols-1 grid-rows-1 max-w-xl mx-auto'
+                  : isTestMode
+                    ? 'grid-cols-1 grid-rows-1 max-w-5xl mx-auto'
+                    : 'grid-cols-1 grid-rows-1 max-w-xl mx-auto'
               }`}
             >
               {selectedStudents.map((student, idx) => {
@@ -1365,27 +1813,19 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
 
                 const circleSizeClass = isSplit
                   ? 'h-[clamp(3.75rem,7.6dvh,4.35rem)] w-[clamp(3.75rem,7.6dvh,4.35rem)] md:h-[clamp(5.25rem,13.5dvh,7.5rem)] md:w-[clamp(5.25rem,13.5dvh,7.5rem)]'
-                  : isTestMode
-                    ? 'h-[clamp(2.85rem,6.5dvh,4.25rem)] w-[clamp(2.85rem,6.5dvh,4.25rem)] sm:h-[clamp(3.25rem,7.6dvh,4.75rem)] sm:w-[clamp(3.25rem,7.6dvh,4.75rem)]'
-                    : 'h-[clamp(6.75rem,15.5dvh,9rem)] w-[clamp(6.75rem,15.5dvh,9rem)]';
+                  : 'h-[clamp(6.75rem,15.5dvh,9rem)] w-[clamp(6.75rem,15.5dvh,9rem)]';
 
                 const primaryTextClass = isSplit
                   ? 'text-xs md:text-sm lg:text-base'
-                  : isTestMode
-                    ? 'text-xs sm:text-sm'
-                    : 'text-[clamp(1.1rem,2.2dvh,1.45rem)]';
+                  : 'text-[clamp(1.1rem,2.2dvh,1.45rem)]';
 
                 const probeLabelClass = isSplit
                   ? 'text-[11px] md:text-sm lg:text-base'
-                  : isTestMode
-                    ? 'text-xs sm:text-sm'
-                    : 'text-[clamp(1.05rem,2.1dvh,1.4rem)]';
+                  : 'text-[clamp(1.05rem,2.1dvh,1.4rem)]';
 
                 const probeSubClass = isSplit
                   ? 'text-[9px] md:text-[11px]'
-                  : isTestMode
-                    ? 'text-[10px] sm:text-xs'
-                    : 'text-xs sm:text-sm';
+                  : 'text-xs sm:text-sm';
 
                 const pillStyleClass =
                   feedback.phase === 'saved'
@@ -1539,25 +1979,31 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                       </div>
                     </div>
 
-                    {/* Test Runner Prompt Panel (Test Mode only) */}
-                    {isTestMode && idx === 0 && (
-                      <div className="relative z-10 mt-1.5 shrink-0">
-                        <TestRunnerPanel
-                          session={session}
-                          currentQuestion={rawCurrentQ}
-                          audioMuted={audioMuted}
-                          onPlaybackSpeedChange={handlePlaybackSpeedChange}
-                          onFinishAndSave={() => setShowSummary(true)}
-                          onUpdateRunnerOptions={handleUpdateRunnerOptions}
-                        />
-                      </div>
-                    )}
-
-                    {/* 2 & 4. Center: Inline Probe Counter + Step Trail + Vertical Dock */}
+                    {/* 2 & 4. Center Stage: Full-size Observe Dock (+ side-by-side EN-VI Prompt Card on md:+ in Test Mode) */}
                     <div
-                      className="relative z-10 flex-1 min-h-0 flex flex-col items-center justify-center gap-1 sm:gap-2"
+                      className={`relative z-10 flex-1 min-h-0 flex items-center justify-center ${
+                        isTestMode && idx === 0
+                          ? 'flex-col md:flex-row gap-2 md:gap-6 lg:gap-10'
+                          : 'flex-col gap-1 sm:gap-2'
+                      }`}
                       onClick={(e) => e.stopPropagation()}
                     >
+                      {isTestMode && idx === 0 && (
+                        <div className="w-full md:flex-1 md:min-w-0 md:max-w-lg shrink-0 md:shrink">
+                          <TestRunnerPanel
+                            session={session}
+                            currentQuestion={rawCurrentQ}
+                            audioMuted={audioMuted}
+                            onPlaybackSpeedChange={handlePlaybackSpeedChange}
+                            onFinishAndSave={() => setShowSummary(true)}
+                            onUpdateRunnerOptions={handleUpdateRunnerOptions}
+                            manualCueTrigger={manualCueTrigger}
+                            onManualCueStatusChange={setManualCueStatus}
+                          />
+                        </div>
+                      )}
+
+                      <div className="flex flex-col items-center justify-center gap-1 sm:gap-2 shrink-0">
                       {isProbeOpen && currentAttempt && (
                         <div className="flex items-center gap-2 shrink-0">
                           <div className="flex items-baseline gap-1.5">
@@ -1783,6 +2229,7 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                           })}
                         </motion.div>
                       )}
+                      </div>
                     </div>
 
                     {/* 5. Bottom of Dock: Tiny Q1/1 Counter (+ subtle < > in single-student mode) */}

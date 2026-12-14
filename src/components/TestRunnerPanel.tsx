@@ -2,18 +2,16 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Check,
   CheckCircle2,
-  Copy,
-  ExternalLink,
   Gauge,
   Loader2,
   Play,
-  Share2,
   Square,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import {
   NarrationConfigRecord,
+  NarrationTargetType,
   TestItem,
   TestModuleKey,
   TestRunnerOptions,
@@ -34,12 +32,16 @@ import {
 } from '../lib/test-audio-runner';
 import {
   buildRedSecondaryPayload,
-  createRedScreenShareUrl,
   redScreenSyncBridge,
 } from '../lib/red-sync';
 import type { ActiveLiveSession } from './LiveObserveBoard';
 
 export type TestRunnerPhase = 'ready' | 'intro' | 'active' | 'endtro';
+
+export interface ManualNarrationTrigger {
+  targetType: NarrationTargetType;
+  seq: number;
+}
 
 export interface TestRunnerPanelProps {
   session: ActiveLiveSession;
@@ -49,6 +51,11 @@ export interface TestRunnerPanelProps {
   onFinishAndSave: () => void;
   onUpdateRunnerOptions?: (opts: TestRunnerOptions) => void;
   onPhaseChange?: (phase: TestRunnerPhase) => void;
+  manualCueTrigger?: ManualNarrationTrigger | null;
+  onManualCueStatusChange?: (status: {
+    playing: NarrationTargetType | null;
+    text: string | null;
+  }) => void;
 }
 
 const MODULE_BADGES: Record<
@@ -85,8 +92,9 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
   audioMuted,
   onPlaybackSpeedChange,
   onFinishAndSave,
-  onUpdateRunnerOptions,
   onPhaseChange,
+  manualCueTrigger = null,
+  onManualCueStatusChange,
 }) => {
   const moduleKey: TestModuleKey = session.moduleKey ?? 'green_test';
   const items: TestItem[] = session.testItems ?? [];
@@ -112,7 +120,6 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
     'idle' | 'prefix' | 'item' | 'manual-read-direct'
   >('idle');
   const [speedPopoverOpen, setSpeedPopoverOpen] = useState(false);
-  const [shareCopied, setShareCopied] = useState(false);
   const [narrationLoaded, setNarrationLoaded] = useState(false);
   const [packageConfigs, setPackageConfigs] = useState<NarrationConfigRecord[]>(
     []
@@ -126,6 +133,7 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
   const introPlayedRef = useRef(false);
   const endtroPlayedRef = useRef(false);
   const prevQuestionRef = useRef<number>(currentQuestion);
+  const lastManualCueSeqRef = useRef<number>(0);
   const abortRef = useRef<AbortController | null>(null);
   const narrationLoadPromiseRef = useRef<
     Promise<{
@@ -148,7 +156,9 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
     return controller.signal;
   }, [abortActiveAudio]);
 
-  // Reset state on session change + cleanup on unmount
+  const sessionRunKey = `${session.id}:${session.setId ?? ''}:${session.testLevel ?? ''}:${session.packageId ?? ''}`;
+
+  // Reset state on session or level/set change + cleanup on unmount
   useEffect(() => {
     isMountedRef.current = true;
     hasStartedRef.current = false;
@@ -159,14 +169,14 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
     setIntroCueLabel(null);
     setAudioStatus('idle');
     setSpeedPopoverOpen(false);
-    setShareCopied(false);
+    onManualCueStatusChange?.({ playing: null, text: null });
 
     return () => {
       isMountedRef.current = false;
       abortActiveAudio();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session.id]);
+  }, [sessionRunKey]);
 
   // Notify parent on phase changes
   useEffect(() => {
@@ -222,12 +232,69 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
 
   const isMissingAudioUrl = Boolean(currentItem && !currentItem.audioUrl?.trim());
 
-  const shareUrl = useMemo(() => {
-    if (moduleKey !== 'red_test' || !session.shareToken) return null;
-    const origin =
-      typeof window !== 'undefined' ? window.location.origin : 'https://app.local';
-    return createRedScreenShareUrl(origin, session.id, session.shareToken);
-  }, [moduleKey, session.id, session.shareToken]);
+  // Manual narration cue trigger from Left Rail / Drawer (Test Intro, Session Intro, Endtro)
+  useEffect(() => {
+    if (!manualCueTrigger || manualCueTrigger.seq <= 0) return;
+    if (manualCueTrigger.seq === lastManualCueSeqRef.current) return;
+    lastManualCueSeqRef.current = manualCueTrigger.seq;
+
+    const runManualCue = async () => {
+      await unlockBrowserAudio();
+      const signal = createAbortSignal();
+
+      let pkg = packageConfigs;
+      let sess = sessionOverrides;
+      if (!narrationLoaded && narrationLoadPromiseRef.current) {
+        const loaded = await narrationLoadPromiseRef.current;
+        if (signal.aborted || !isMountedRef.current) return;
+        pkg = loaded.pkg;
+        sess = loaded.sess;
+      }
+
+      const cue = resolveNarrationCue({
+        targetType: manualCueTrigger.targetType,
+        mode: levelSpec.mode,
+        level,
+        packageConfigs: pkg,
+        sessionOverrides: sess,
+      });
+
+      const cueLabel = cue.shouldPlay
+        ? cue.text || `${manualCueTrigger.targetType} cue`
+        : `${manualCueTrigger.targetType.replace('_', ' ')} is disabled`;
+
+      onManualCueStatusChange?.({
+        playing: cue.shouldPlay ? manualCueTrigger.targetType : null,
+        text: cueLabel,
+      });
+
+      if (cue.shouldPlay && cue.audioUrl) {
+        await playAudioUrl(cue.audioUrl, {
+          playbackRate: 1.0,
+          audioMuted,
+          signal,
+        });
+      }
+
+      if (!isMountedRef.current || signal.aborted) return;
+      onManualCueStatusChange?.({
+        playing: null,
+        text: cueLabel,
+      });
+    };
+
+    void runManualCue();
+  }, [
+    audioMuted,
+    createAbortSignal,
+    level,
+    levelSpec.mode,
+    manualCueTrigger,
+    narrationLoaded,
+    onManualCueStatusChange,
+    packageConfigs,
+    sessionOverrides,
+  ]);
 
   const playItemByIndex = useCallback(
     async (item: TestItem, itemOrder: number) => {
@@ -484,28 +551,6 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
     totalItems,
   ]);
 
-  const handleToggleOption = (key: keyof Omit<TestRunnerOptions, 'playbackSpeed'>) => {
-    onUpdateRunnerOptions?.({
-      ...runnerOptions,
-      [key]: !runnerOptions[key],
-    });
-  };
-
-  const handleCopyShareUrl = async () => {
-    if (!shareUrl) return;
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(shareUrl);
-      }
-      setShareCopied(true);
-      window.setTimeout(() => {
-        if (isMountedRef.current) setShareCopied(false);
-      }, 2000);
-    } catch {
-      setShareCopied(true);
-    }
-  };
-
   const moduleMeta = MODULE_BADGES[moduleKey];
   const finalizedCount = session.attempts.filter(
     (a) => a.status === 'finalized'
@@ -524,15 +569,25 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
     phase === 'active' &&
     (isMissingAudioUrl || audioStatus === 'manual-read-direct');
 
+  const isViFirst = currentItem?.promptLanguage === 'vi';
+  const primaryLang = isViFirst ? 'VI' : 'EN';
+  const secondaryLang = isViFirst ? 'EN' : 'VI';
+  const primaryText = isViFirst
+    ? currentItem?.sentenceVi
+    : currentItem?.sentenceEn;
+  const secondaryText = isViFirst
+    ? currentItem?.sentenceEn
+    : currentItem?.sentenceVi;
+
   return (
     <div
       data-testid="test-runner-panel"
       data-test-phase={phase}
       data-module-key={moduleKey}
       onClick={(e) => e.stopPropagation()}
-      className="relative z-10 w-full rounded-2xl border border-white/10 bg-slate-900/80 px-3 py-2 sm:px-4 sm:py-2.5 flex flex-col gap-1.5 sm:gap-2 min-h-0 max-h-[34dvh] sm:max-h-[42dvh] overflow-y-auto shrink-0"
+      className="relative z-10 w-full rounded-2xl border border-white/10 bg-slate-900/80 px-3 py-2 sm:px-4 sm:py-3 flex flex-col gap-2 min-h-0 max-h-[16dvh] sm:max-h-[18dvh] md:max-h-[76dvh] overflow-y-auto shrink-0"
     >
-      {/* Top Meta & Runner Controls */}
+      {/* Minimal Status Strip (no runner option toggles or session setup clutter) */}
       <div className="flex flex-wrap items-center justify-between gap-1.5 shrink-0">
         <div className="flex flex-wrap items-center gap-1.5 min-w-0">
           <span
@@ -541,8 +596,7 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
             {moduleMeta.title}
           </span>
           <span className="rounded-full border border-white/10 bg-white/5 px-2 py-0.5 font-mono text-[10px] text-slate-300 whitespace-nowrap">
-            {session.setId ?? 'Set 1'} · M{levelSpec.mode} L{level} ·{' '}
-            {levelSpec.language.toUpperCase()} · CVR {levelSpec.cvrOhm}
+            M{levelSpec.mode} L{level} · {levelSpec.dimension}
           </span>
           {session.isPreviewFallback && (
             <span
@@ -561,96 +615,6 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
             </span>
           )}
         </div>
-
-        {/* Blue Speed Control + Runner Option Toggles */}
-        <div className="flex flex-wrap items-center gap-1 shrink-0">
-          {moduleKey === 'blue_test' && (
-            <div className="relative">
-              <button
-                type="button"
-                data-testid="blue-speed-button"
-                aria-haspopup="menu"
-                aria-expanded={speedPopoverOpen}
-                onClick={() => setSpeedPopoverOpen((v) => !v)}
-                className="inline-flex items-center gap-1 rounded-lg border border-sky-400/40 bg-sky-500/20 px-2 py-0.5 font-mono text-[10px] font-semibold text-sky-100 hover:bg-sky-500/30 transition-colors whitespace-nowrap"
-              >
-                <Gauge className="w-3 h-3" />
-                <span>Playback Speed {activeSpeed.toFixed(activeSpeed % 1 === 0 ? 1 : 2).replace(/\.00$/, '.0')}x</span>
-              </button>
-              {speedPopoverOpen && (
-                <div
-                  role="menu"
-                  aria-label="Playback speed presets"
-                  className="absolute right-0 mt-1 z-30 w-36 rounded-xl border border-white/15 bg-slate-900 p-1 shadow-2xl"
-                >
-                  {BLUE_SPEED_PRESETS.map((preset) => {
-                    const selected = Math.abs(activeSpeed - preset) < 0.01;
-                    const label = `${preset.toFixed(preset % 1 === 0 ? 1 : 2).replace(/\.00$/, '.0')}x`;
-                    return (
-                      <button
-                        key={preset}
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={selected}
-                        onClick={() => {
-                          onPlaybackSpeedChange(clampAudioRate(preset));
-                          setSpeedPopoverOpen(false);
-                        }}
-                        className={`w-full flex items-center justify-between rounded-lg px-2.5 py-1 font-mono text-[11px] transition-colors ${
-                          selected
-                            ? 'bg-sky-500/25 text-sky-100 font-semibold'
-                            : 'text-slate-300 hover:bg-white/10'
-                        }`}
-                      >
-                        <span>{label}</span>
-                        {selected && <Check className="w-3 h-3 text-sky-300" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-
-          <button
-            type="button"
-            aria-pressed={runnerOptions.includeNumberPrefix}
-            onClick={() => handleToggleOption('includeNumberPrefix')}
-            className={`rounded-lg border px-1.5 py-0.5 text-[10px] font-medium transition-colors whitespace-nowrap ${
-              runnerOptions.includeNumberPrefix
-                ? 'border-indigo-400/40 bg-indigo-500/20 text-indigo-100'
-                : 'border-white/10 bg-white/5 text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            # Prefix
-          </button>
-
-          <button
-            type="button"
-            aria-pressed={runnerOptions.playColorFeedback}
-            onClick={() => handleToggleOption('playColorFeedback')}
-            className={`rounded-lg border px-1.5 py-0.5 text-[10px] font-medium transition-colors whitespace-nowrap ${
-              runnerOptions.playColorFeedback
-                ? 'border-indigo-400/40 bg-indigo-500/20 text-indigo-100'
-                : 'border-white/10 bg-white/5 text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            Color Sound
-          </button>
-
-          <button
-            type="button"
-            aria-pressed={runnerOptions.autoAdvance}
-            onClick={() => handleToggleOption('autoAdvance')}
-            className={`rounded-lg border px-1.5 py-0.5 text-[10px] font-medium transition-colors whitespace-nowrap ${
-              runnerOptions.autoAdvance
-                ? 'border-indigo-400/40 bg-indigo-500/20 text-indigo-100'
-                : 'border-white/10 bg-white/5 text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            Auto-Advance
-          </button>
-        </div>
       </div>
 
       {/* Phase: READY */}
@@ -665,20 +629,6 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            {moduleKey === 'red_test' && shareUrl && (
-              <button
-                type="button"
-                onClick={() => void handleCopyShareUrl()}
-                className="inline-flex items-center gap-1 rounded-xl border border-rose-400/40 bg-rose-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-rose-100 hover:bg-rose-500/25 transition-colors whitespace-nowrap"
-              >
-                {shareCopied ? (
-                  <Check className="w-3.5 h-3.5 text-emerald-300" />
-                ) : (
-                  <Share2 className="w-3.5 h-3.5" />
-                )}
-                <span>{shareCopied ? 'Link Copied' : 'Share Student Hint Screen'}</span>
-              </button>
-            )}
             <button
               type="button"
               onClick={() => void handleStartTest()}
@@ -721,15 +671,13 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
 
       {/* Phase: ACTIVE */}
       {phase === 'active' && currentItem && (
-        <div className="space-y-1.5">
-          {/* Item Bar + Audio Play/Stop */}
+        <div className="space-y-2">
+          {/* Minimal Item Bar + Essential Play/Stop + Blue Speed Control */}
           <div className="flex flex-wrap items-center justify-between gap-1.5">
             <div className="flex items-center gap-1.5 font-mono text-[11px] text-slate-300">
               <span className="font-bold text-white">
                 Item {currentQuestion}/{totalItems}
               </span>
-              <span className="text-slate-500">·</span>
-              <span className="text-slate-400">{currentItem.itemUid}</span>
               {audioStatus === 'prefix' && (
                 <span className="text-sky-300">Playing #{currentQuestion}...</span>
               )}
@@ -739,33 +687,60 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
             </div>
 
             <div className="flex items-center gap-1.5">
-              {moduleKey === 'red_test' && shareUrl && (
-                <>
+              {moduleKey === 'blue_test' && (
+                <div className="relative">
                   <button
                     type="button"
-                    onClick={() => void handleCopyShareUrl()}
-                    className="inline-flex items-center gap-1 rounded-lg border border-rose-400/40 bg-rose-500/15 px-2 py-1 text-[10px] font-semibold text-rose-100 hover:bg-rose-500/25 transition-colors whitespace-nowrap"
+                    data-testid="blue-speed-button"
+                    aria-haspopup="menu"
+                    aria-expanded={speedPopoverOpen}
+                    onClick={() => setSpeedPopoverOpen((v) => !v)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-sky-400/40 bg-sky-500/20 px-2 py-1 font-mono text-[10px] font-semibold text-sky-100 hover:bg-sky-500/30 transition-colors whitespace-nowrap"
                   >
-                    {shareCopied ? (
-                      <Check className="w-3 h-3 text-emerald-300" />
-                    ) : (
-                      <Copy className="w-3 h-3" />
-                    )}
+                    <Gauge className="w-3 h-3" />
                     <span>
-                      {shareCopied ? 'Copied!' : 'Share Student Hint Screen'}
+                      Playback Speed{' '}
+                      {activeSpeed
+                        .toFixed(activeSpeed % 1 === 0 ? 1 : 2)
+                        .replace(/\.00$/, '.0')}
+                      x
                     </span>
                   </button>
-                  <a
-                    href={shareUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    aria-label="Open Student Hint Screen"
-                    title="Open Student Hint Screen in new tab"
-                    className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-1.5 py-1 text-[10px] text-slate-300 hover:text-white hover:bg-white/10"
-                  >
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
-                </>
+                  {speedPopoverOpen && (
+                    <div
+                      role="menu"
+                      aria-label="Playback speed presets"
+                      className="absolute right-0 mt-1 z-30 w-36 rounded-xl border border-white/15 bg-slate-900 p-1 shadow-2xl"
+                    >
+                      {BLUE_SPEED_PRESETS.map((preset) => {
+                        const selected = Math.abs(activeSpeed - preset) < 0.01;
+                        const label = `${preset
+                          .toFixed(preset % 1 === 0 ? 1 : 2)
+                          .replace(/\.00$/, '.0')}x`;
+                        return (
+                          <button
+                            key={preset}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={selected}
+                            onClick={() => {
+                              onPlaybackSpeedChange(clampAudioRate(preset));
+                              setSpeedPopoverOpen(false);
+                            }}
+                            className={`w-full flex items-center justify-between rounded-lg px-2.5 py-1 font-mono text-[11px] transition-colors ${
+                              selected
+                                ? 'bg-sky-500/25 text-sky-100 font-semibold'
+                                : 'text-slate-300 hover:bg-white/10'
+                            }`}
+                          >
+                            <span>{label}</span>
+                            {selected && <Check className="w-3 h-3 text-sky-300" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               )}
 
               {audioStatus === 'prefix' || audioStatus === 'item' ? (
@@ -775,7 +750,7 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
                     abortActiveAudio();
                     setAudioStatus('idle');
                   }}
-                  className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/10 px-2 py-1 text-[10px] font-semibold text-white hover:bg-white/15 whitespace-nowrap"
+                  className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/10 px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-white/15 whitespace-nowrap"
                 >
                   <Square className="w-3 h-3 fill-current" />
                   <span>Stop</span>
@@ -784,7 +759,7 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
                 <button
                   type="button"
                   onClick={() => void playItemByIndex(currentItem, currentQuestion)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-indigo-400/40 bg-indigo-500/20 px-2 py-1 text-[10px] font-semibold text-indigo-100 hover:bg-indigo-500/30 whitespace-nowrap"
+                  className="inline-flex items-center gap-1 rounded-lg border border-indigo-400/40 bg-indigo-500/20 px-2.5 py-1 text-[10px] font-semibold text-indigo-100 hover:bg-indigo-500/30 whitespace-nowrap"
                 >
                   {audioMuted ? (
                     <VolumeX className="w-3 h-3" />
@@ -803,38 +778,36 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
             </div>
           )}
 
-          {/* Green / Blue Bilingual Display */}
+          {/* Green / Blue EN-VI Sentence Card (promptLanguage-first ordering) */}
           {(moduleKey === 'green_test' || moduleKey === 'blue_test') && (
-            <div className="rounded-xl border border-white/10 bg-slate-950/70 px-3 py-2 space-y-1">
-              {currentItem.sentenceEn && (
-                <div className="flex items-baseline gap-2">
-                  <span className="rounded bg-white/10 px-1 py-0.5 font-mono text-[9px] font-bold text-slate-300 shrink-0">
-                    EN
+            <div
+              data-testid="prompt-sentence-card"
+              data-prompt-order={isViFirst ? 'vi-first' : 'en-first'}
+              className="rounded-xl border border-white/10 bg-slate-950/75 px-3 py-2.5 sm:px-4 sm:py-3 space-y-1.5"
+            >
+              {primaryText && (
+                <div
+                  data-testid="prompt-primary-line"
+                  className="flex items-baseline gap-2"
+                >
+                  <span className="rounded bg-indigo-500/25 border border-indigo-400/30 px-1.5 py-0.5 font-mono text-[10px] font-bold text-indigo-200 shrink-0">
+                    {primaryLang}
                   </span>
-                  <p
-                    className={`text-xs sm:text-sm font-semibold leading-snug ${
-                      currentItem.promptLanguage === 'en'
-                        ? 'text-white'
-                        : 'text-slate-300'
-                    }`}
-                  >
-                    {currentItem.sentenceEn}
+                  <p className="text-sm sm:text-base font-semibold leading-snug text-white">
+                    {primaryText}
                   </p>
                 </div>
               )}
-              {currentItem.sentenceVi && (
-                <div className="flex items-baseline gap-2">
-                  <span className="rounded bg-white/10 px-1 py-0.5 font-mono text-[9px] font-bold text-slate-300 shrink-0">
-                    VI
+              {secondaryText && (
+                <div
+                  data-testid="prompt-secondary-line"
+                  className="flex items-baseline gap-2"
+                >
+                  <span className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-400 shrink-0">
+                    {secondaryLang}
                   </span>
-                  <p
-                    className={`text-xs sm:text-sm leading-snug ${
-                      currentItem.promptLanguage === 'vi'
-                        ? 'font-semibold text-white'
-                        : 'text-slate-400'
-                    }`}
-                  >
-                    {currentItem.sentenceVi}
+                  <p className="text-xs sm:text-sm leading-snug text-slate-400">
+                    {secondaryText}
                   </p>
                 </div>
               )}
