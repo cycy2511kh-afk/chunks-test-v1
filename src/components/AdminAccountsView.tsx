@@ -9,12 +9,40 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
-import { UserAccount, UserRole } from '../types/scoring';
+import {
+  ModulePermissions,
+  TestModuleKey,
+  UserAccount,
+  UserRole,
+} from '../types/scoring';
 import {
   CreateAccountInput,
   normalizeUsername,
   USERNAME_REGEX,
 } from '../lib/data-store';
+
+const MODULE_TOGGLES: Array<{
+  key: TestModuleKey;
+  label: string;
+  activeClass: string;
+}> = [
+  {
+    key: 'green_test',
+    label: 'Green',
+    activeClass:
+      'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100',
+  },
+  {
+    key: 'red_test',
+    label: 'Red',
+    activeClass: 'border-red-300 bg-red-50 text-red-800 hover:bg-red-100',
+  },
+  {
+    key: 'blue_test',
+    label: 'Blue',
+    activeClass: 'border-sky-300 bg-sky-50 text-sky-800 hover:bg-sky-100',
+  },
+];
 
 interface AdminAccountsViewProps {
   currentUser: UserAccount;
@@ -26,6 +54,10 @@ interface AdminAccountsViewProps {
   onToggleAccountStatus: (
     accountId: string
   ) => Promise<{ ok: true } | { ok: false; error: string }>;
+  onUpdateModulePermissions: (
+    accountId: string,
+    permissions: Partial<ModulePermissions>
+  ) => Promise<{ ok: true; account: UserAccount } | { ok: false; error: string }>;
   onResetPassword: (
     accountId: string,
     newPassword: string
@@ -38,6 +70,7 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
   accountStudentCounts,
   onCreateAccount,
   onToggleAccountStatus,
+  onUpdateModulePermissions,
   onResetPassword,
 }) => {
   const [name, setName] = useState('');
@@ -48,6 +81,7 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
   const [formSuccess, setFormSuccess] = useState<string | null>(null);
   const [isCreating, setIsCreating] = useState(false);
   const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [savingPermIds, setSavingPermIds] = useState<Record<string, boolean>>({});
 
   // Reset Password modal state
   const [resetTarget, setResetTarget] = useState<UserAccount | null>(null);
@@ -127,6 +161,36 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
       }
     } finally {
       setTogglingId(null);
+    }
+  };
+
+  const handleToggleModulePermission = async (
+    acc: UserAccount,
+    key: TestModuleKey,
+    label: string
+  ) => {
+    if (acc.role === 'admin' || savingPermIds[acc.id]) return;
+    setFormError(null);
+    setFormSuccess(null);
+    setSavingPermIds((prev) => ({ ...prev, [acc.id]: true }));
+    const nextEnabled = !(acc.modulePermissions?.[key] === true);
+    try {
+      const res = await onUpdateModulePermissions(acc.id, {
+        [key]: nextEnabled,
+      });
+      if (!res.ok) {
+        setFormError(res.error);
+        return;
+      }
+      setFormSuccess(
+        `${nextEnabled ? 'Enabled' : 'Disabled'} ${label} Test for ${acc.name}.`
+      );
+    } finally {
+      setSavingPermIds((prev) => {
+        const next = { ...prev };
+        delete next[acc.id];
+        return next;
+      });
     }
   };
 
@@ -361,6 +425,7 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
                   <th className="py-2.5 px-3">Role</th>
                   <th className="py-2.5 px-3">Status</th>
                   <th className="py-2.5 px-3 text-right">Students</th>
+                  <th className="py-2.5 px-3">Modules</th>
                   <th className="py-2.5 px-4 text-right">Actions</th>
                 </tr>
               </thead>
@@ -368,7 +433,7 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
                 {filteredAccounts.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={6}
+                      colSpan={7}
                       className="py-8 px-4 text-center text-xs text-slate-400"
                     >
                       No {statusFilter === 'all' ? '' : `${statusFilter} `}accounts found.
@@ -379,6 +444,7 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
                   const isSelf = acc.id === currentUser.id;
                   const studentCount = accountStudentCounts[acc.id] ?? 0;
                   const isToggling = togglingId === acc.id;
+                  const isSavingPerm = savingPermIds[acc.id] === true;
 
                   return (
                     <tr
@@ -429,6 +495,43 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
                       </td>
                       <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700">
                         {studentCount}
+                      </td>
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        {acc.role === 'admin' ? (
+                          <span className="inline-flex items-center rounded-md border border-red-200 bg-red-50 px-2 py-0.5 text-[11px] font-semibold text-red-800">
+                            Full Access (Admin)
+                          </span>
+                        ) : (
+                          <div className="inline-flex items-center gap-1">
+                            {MODULE_TOGGLES.map((mod) => {
+                              const enabled =
+                                acc.modulePermissions?.[mod.key] === true;
+                              return (
+                                <button
+                                  key={mod.key}
+                                  type="button"
+                                  aria-pressed={enabled}
+                                  aria-label={`Toggle ${mod.label} for ${acc.username}`}
+                                  disabled={isSavingPerm}
+                                  onClick={() =>
+                                    void handleToggleModulePermission(
+                                      acc,
+                                      mod.key,
+                                      mod.label
+                                    )
+                                  }
+                                  className={`px-2 py-0.5 rounded-md border text-[11px] font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
+                                    enabled
+                                      ? mod.activeClass
+                                      : 'border-slate-200 bg-slate-50 text-slate-400 hover:bg-slate-100 hover:text-slate-600'
+                                  }`}
+                                >
+                                  {mod.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 px-4 text-right whitespace-nowrap">
                         <div className="inline-flex items-center justify-end gap-1.5">

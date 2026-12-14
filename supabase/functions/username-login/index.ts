@@ -1,6 +1,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import {
   corsHeaders,
+  fetchTeacherModulePermissions,
   getEnv,
   getPublishableKey,
   jsonResponse,
@@ -156,6 +157,11 @@ Deno.serve(async (req: Request) => {
     );
   }
 
+  const modulePermissions =
+    profile.role === "teacher"
+      ? await fetchTeacherModulePermissions(admin, profile.id)
+      : undefined;
+
   return jsonResponse({
     ok: true,
     session: {
@@ -164,6 +170,6 @@ Deno.serve(async (req: Request) => {
       expiresIn: signInData.session.expires_in,
       expiresAt: signInData.session.expires_at,
     },
-    profile: toUserAccount(profile),
+    profile: toUserAccount(profile, modulePermissions),
   });
 });

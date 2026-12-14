@@ -1,12 +1,29 @@
 import {
+  ADMIN_MODULE_PERMISSIONS,
   AccountStatus,
   Attempt,
+  DEFAULT_TEACHER_MODULE_PERMISSIONS,
+  ModulePermissions,
+  NarrationAudioSourceMode,
+  NarrationConfigRecord,
+  NarrationTargetType,
   ObserveSession,
+  RedHintItem,
   Student,
+  TestItem,
+  TestModuleKey,
+  TestPackage,
+  TestSetId,
   UserAccount,
   UserRole,
 } from '../types/scoring';
+import { sha256Hex } from './narration-resolver';
 import { supabase, supabaseAnonKey, supabaseUrl } from './supabase';
+import {
+  buildPreviewTestPackage,
+  getPreviewTestItems,
+  isPreviewPackageId,
+} from './test-catalog-preview';
 
 export type SyncBackendMode = 'supabase';
 
@@ -16,11 +33,76 @@ export function normalizeUsername(raw: string): string {
   return raw.normalize('NFKC').trim().toLowerCase();
 }
 
+export function normalizeModulePermissions(
+  role: UserRole,
+  raw?: Partial<ModulePermissions> | null
+): ModulePermissions {
+  if (role === 'admin') {
+    return { ...ADMIN_MODULE_PERMISSIONS };
+  }
+  return {
+    green_test: raw?.green_test === true,
+    red_test: raw?.red_test === true,
+    blue_test: raw?.blue_test === true,
+  };
+}
+
 export interface CreateAccountInput {
   username: string;
   name: string;
   password: string;
   role: UserRole;
+  modulePermissions?: Partial<ModulePermissions>;
+}
+
+export interface UpsertNarrationConfigInput {
+  packageId: string;
+  targetType: NarrationTargetType;
+  levelOrModeKey: string | null;
+  enabled: boolean;
+  audioSourceMode: NarrationAudioSourceMode;
+  customTextEn: string;
+  customTextVi: string;
+  audioAssetIdEn?: string | null;
+  audioUrlEn?: string | null;
+  assetSha256En?: string | null;
+  audioAssetIdVi?: string | null;
+  audioUrlVi?: string | null;
+  assetSha256Vi?: string | null;
+}
+
+export interface UpsertSessionNarrationOverrideInput {
+  sessionId: string;
+  targetType: NarrationTargetType;
+  levelOrModeKey: string | null;
+  enabled: boolean;
+  audioSourceMode: NarrationAudioSourceMode;
+  customTextEn: string;
+  customTextVi: string;
+  audioAssetIdEn?: string | null;
+  audioUrlEn?: string | null;
+  assetSha256En?: string | null;
+  audioAssetIdVi?: string | null;
+  audioUrlVi?: string | null;
+  assetSha256Vi?: string | null;
+  isPreviewFallback?: boolean;
+}
+
+export interface UploadCustomNarrationAudioInput {
+  fileName: string;
+  mimeType: string;
+  base64Data: string;
+  language: 'en' | 'vi' | 'bilingual';
+  assetKey: string;
+  isPreviewFallback?: boolean;
+}
+
+export interface UploadedNarrationAsset {
+  id: string;
+  assetKey: string;
+  publicUrl: string;
+  language: 'en' | 'vi' | 'bilingual';
+  sourceMode: 'custom_upload';
 }
 
 export interface DataStore {
@@ -34,6 +116,10 @@ export interface DataStore {
   toggleAccountStatus(
     userId: string,
     nextStatus?: AccountStatus
+  ): Promise<UserAccount>;
+  updateModulePermissions(
+    userId: string,
+    permissions: Partial<ModulePermissions>
   ): Promise<UserAccount>;
   resetPassword(userId: string, newPassword: string): Promise<void>;
   listStudents(teacherId?: string): Promise<Student[]>;
@@ -52,11 +138,37 @@ export interface DataStore {
   ): Promise<void>;
   saveSession(session: ObserveSession): Promise<ObserveSession>;
   deleteSession(sessionId: string): Promise<void>;
+  listTestPackages(moduleKey?: TestModuleKey): Promise<TestPackage[]>;
+  listTestItems(
+    moduleKey: TestModuleKey,
+    setId: TestSetId,
+    level: number
+  ): Promise<{ items: TestItem[]; isPreviewFallback: boolean }>;
+  listNarrationConfigs(packageId: string): Promise<NarrationConfigRecord[]>;
+  listSessionNarrationOverrides(
+    sessionId: string
+  ): Promise<NarrationConfigRecord[]>;
+  upsertNarrationConfig(
+    input: UpsertNarrationConfigInput
+  ): Promise<NarrationConfigRecord>;
+  upsertSessionNarrationOverride(
+    input: UpsertSessionNarrationOverrideInput
+  ): Promise<NarrationConfigRecord>;
+  uploadCustomNarrationAudio(
+    input: UploadCustomNarrationAudioInput
+  ): Promise<UploadedNarrationAsset>;
   getAudioMuted(): boolean;
   setAudioMuted(muted: boolean): void;
 }
 
 const AUDIO_MUTED_KEY = 'chunks_scoring_v2_audio_muted';
+const PREVIEW_NARRATION_KEY = 'chunks_preview_narration_v1';
+const ALL_TEST_SETS: TestSetId[] = ['Set 1', 'Set 2', 'Set 3'];
+const ALL_TEST_MODULES: TestModuleKey[] = [
+  'green_test',
+  'red_test',
+  'blue_test',
+];
 
 class AuthInvalidError extends Error {
   readonly status?: number;
@@ -97,11 +209,19 @@ interface ProfileRow {
   created_at: string;
 }
 
+interface TeacherModulePermissionRow {
+  teacher_id?: string;
+  module_key: TestModuleKey;
+  enabled: boolean;
+}
+
 interface StudentRow {
   id: string;
   teacher_id: string;
   name: string;
   created_at: string;
+  course?: string | null;
+  level?: number | null;
 }
 
 interface SessionRow {
@@ -111,6 +231,11 @@ interface SessionRow {
   student_ids: string[] | null;
   started_at: string;
   finished_at: string;
+  module_key?: TestModuleKey | null;
+  set_id?: TestSetId | null;
+  package_id?: string | null;
+  test_level?: number | null;
+  playback_speed?: number | null;
 }
 
 interface AttemptRow {
@@ -124,6 +249,7 @@ interface AttemptRow {
   probe_event_count: number;
   effective_color: Attempt['effectiveColor'];
   timestamp: string;
+  test_item_id?: string | null;
 }
 
 interface AdminStudentCountRow {
@@ -131,7 +257,45 @@ interface AdminStudentCountRow {
   student_count: number | string;
 }
 
-function mapProfile(row: ProfileRow): UserAccount {
+interface TestPackageRow {
+  id: string;
+  set_id: TestSetId;
+  module_key: TestModuleKey;
+  package_version: string;
+  title: string;
+  is_active: boolean;
+}
+
+interface TestItemRow {
+  id: string;
+  package_id: string;
+  set_id: TestSetId;
+  module_key: TestModuleKey;
+  item_uid: string;
+  mode: number;
+  level: number;
+  order_in_level: number;
+  cvr_ohm: 1 | 3 | 5 | 7;
+  cci_a: number;
+  prompt_language: 'en' | 'vi';
+  prompt_text_for_tts: string;
+  sentence_en?: string | null;
+  sentence_vi?: string | null;
+  hint_count?: 1 | 2 | 3 | 4 | null;
+  hints_json?: unknown;
+  pause_between_hints_sec?: number | null;
+  source_green_item_uid?: string | null;
+  audio_asset_id?: string | null;
+  audio_asset?:
+    | { public_url?: string | null }
+    | Array<{ public_url?: string | null }>
+    | null;
+}
+
+function mapProfile(
+  row: ProfileRow,
+  modulePermissions?: Partial<ModulePermissions> | null
+): UserAccount {
   return {
     id: row.id,
     username: row.username,
@@ -139,6 +303,17 @@ function mapProfile(row: ProfileRow): UserAccount {
     role: row.role,
     status: row.status,
     createdAt: row.created_at,
+    modulePermissions: normalizeModulePermissions(row.role, modulePermissions),
+  };
+}
+
+function normalizeUserAccount(account: UserAccount): UserAccount {
+  return {
+    ...account,
+    modulePermissions: normalizeModulePermissions(
+      account.role,
+      account.modulePermissions
+    ),
   };
 }
 
@@ -148,6 +323,8 @@ function mapStudent(row: StudentRow): Student {
     teacherId: row.teacher_id,
     name: row.name,
     createdAt: row.created_at,
+    ...(row.course ? { course: row.course } : {}),
+    ...(typeof row.level === 'number' ? { level: row.level } : {}),
   };
 }
 
@@ -162,7 +339,185 @@ function mapAttempt(row: AttemptRow): Attempt {
     probeEventCount: row.probe_event_count,
     effectiveColor: row.effective_color,
     timestamp: row.timestamp,
+    ...(row.test_item_id ? { testItemId: row.test_item_id } : {}),
   };
+}
+
+function mapHintsJson(raw: unknown): RedHintItem[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const hints: RedHintItem[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const obj = entry as Record<string, unknown>;
+    const rawSlot = Number(obj.slot);
+    const slot = (
+      rawSlot >= 1 && rawSlot <= 4 ? rawSlot : hints.length + 1
+    ) as RedHintItem['slot'];
+    hints.push({
+      slot,
+      category: typeof obj.category === 'string' ? obj.category : 'Chunks',
+      ...(typeof obj.detail === 'string' && obj.detail
+        ? { detail: obj.detail }
+        : {}),
+      text: typeof obj.text === 'string' ? obj.text : '',
+      ...(typeof obj.translation === 'string' && obj.translation
+        ? { translation: obj.translation }
+        : {}),
+    });
+  }
+  return hints.length > 0 ? hints : undefined;
+}
+
+function mapTestItemRow(row: TestItemRow): TestItem {
+  const joinedAsset = Array.isArray(row.audio_asset)
+    ? row.audio_asset[0]
+    : row.audio_asset;
+  const audioUrl = joinedAsset?.public_url ?? undefined;
+
+  return {
+    id: row.id,
+    packageId: row.package_id,
+    setId: row.set_id,
+    moduleKey: row.module_key,
+    itemUid: row.item_uid,
+    mode: Number(row.mode),
+    level: Number(row.level),
+    orderInLevel: Number(row.order_in_level),
+    cvrOhm: Number(row.cvr_ohm) as 1 | 3 | 5 | 7,
+    cciA: Number(row.cci_a),
+    promptLanguage: row.prompt_language,
+    promptTextForTts: row.prompt_text_for_tts,
+    ...(row.sentence_en ? { sentenceEn: row.sentence_en } : {}),
+    ...(row.sentence_vi ? { sentenceVi: row.sentence_vi } : {}),
+    ...(row.hint_count ? { hintCount: row.hint_count } : {}),
+    ...(row.hints_json ? { hints: mapHintsJson(row.hints_json) } : {}),
+    pauseBetweenHintsSec: Number(row.pause_between_hints_sec ?? 0),
+    ...(row.source_green_item_uid
+      ? { sourceGreenItemUid: row.source_green_item_uid }
+      : {}),
+    ...(row.audio_asset_id ? { audioAssetId: row.audio_asset_id } : {}),
+    ...(audioUrl ? { audioUrl } : {}),
+  };
+}
+
+function mapNarrationRecord(
+  raw: Record<string, unknown>,
+  scope: 'package' | 'session'
+): NarrationConfigRecord {
+  const audioEn = (
+    Array.isArray(raw.audio_en) ? raw.audio_en[0] : raw.audio_en
+  ) as { public_url?: string | null; text_sha256?: string | null } | undefined;
+  const audioVi = (
+    Array.isArray(raw.audio_vi) ? raw.audio_vi[0] : raw.audio_vi
+  ) as { public_url?: string | null; text_sha256?: string | null } | undefined;
+
+  return {
+    id: String(raw.id ?? ''),
+    scope:
+      raw.scope === 'package' || raw.scope === 'session' ? raw.scope : scope,
+    ...(typeof raw.packageId === 'string'
+      ? { packageId: raw.packageId }
+      : typeof raw.package_id === 'string'
+        ? { packageId: raw.package_id }
+        : {}),
+    ...(typeof raw.sessionId === 'string'
+      ? { sessionId: raw.sessionId }
+      : typeof raw.session_id === 'string'
+        ? { sessionId: raw.session_id }
+        : {}),
+    targetType: (raw.targetType ??
+      raw.target_type ??
+      'test_intro') as NarrationTargetType,
+    levelOrModeKey:
+      (raw.levelOrModeKey as string | null | undefined) ??
+      (raw.level_or_mode_key as string | null | undefined) ??
+      null,
+    enabled: raw.enabled !== false,
+    audioSourceMode: (raw.audioSourceMode ??
+      raw.audio_source_mode ??
+      'tts') as NarrationAudioSourceMode,
+    customTextEn: String(raw.customTextEn ?? raw.custom_text_en ?? ''),
+    customTextVi: String(raw.customTextVi ?? raw.custom_text_vi ?? ''),
+    audioAssetIdEn:
+      (raw.audioAssetIdEn as string | null | undefined) ??
+      (raw.audio_asset_id_en as string | null | undefined) ??
+      null,
+    audioUrlEn:
+      (raw.audioUrlEn as string | null | undefined) ??
+      audioEn?.public_url ??
+      null,
+    textSha256En:
+      (raw.textSha256En as string | null | undefined) ??
+      (raw.text_sha256_en as string | null | undefined) ??
+      null,
+    assetSha256En:
+      (raw.assetSha256En as string | null | undefined) ??
+      audioEn?.text_sha256 ??
+      null,
+    audioAssetIdVi:
+      (raw.audioAssetIdVi as string | null | undefined) ??
+      (raw.audio_asset_id_vi as string | null | undefined) ??
+      null,
+    audioUrlVi:
+      (raw.audioUrlVi as string | null | undefined) ??
+      audioVi?.public_url ??
+      null,
+    textSha256Vi:
+      (raw.textSha256Vi as string | null | undefined) ??
+      (raw.text_sha256_vi as string | null | undefined) ??
+      null,
+    assetSha256Vi:
+      (raw.assetSha256Vi as string | null | undefined) ??
+      audioVi?.text_sha256 ??
+      null,
+    updatedAt:
+      (raw.updatedAt as string | undefined) ??
+      (raw.updated_at as string | undefined),
+  };
+}
+
+function buildAllPreviewPackages(moduleKey?: TestModuleKey): TestPackage[] {
+  const modules = moduleKey ? [moduleKey] : ALL_TEST_MODULES;
+  const list: TestPackage[] = [];
+  for (const setId of ALL_TEST_SETS) {
+    for (const mod of modules) {
+      list.push(buildPreviewTestPackage(mod, setId));
+    }
+  }
+  return list;
+}
+
+interface PreviewNarrationStorage {
+  packageConfigs: Record<string, NarrationConfigRecord[]>;
+  sessionOverrides: Record<string, NarrationConfigRecord[]>;
+}
+
+function readPreviewNarrationStorage(): PreviewNarrationStorage {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(PREVIEW_NARRATION_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<PreviewNarrationStorage>;
+        return {
+          packageConfigs: parsed.packageConfigs ?? {},
+          sessionOverrides: parsed.sessionOverrides ?? {},
+        };
+      }
+    }
+  } catch {
+    // Ignore storage parse/access errors
+  }
+  return { packageConfigs: {}, sessionOverrides: {} };
+}
+
+function writePreviewNarrationStorage(data: PreviewNarrationStorage): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(PREVIEW_NARRATION_KEY, JSON.stringify(data));
+    }
+  } catch {
+    // Ignore storage write errors
+  }
 }
 
 function throwIfError(
@@ -179,6 +534,19 @@ export class SupabaseDataStore implements DataStore {
   readonly mode: SyncBackendMode = 'supabase';
   private sessionQueues = new Map<string, Promise<void>>();
   private createdLiveSessions = new Set<string>();
+  private previewNarrationMemory: PreviewNarrationStorage | null = null;
+
+  private getPreviewNarrationState(): PreviewNarrationStorage {
+    if (!this.previewNarrationMemory) {
+      this.previewNarrationMemory = readPreviewNarrationStorage();
+    }
+    return this.previewNarrationMemory;
+  }
+
+  private savePreviewNarrationState(next: PreviewNarrationStorage): void {
+    this.previewNarrationMemory = next;
+    writePreviewNarrationStorage(next);
+  }
 
   private enqueueSessionOp<T>(
     sessionId: string,
@@ -205,7 +573,10 @@ export class SupabaseDataStore implements DataStore {
 
     let session = sessionData.session;
     if (!session) {
-      throw new AuthInvalidError('Your session has expired. Please sign in again.', 401);
+      throw new AuthInvalidError(
+        'Your session has expired. Please sign in again.',
+        401
+      );
     }
 
     const expiresAtMs = (session.expires_at ?? 0) * 1000;
@@ -214,7 +585,8 @@ export class SupabaseDataStore implements DataStore {
         await supabase.auth.refreshSession();
       if (refreshErr || !refreshed.session) {
         throw new AuthInvalidError(
-          refreshErr?.message ?? 'Your session has expired. Please sign in again.',
+          refreshErr?.message ??
+            'Your session has expired. Please sign in again.',
           401
         );
       }
@@ -224,11 +596,13 @@ export class SupabaseDataStore implements DataStore {
     return session.access_token;
   }
 
-  private async callAdminAccounts<T extends Record<string, unknown>>(
-    payload: Record<string, unknown>
+  private async callEdgeFunction<T extends Record<string, unknown>>(
+    fnName: 'admin-accounts' | 'admin-narration',
+    payload: Record<string, unknown>,
+    fallbackErrorMessage: string
   ): Promise<T> {
     const token = await this.getValidAccessToken();
-    const res = await fetch(`${supabaseUrl}/functions/v1/admin-accounts`, {
+    const res = await fetch(`${supabaseUrl}/functions/v1/${fnName}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -253,10 +627,66 @@ export class SupabaseDataStore implements DataStore {
     }
 
     if (!res.ok || !body?.ok) {
-      throw new Error(body?.error ?? 'Admin account operation failed.');
+      throw new Error(body?.error ?? fallbackErrorMessage);
     }
 
     return body;
+  }
+
+  private async callAdminAccounts<T extends Record<string, unknown>>(
+    payload: Record<string, unknown>
+  ): Promise<T> {
+    return this.callEdgeFunction<T>(
+      'admin-accounts',
+      payload,
+      'Admin account operation failed.'
+    );
+  }
+
+  private async callAdminNarration<T extends Record<string, unknown>>(
+    payload: Record<string, unknown>
+  ): Promise<T> {
+    return this.callEdgeFunction<T>(
+      'admin-narration',
+      payload,
+      'Admin narration operation failed.'
+    );
+  }
+
+  private async fetchTeacherPermissionsSafely(
+    teacherId?: string
+  ): Promise<Map<string, ModulePermissions>> {
+    const map = new Map<string, ModulePermissions>();
+    try {
+      let query = supabase
+        .from('teacher_module_permissions')
+        .select('teacher_id, module_key, enabled');
+      if (teacherId) {
+        query = query.eq('teacher_id', teacherId);
+      }
+      const { data, error } = await query;
+      if (error || !Array.isArray(data)) {
+        return map;
+      }
+      for (const row of data as TeacherModulePermissionRow[]) {
+        const tid = row.teacher_id ?? teacherId;
+        if (!tid) continue;
+        const current = map.get(tid) ?? {
+          ...DEFAULT_TEACHER_MODULE_PERMISSIONS,
+        };
+        if (
+          row.module_key === 'green_test' ||
+          row.module_key === 'red_test' ||
+          row.module_key === 'blue_test'
+        ) {
+          current[row.module_key] = row.enabled === true;
+        }
+        map.set(tid, current);
+      }
+    } catch {
+      // Fallback safely to default permissions when table/mock is absent
+    }
+    return map;
   }
 
   async restoreSession(): Promise<UserAccount | null> {
@@ -283,7 +713,12 @@ export class SupabaseDataStore implements DataStore {
       return null;
     }
 
-    return mapProfile(profile);
+    if (profile.role === 'admin') {
+      return mapProfile(profile, ADMIN_MODULE_PERMISSIONS);
+    }
+
+    const permsMap = await this.fetchTeacherPermissionsSafely(profile.id);
+    return mapProfile(profile, permsMap.get(profile.id));
   }
 
   async signIn(username: string, password: string): Promise<UserAccount> {
@@ -338,7 +773,7 @@ export class SupabaseDataStore implements DataStore {
       throw new Error(setSessionErr.message);
     }
 
-    return body.profile;
+    return normalizeUserAccount(body.profile);
   }
 
   async signOut(): Promise<void> {
@@ -352,7 +787,15 @@ export class SupabaseDataStore implements DataStore {
       .order('created_at', { ascending: true });
 
     throwIfError(error);
-    return ((data ?? []) as ProfileRow[]).map(mapProfile);
+    const profiles = (data ?? []) as ProfileRow[];
+    const permsMap = await this.fetchTeacherPermissionsSafely();
+
+    return profiles.map((row) =>
+      mapProfile(
+        row,
+        row.role === 'admin' ? ADMIN_MODULE_PERMISSIONS : permsMap.get(row.id)
+      )
+    );
   }
 
   async listAccountStudentCounts(): Promise<Record<string, number>> {
@@ -391,8 +834,11 @@ export class SupabaseDataStore implements DataStore {
       name,
       password,
       role: input.role,
+      ...(input.modulePermissions
+        ? { modulePermissions: input.modulePermissions }
+        : {}),
     });
-    return res.account;
+    return normalizeUserAccount(res.account);
   }
 
   async toggleAccountStatus(
@@ -418,7 +864,19 @@ export class SupabaseDataStore implements DataStore {
       userId,
       status: targetStatus,
     });
-    return res.account;
+    return normalizeUserAccount(res.account);
+  }
+
+  async updateModulePermissions(
+    userId: string,
+    permissions: Partial<ModulePermissions>
+  ): Promise<UserAccount> {
+    const res = await this.callAdminAccounts<{ account: UserAccount }>({
+      action: 'updateModulePermissions',
+      userId,
+      modulePermissions: permissions,
+    });
+    return normalizeUserAccount(res.account);
   }
 
   async resetPassword(userId: string, newPassword: string): Promise<void> {
@@ -505,7 +963,9 @@ export class SupabaseDataStore implements DataStore {
       for (let from = 0; ; from += PAGE_SIZE) {
         let query = supabase
           .from('scoring_sessions')
-          .select('id, teacher_id, title, student_ids, started_at, finished_at');
+          .select(
+            'id, teacher_id, title, student_ids, started_at, finished_at, module_key, set_id, package_id, test_level, playback_speed'
+          );
         if (teacherId) {
           query = query.eq('teacher_id', teacherId);
         }
@@ -527,7 +987,7 @@ export class SupabaseDataStore implements DataStore {
         let query = supabase
           .from('scoring_attempts')
           .select(
-            'id, session_id, teacher_id, student_id, question_number, status, entered_probe_flow, probe_event_count, effective_color, timestamp'
+            'id, session_id, teacher_id, student_id, question_number, status, entered_probe_flow, probe_event_count, effective_color, timestamp, test_item_id'
           );
         if (teacherId) {
           query = query.eq('teacher_id', teacherId);
@@ -565,7 +1025,82 @@ export class SupabaseDataStore implements DataStore {
       startedAt: row.started_at,
       finishedAt: row.finished_at,
       attempts: attemptsBySession.get(row.id) ?? [],
+      ...(row.module_key ? { moduleKey: row.module_key } : {}),
+      ...(row.set_id ? { setId: row.set_id } : {}),
+      ...(row.package_id ? { packageId: row.package_id } : {}),
+      ...(typeof row.test_level === 'number'
+        ? { testLevel: row.test_level }
+        : {}),
+      ...(typeof row.playback_speed === 'number'
+        ? { playbackSpeed: Number(row.playback_speed) }
+        : {}),
     }));
+  }
+
+  private buildSessionUpsertPayload(
+    sessionMeta: Omit<ObserveSession, 'attempts'>,
+    finishedAt: string
+  ): Record<string, unknown> {
+    const payload: Record<string, unknown> = {
+      id: sessionMeta.id,
+      teacher_id: sessionMeta.teacherId,
+      title: sessionMeta.title,
+      student_ids: sessionMeta.studentIds,
+      started_at: sessionMeta.startedAt,
+      finished_at: finishedAt,
+    };
+
+    if (sessionMeta.moduleKey) {
+      payload.module_key = sessionMeta.moduleKey;
+      if (sessionMeta.setId) {
+        payload.set_id = sessionMeta.setId;
+      }
+      if (typeof sessionMeta.testLevel === 'number') {
+        payload.test_level = sessionMeta.testLevel;
+      }
+      if (typeof sessionMeta.playbackSpeed === 'number') {
+        payload.playback_speed = sessionMeta.playbackSpeed;
+      }
+      const isPreview =
+        sessionMeta.isPreviewFallback === true ||
+        isPreviewPackageId(sessionMeta.packageId);
+      if (sessionMeta.packageId && !isPreview) {
+        payload.package_id = sessionMeta.packageId;
+      }
+    }
+
+    return payload;
+  }
+
+  private buildAttemptUpsertPayload(
+    sessionMeta: Pick<
+      ObserveSession,
+      'id' | 'teacherId' | 'packageId' | 'isPreviewFallback'
+    >,
+    attempt: Attempt
+  ): Record<string, unknown> {
+    const isPreview =
+      sessionMeta.isPreviewFallback === true ||
+      isPreviewPackageId(sessionMeta.packageId);
+
+    const payload: Record<string, unknown> = {
+      id: attempt.id,
+      session_id: sessionMeta.id,
+      teacher_id: sessionMeta.teacherId,
+      student_id: attempt.studentId,
+      question_number: attempt.questionNumber,
+      status: attempt.status,
+      entered_probe_flow: attempt.enteredProbeFlow,
+      probe_event_count: Math.max(0, attempt.probeEventCount),
+      effective_color: attempt.effectiveColor,
+      timestamp: attempt.timestamp,
+    };
+
+    if (attempt.testItemId && !isPreview) {
+      payload.test_item_id = attempt.testItemId;
+    }
+
+    return payload;
   }
 
   async saveLiveAttempt(
@@ -585,14 +1120,10 @@ export class SupabaseDataStore implements DataStore {
         const { error: sessionErr } = await supabase
           .from('scoring_sessions')
           .upsert(
-            {
-              id: sessionMeta.id,
-              teacher_id: sessionMeta.teacherId,
-              title: sessionMeta.title,
-              student_ids: sessionMeta.studentIds,
-              started_at: sessionMeta.startedAt,
-              finished_at: new Date().toISOString(),
-            },
+            this.buildSessionUpsertPayload(
+              sessionMeta,
+              new Date().toISOString()
+            ),
             { onConflict: 'id' }
           );
 
@@ -605,21 +1136,9 @@ export class SupabaseDataStore implements DataStore {
 
       const { error: attemptErr } = await supabase
         .from('scoring_attempts')
-        .upsert(
-          {
-            id: attempt.id,
-            session_id: sessionMeta.id,
-            teacher_id: sessionMeta.teacherId,
-            student_id: attempt.studentId,
-            question_number: attempt.questionNumber,
-            status: attempt.status,
-            entered_probe_flow: attempt.enteredProbeFlow,
-            probe_event_count: Math.max(0, attempt.probeEventCount),
-            effective_color: attempt.effectiveColor,
-            timestamp: attempt.timestamp,
-          },
-          { onConflict: 'session_id,student_id,question_number' }
-        );
+        .upsert(this.buildAttemptUpsertPayload(sessionMeta, attempt), {
+          onConflict: 'session_id,student_id,question_number',
+        });
 
       if (attemptErr) {
         this.createdLiveSessions.delete(sessionMeta.id);
@@ -657,17 +1176,9 @@ export class SupabaseDataStore implements DataStore {
     return this.enqueueSessionOp(session.id, async () => {
       const { error: sessionErr } = await supabase
         .from('scoring_sessions')
-        .upsert(
-          {
-            id: session.id,
-            teacher_id: session.teacherId,
-            title: session.title,
-            student_ids: session.studentIds,
-            started_at: session.startedAt,
-            finished_at: session.finishedAt,
-          },
-          { onConflict: 'id' }
-        );
+        .upsert(this.buildSessionUpsertPayload(session, session.finishedAt), {
+          onConflict: 'id',
+        });
 
       if (sessionErr) {
         this.createdLiveSessions.delete(session.id);
@@ -680,18 +1191,9 @@ export class SupabaseDataStore implements DataStore {
       );
 
       if (finalizedAttempts.length > 0) {
-        const attemptRows = finalizedAttempts.map((a) => ({
-          id: a.id,
-          session_id: session.id,
-          teacher_id: session.teacherId,
-          student_id: a.studentId,
-          question_number: a.questionNumber,
-          status: a.status,
-          entered_probe_flow: a.enteredProbeFlow,
-          probe_event_count: Math.max(0, a.probeEventCount),
-          effective_color: a.effectiveColor,
-          timestamp: a.timestamp,
-        }));
+        const attemptRows = finalizedAttempts.map((a) =>
+          this.buildAttemptUpsertPayload(session, a)
+        );
 
         const { error: attemptsErr } = await supabase
           .from('scoring_attempts')
@@ -732,6 +1234,315 @@ export class SupabaseDataStore implements DataStore {
 
       throwIfError(error);
     });
+  }
+
+  async listTestPackages(moduleKey?: TestModuleKey): Promise<TestPackage[]> {
+    try {
+      let query = supabase
+        .from('test_packages')
+        .select('id, set_id, module_key, package_version, title, is_active')
+        .eq('is_active', true);
+
+      if (moduleKey) {
+        query = query.eq('module_key', moduleKey);
+      }
+
+      const { data, error } = await query
+        .order('set_id', { ascending: true })
+        .order('module_key', { ascending: true });
+
+      if (!error && Array.isArray(data) && data.length > 0) {
+        return (data as TestPackageRow[]).map((row) => ({
+          id: row.id,
+          setId: row.set_id,
+          moduleKey: row.module_key,
+          packageVersion: row.package_version,
+          title: row.title,
+          isActive: row.is_active,
+          isPreviewFallback: false,
+        }));
+      }
+    } catch {
+      // Fall through cleanly to local preview fallback
+    }
+
+    return buildAllPreviewPackages(moduleKey);
+  }
+
+  async listTestItems(
+    moduleKey: TestModuleKey,
+    setId: TestSetId,
+    level: number
+  ): Promise<{ items: TestItem[]; isPreviewFallback: boolean }> {
+    try {
+      const { data, error } = await supabase
+        .from('test_items')
+        .select(
+          'id, package_id, set_id, module_key, item_uid, mode, level, order_in_level, cvr_ohm, cci_a, prompt_language, prompt_text_for_tts, sentence_en, sentence_vi, hint_count, hints_json, pause_between_hints_sec, source_green_item_uid, audio_asset_id, audio_asset:test_audio_assets(public_url)'
+        )
+        .eq('module_key', moduleKey)
+        .eq('set_id', setId)
+        .eq('level', level)
+        .eq('approval_status', 'APPROVED')
+        .order('order_in_level', { ascending: true });
+
+      if (!error && Array.isArray(data) && data.length > 0) {
+        return {
+          items: (data as TestItemRow[]).map(mapTestItemRow),
+          isPreviewFallback: false,
+        };
+      }
+    } catch {
+      // Fall through cleanly to local preview fallback
+    }
+
+    return {
+      items: getPreviewTestItems(moduleKey, setId, level),
+      isPreviewFallback: true,
+    };
+  }
+
+  async listNarrationConfigs(
+    packageId: string
+  ): Promise<NarrationConfigRecord[]> {
+    if (isPreviewPackageId(packageId)) {
+      const preview = this.getPreviewNarrationState();
+      return preview.packageConfigs[packageId] ?? [];
+    }
+
+    try {
+      const { data, error } = await supabase
+        .from('test_package_narration_configs')
+        .select(
+          'id, package_id, target_type, level_or_mode_key, enabled, audio_source_mode, custom_text_en, custom_text_vi, audio_asset_id_en, text_sha256_en, audio_asset_id_vi, text_sha256_vi, updated_at, audio_en:test_audio_assets!audio_asset_id_en(public_url, text_sha256), audio_vi:test_audio_assets!audio_asset_id_vi(public_url, text_sha256)'
+        )
+        .eq('package_id', packageId);
+
+      if (!error && Array.isArray(data)) {
+        return data.map((row) =>
+          mapNarrationRecord(row as Record<string, unknown>, 'package')
+        );
+      }
+    } catch {
+      // Fallback below
+    }
+
+    const preview = this.getPreviewNarrationState();
+    return preview.packageConfigs[packageId] ?? [];
+  }
+
+  async listSessionNarrationOverrides(
+    sessionId: string
+  ): Promise<NarrationConfigRecord[]> {
+    if (!sessionId) return [];
+
+    const preview = this.getPreviewNarrationState();
+    const localOverrides = preview.sessionOverrides[sessionId] ?? [];
+
+    if (sessionId.startsWith('preview-')) {
+      return localOverrides;
+    }
+
+    try {
+      const { data, error } = await supabase
+        .from('test_session_narration_overrides')
+        .select(
+          'id, session_id, target_type, level_or_mode_key, enabled, audio_source_mode, custom_text_en, custom_text_vi, audio_asset_id_en, text_sha256_en, audio_asset_id_vi, text_sha256_vi, updated_at, audio_en:test_audio_assets!audio_asset_id_en(public_url, text_sha256), audio_vi:test_audio_assets!audio_asset_id_vi(public_url, text_sha256)'
+        )
+        .eq('session_id', sessionId);
+
+      if (!error && Array.isArray(data)) {
+        const dbRecords = data.map((row) =>
+          mapNarrationRecord(row as Record<string, unknown>, 'session')
+        );
+        return dbRecords.length > 0 ? dbRecords : localOverrides;
+      }
+    } catch {
+      // Fallback to local preview overrides
+    }
+
+    return localOverrides;
+  }
+
+  async upsertNarrationConfig(
+    input: UpsertNarrationConfigInput
+  ): Promise<NarrationConfigRecord> {
+    if (isPreviewPackageId(input.packageId)) {
+      const textEn = input.customTextEn.trim();
+      const textVi = input.customTextVi.trim();
+      const [hashEn, hashVi] = await Promise.all([
+        textEn ? sha256Hex(textEn) : Promise.resolve(null),
+        textVi ? sha256Hex(textVi) : Promise.resolve(null),
+      ]);
+
+      const state = this.getPreviewNarrationState();
+      const list = [...(state.packageConfigs[input.packageId] ?? [])];
+      const normKey = input.levelOrModeKey || null;
+      const idx = list.findIndex(
+        (r) =>
+          r.targetType === input.targetType &&
+          (r.levelOrModeKey || null) === normKey
+      );
+      const record: NarrationConfigRecord = {
+        id:
+          idx >= 0
+            ? list[idx].id
+            : `preview-nc-${input.targetType}-${normKey ?? 'root'}`,
+        scope: 'package',
+        packageId: input.packageId,
+        targetType: input.targetType,
+        levelOrModeKey: normKey,
+        enabled: input.enabled,
+        audioSourceMode: input.audioSourceMode,
+        customTextEn: input.customTextEn,
+        customTextVi: input.customTextVi,
+        audioAssetIdEn: input.audioAssetIdEn ?? null,
+        audioUrlEn: input.audioUrlEn ?? null,
+        textSha256En: hashEn,
+        assetSha256En: input.assetSha256En ?? null,
+        audioAssetIdVi: input.audioAssetIdVi ?? null,
+        audioUrlVi: input.audioUrlVi ?? null,
+        textSha256Vi: hashVi,
+        assetSha256Vi: input.assetSha256Vi ?? null,
+        updatedAt: new Date().toISOString(),
+      };
+      if (idx >= 0) {
+        list[idx] = record;
+      } else {
+        list.push(record);
+      }
+      this.savePreviewNarrationState({
+        ...state,
+        packageConfigs: { ...state.packageConfigs, [input.packageId]: list },
+      });
+      return record;
+    }
+
+    const res = await this.callAdminNarration<{
+      config: Record<string, unknown>;
+    }>({
+      action: 'upsertPackageConfig',
+      packageId: input.packageId,
+      targetType: input.targetType,
+      levelOrModeKey: input.levelOrModeKey,
+      enabled: input.enabled,
+      audioSourceMode: input.audioSourceMode,
+      customTextEn: input.customTextEn,
+      customTextVi: input.customTextVi,
+      audioAssetIdEn: input.audioAssetIdEn ?? null,
+      audioAssetIdVi: input.audioAssetIdVi ?? null,
+    });
+    return mapNarrationRecord(res.config, 'package');
+  }
+
+  async upsertSessionNarrationOverride(
+    input: UpsertSessionNarrationOverrideInput
+  ): Promise<NarrationConfigRecord> {
+    if (input.isPreviewFallback || input.sessionId.startsWith('preview-')) {
+      const textEn = input.customTextEn.trim();
+      const textVi = input.customTextVi.trim();
+      const [hashEn, hashVi] = await Promise.all([
+        textEn ? sha256Hex(textEn) : Promise.resolve(null),
+        textVi ? sha256Hex(textVi) : Promise.resolve(null),
+      ]);
+
+      const state = this.getPreviewNarrationState();
+      const list = [...(state.sessionOverrides[input.sessionId] ?? [])];
+      const normKey = input.levelOrModeKey || null;
+      const idx = list.findIndex(
+        (r) =>
+          r.targetType === input.targetType &&
+          (r.levelOrModeKey || null) === normKey
+      );
+      const record: NarrationConfigRecord = {
+        id:
+          idx >= 0
+            ? list[idx].id
+            : `preview-so-${input.targetType}-${normKey ?? 'root'}`,
+        scope: 'session',
+        sessionId: input.sessionId,
+        targetType: input.targetType,
+        levelOrModeKey: normKey,
+        enabled: input.enabled,
+        audioSourceMode: input.audioSourceMode,
+        customTextEn: input.customTextEn,
+        customTextVi: input.customTextVi,
+        audioAssetIdEn: input.audioAssetIdEn ?? null,
+        audioUrlEn: input.audioUrlEn ?? null,
+        textSha256En: hashEn,
+        assetSha256En: input.assetSha256En ?? null,
+        audioAssetIdVi: input.audioAssetIdVi ?? null,
+        audioUrlVi: input.audioUrlVi ?? null,
+        textSha256Vi: hashVi,
+        assetSha256Vi: input.assetSha256Vi ?? null,
+        updatedAt: new Date().toISOString(),
+      };
+      if (idx >= 0) {
+        list[idx] = record;
+      } else {
+        list.push(record);
+      }
+      this.savePreviewNarrationState({
+        ...state,
+        sessionOverrides: {
+          ...state.sessionOverrides,
+          [input.sessionId]: list,
+        },
+      });
+      return record;
+    }
+
+    const res = await this.callAdminNarration<{
+      override: Record<string, unknown>;
+    }>({
+      action: 'upsertSessionOverride',
+      sessionId: input.sessionId,
+      targetType: input.targetType,
+      levelOrModeKey: input.levelOrModeKey,
+      enabled: input.enabled,
+      audioSourceMode: input.audioSourceMode,
+      customTextEn: input.customTextEn,
+      customTextVi: input.customTextVi,
+      audioAssetIdEn: input.audioAssetIdEn ?? null,
+      audioAssetIdVi: input.audioAssetIdVi ?? null,
+    });
+    return mapNarrationRecord(res.override, 'session');
+  }
+
+  async uploadCustomNarrationAudio(
+    input: UploadCustomNarrationAudioInput
+  ): Promise<UploadedNarrationAsset> {
+    if (input.isPreviewFallback) {
+      const safeMime = input.mimeType || 'audio/mpeg';
+      const cleanKey = input.assetKey.replace(/[^a-zA-Z0-9._-]/g, '-');
+      return {
+        id: `preview-asset-${Date.now()}-${cleanKey}`,
+        assetKey: cleanKey,
+        publicUrl: `data:${safeMime};base64,${input.base64Data}`,
+        language: input.language,
+        sourceMode: 'custom_upload',
+      };
+    }
+
+    const res = await this.callAdminNarration<{
+      asset: Record<string, unknown>;
+    }>({
+      action: 'uploadCustomAudio',
+      fileName: input.fileName,
+      mimeType: input.mimeType,
+      base64Data: input.base64Data,
+      language: input.language,
+      assetKey: input.assetKey,
+    });
+
+    const asset = res.asset ?? {};
+    return {
+      id: String(asset.id ?? ''),
+      assetKey: String(asset.assetKey ?? asset.asset_key ?? input.assetKey),
+      publicUrl: String(asset.publicUrl ?? asset.public_url ?? ''),
+      language: (asset.language ?? input.language) as 'en' | 'vi' | 'bilingual',
+      sourceMode: 'custom_upload',
+    };
   }
 
   getAudioMuted(): boolean {

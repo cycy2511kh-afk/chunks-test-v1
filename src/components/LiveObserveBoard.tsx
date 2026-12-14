@@ -23,6 +23,10 @@ import {
   PrimaryColor,
   SpectrumColor,
   Student,
+  TestItem,
+  TestModuleKey,
+  TestRunnerOptions,
+  TestSetId,
 } from '../types/scoring';
 import {
   computeMetrics,
@@ -40,6 +44,8 @@ import {
   StudentSaveFeedback,
 } from '../lib/live-save';
 import { playColorClick } from '../lib/color-audio';
+import { playColorFeedbackCue } from '../lib/test-audio-runner';
+import { clampAudioRate } from '../lib/test-catalog-preview';
 import { ConfettiBurst, ConfettiVariant } from './ConfettiBurst';
 import {
   KeyboardShortcutsModal,
@@ -47,6 +53,7 @@ import {
   QuestionMapModal,
   SessionSummaryModal,
 } from './ObserveModals';
+import { TestRunnerPanel } from './TestRunnerPanel';
 
 export interface ActiveLiveSession {
   id: string;
@@ -58,6 +65,15 @@ export interface ActiveLiveSession {
   activeStudentIndex: number;
   currentQuestionByStudent: Record<string, number>;
   maxQuestionByStudent: Record<string, number>;
+  moduleKey?: TestModuleKey;
+  setId?: TestSetId;
+  packageId?: string;
+  testLevel?: number;
+  playbackSpeed?: number;
+  isPreviewFallback?: boolean;
+  testItems?: TestItem[];
+  runnerOptions?: TestRunnerOptions;
+  shareToken?: string;
 }
 
 interface LiveObserveBoardProps {
@@ -281,10 +297,34 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
     [session.studentIds, students]
   );
 
+  const isTestMode = Boolean(session.moduleKey);
+  const totalTestItems = session.testItems?.length ?? 0;
   const isSplit = selectedStudents.length === 2;
   const activeStudent =
     selectedStudents[session.activeStudentIndex] ?? selectedStudents[0];
   const dayPillText = useMemo(() => extractDayLabel(session.title), [session.title]);
+
+  const modalCurrentQuestionByStudent = useMemo(() => {
+    if (!isTestMode || totalTestItems <= 0) {
+      return session.currentQuestionByStudent;
+    }
+    const clamped: Record<string, number> = {};
+    for (const [sid, q] of Object.entries(session.currentQuestionByStudent)) {
+      clamped[sid] = Math.min(totalTestItems, Math.max(1, q));
+    }
+    return clamped;
+  }, [isTestMode, session.currentQuestionByStudent, totalTestItems]);
+
+  const modalMaxQuestionByStudent = useMemo(() => {
+    if (!isTestMode || totalTestItems <= 0) {
+      return session.maxQuestionByStudent;
+    }
+    const clamped: Record<string, number> = {};
+    for (const sid of session.studentIds) {
+      clamped[sid] = totalTestItems;
+    }
+    return clamped;
+  }, [isTestMode, session.maxQuestionByStudent, session.studentIds, totalTestItems]);
 
   const triggerFlash = useCallback(
     (studentId: string, target: string, hitSeq: number) => {
@@ -383,6 +423,16 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
       studentIds: s.studentIds,
       startedAt: s.startedAt,
       finishedAt: new Date().toISOString(),
+      ...(s.moduleKey ? { moduleKey: s.moduleKey } : {}),
+      ...(s.setId ? { setId: s.setId } : {}),
+      ...(s.packageId ? { packageId: s.packageId } : {}),
+      ...(typeof s.testLevel === 'number' ? { testLevel: s.testLevel } : {}),
+      ...(typeof s.playbackSpeed === 'number'
+        ? { playbackSpeed: s.playbackSpeed }
+        : {}),
+      ...(s.isPreviewFallback !== undefined
+        ? { isPreviewFallback: s.isPreviewFallback }
+        : {}),
     }),
     []
   );
@@ -545,6 +595,9 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
 
   const getMaxQuestionFor = useCallback(
     (studentId: string): number => {
+      if (session.moduleKey && (session.testItems?.length ?? 0) > 0) {
+        return session.testItems!.length;
+      }
       const currentQ = session.currentQuestionByStudent[studentId] ?? 1;
       const storedMax = session.maxQuestionByStudent[studentId] ?? 1;
       const attemptMax = session.attempts
@@ -552,7 +605,13 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
         .reduce((acc, a) => Math.max(acc, a.questionNumber), 1);
       return Math.max(1, currentQ, storedMax, attemptMax);
     },
-    [session.attempts, session.currentQuestionByStudent, session.maxQuestionByStudent]
+    [
+      session.attempts,
+      session.currentQuestionByStudent,
+      session.maxQuestionByStudent,
+      session.moduleKey,
+      session.testItems,
+    ]
   );
 
   // Desktop rail resize pointer handlers
@@ -591,8 +650,12 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
 
   const jumpToQuestion = useCallback(
     (studentId: string, questionNumber: number) => {
-      const safeQ = Math.max(1, questionNumber);
       const current = sessionRef.current;
+      const fixedTotal = current.moduleKey ? current.testItems?.length ?? 0 : 0;
+      const safeQ =
+        fixedTotal > 0
+          ? Math.min(fixedTotal, Math.max(1, questionNumber))
+          : Math.max(1, questionNumber);
       const idx = current.studentIds.indexOf(studentId);
       const nextSession: ActiveLiveSession = {
         ...current,
@@ -603,7 +666,48 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
         },
         maxQuestionByStudent: {
           ...current.maxQuestionByStudent,
-          [studentId]: Math.max(current.maxQuestionByStudent[studentId] ?? 1, safeQ),
+          [studentId]:
+            fixedTotal > 0
+              ? fixedTotal
+              : Math.max(current.maxQuestionByStudent[studentId] ?? 1, safeQ),
+        },
+      };
+      sessionRef.current = nextSession;
+      onUpdateSession(() => nextSession);
+    },
+    [onUpdateSession]
+  );
+
+  const handlePlaybackSpeedChange = useCallback(
+    (speed: number) => {
+      const clamped = clampAudioRate(speed);
+      const current = sessionRef.current;
+      const nextSession: ActiveLiveSession = {
+        ...current,
+        playbackSpeed: clamped,
+        runnerOptions: {
+          includeNumberPrefix: current.runnerOptions?.includeNumberPrefix ?? true,
+          playColorFeedback: current.runnerOptions?.playColorFeedback ?? true,
+          autoAdvance: current.runnerOptions?.autoAdvance ?? true,
+          playbackSpeed: clamped,
+        },
+      };
+      sessionRef.current = nextSession;
+      onUpdateSession(() => nextSession);
+    },
+    [onUpdateSession]
+  );
+
+  const handleUpdateRunnerOptions = useCallback(
+    (opts: TestRunnerOptions) => {
+      const clamped = clampAudioRate(opts.playbackSpeed);
+      const current = sessionRef.current;
+      const nextSession: ActiveLiveSession = {
+        ...current,
+        playbackSpeed: clamped,
+        runnerOptions: {
+          ...opts,
+          playbackSpeed: clamped,
         },
       };
       sessionRef.current = nextSession;
@@ -614,15 +718,31 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
 
   const handlePrimaryScore = useCallback(
     (studentId: string, color: PrimaryColor) => {
+      const current = sessionRef.current;
+      const currentQ = current.currentQuestionByStudent[studentId] ?? 1;
+      const fixedTotal = current.moduleKey ? current.testItems?.length ?? 0 : 0;
+      if (fixedTotal > 0 && currentQ > fixedTotal) {
+        return;
+      }
+
+      const activeTestItem = current.moduleKey
+        ? current.testItems?.[currentQ - 1]
+        : undefined;
+
       const transition = applyPrimaryScoreTransition(
-        sessionRef.current,
+        current,
         studentId,
-        color
+        color,
+        activeTestItem?.id ? { testItemId: activeTestItem.id } : undefined
       );
       sessionRef.current = transition.session;
       onUpdateSession(() => transition.session);
 
-      if (!audioMuted) {
+      if (current.moduleKey) {
+        const playColorSound =
+          current.runnerOptions?.playColorFeedback !== false;
+        void playColorFeedbackCue(color, playColorSound, audioMuted);
+      } else if (!audioMuted) {
         playColorClick(color);
       }
 
@@ -649,8 +769,15 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
 
   const handleProbeAction = useCallback(
     (studentId: string, action: 'fail' | 'continue' | 'done' | 'cancel') => {
+      const current = sessionRef.current;
+      const currentQ = current.currentQuestionByStudent[studentId] ?? 1;
+      const fixedTotal = current.moduleKey ? current.testItems?.length ?? 0 : 0;
+      if (fixedTotal > 0 && currentQ > fixedTotal) {
+        return;
+      }
+
       const transition = applyProbeActionTransition(
-        sessionRef.current,
+        current,
         studentId,
         action
       );
@@ -676,7 +803,11 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
 
       const soundColor: SpectrumColor =
         action === 'fail' ? 'yellow' : action === 'continue' ? 'blue' : 'indigo';
-      if (!audioMuted) {
+      if (current.moduleKey) {
+        const playColorSound =
+          current.runnerOptions?.playColorFeedback !== false;
+        void playColorFeedbackCue(soundColor, playColorSound, audioMuted);
+      } else if (!audioMuted) {
         playColorClick(soundColor);
       }
 
@@ -800,11 +931,15 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
       if (!currentActiveId) return;
 
       const currentQ = liveSession.currentQuestionByStudent[currentActiveId] ?? 1;
+      const fixedTotal = liveSession.moduleKey
+        ? liveSession.testItems?.length ?? 0
+        : 0;
       const storedMax = liveSession.maxQuestionByStudent[currentActiveId] ?? 1;
       const attemptMax = liveSession.attempts
         .filter((a) => a.studentId === currentActiveId)
         .reduce((acc, a) => Math.max(acc, a.questionNumber), 1);
-      const maxQ = Math.max(1, currentQ, storedMax, attemptMax);
+      const maxQ =
+        fixedTotal > 0 ? fixedTotal : Math.max(1, currentQ, storedMax, attemptMax);
 
       const currentAttempt = liveSession.attempts.find(
         (a) => a.studentId === currentActiveId && a.questionNumber === currentQ
@@ -812,7 +947,12 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
 
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
-        if (currentQ > 1) jumpToQuestion(currentActiveId, currentQ - 1);
+        if (currentQ > 1) {
+          jumpToQuestion(
+            currentActiveId,
+            fixedTotal > 0 ? Math.min(fixedTotal, currentQ - 1) : currentQ - 1
+          );
+        }
         return;
       }
 
@@ -894,8 +1034,12 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
 
       {selectedStudents.map((student, idx) => {
         const isActive = idx === session.activeStudentIndex;
-        const currentQ = session.currentQuestionByStudent[student.id] ?? 1;
+        const rawCurrentQ = session.currentQuestionByStudent[student.id] ?? 1;
         const maxQ = getMaxQuestionFor(student.id);
+        const currentQ =
+          isTestMode && totalTestItems > 0
+            ? Math.min(totalTestItems, rawCurrentQ)
+            : rawCurrentQ;
         const dotNumbers = Array.from({ length: maxQ }, (_, i) => i + 1);
         const currentAtt = getAttemptFor(student.id, currentQ);
         const isProbeOpen = currentAtt?.status === 'probe_open';
@@ -1175,8 +1319,14 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
             >
               {selectedStudents.map((student, idx) => {
                 const isActive = idx === session.activeStudentIndex;
-                const currentQ = session.currentQuestionByStudent[student.id] ?? 1;
+                const rawCurrentQ = session.currentQuestionByStudent[student.id] ?? 1;
                 const maxQ = getMaxQuestionFor(student.id);
+                const currentQ =
+                  isTestMode && totalTestItems > 0
+                    ? Math.min(totalTestItems, rawCurrentQ)
+                    : rawCurrentQ;
+                const isTestCompleted =
+                  isTestMode && totalTestItems > 0 && rawCurrentQ > totalTestItems;
                 const currentAttempt = getAttemptFor(student.id, currentQ);
                 const isProbeOpen = currentAttempt?.status === 'probe_open';
 
@@ -1215,19 +1365,27 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
 
                 const circleSizeClass = isSplit
                   ? 'h-[clamp(3.75rem,7.6dvh,4.35rem)] w-[clamp(3.75rem,7.6dvh,4.35rem)] md:h-[clamp(5.25rem,13.5dvh,7.5rem)] md:w-[clamp(5.25rem,13.5dvh,7.5rem)]'
-                  : 'h-[clamp(6.75rem,15.5dvh,9rem)] w-[clamp(6.75rem,15.5dvh,9rem)]';
+                  : isTestMode
+                    ? 'h-[clamp(2.85rem,6.5dvh,4.25rem)] w-[clamp(2.85rem,6.5dvh,4.25rem)] sm:h-[clamp(3.25rem,7.6dvh,4.75rem)] sm:w-[clamp(3.25rem,7.6dvh,4.75rem)]'
+                    : 'h-[clamp(6.75rem,15.5dvh,9rem)] w-[clamp(6.75rem,15.5dvh,9rem)]';
 
                 const primaryTextClass = isSplit
                   ? 'text-xs md:text-sm lg:text-base'
-                  : 'text-[clamp(1.1rem,2.2dvh,1.45rem)]';
+                  : isTestMode
+                    ? 'text-xs sm:text-sm'
+                    : 'text-[clamp(1.1rem,2.2dvh,1.45rem)]';
 
                 const probeLabelClass = isSplit
                   ? 'text-[11px] md:text-sm lg:text-base'
-                  : 'text-[clamp(1.05rem,2.1dvh,1.4rem)]';
+                  : isTestMode
+                    ? 'text-xs sm:text-sm'
+                    : 'text-[clamp(1.05rem,2.1dvh,1.4rem)]';
 
                 const probeSubClass = isSplit
                   ? 'text-[9px] md:text-[11px]'
-                  : 'text-xs sm:text-sm';
+                  : isTestMode
+                    ? 'text-[10px] sm:text-xs'
+                    : 'text-xs sm:text-sm';
 
                 const pillStyleClass =
                   feedback.phase === 'saved'
@@ -1380,6 +1538,20 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                         </button>
                       </div>
                     </div>
+
+                    {/* Test Runner Prompt Panel (Test Mode only) */}
+                    {isTestMode && idx === 0 && (
+                      <div className="relative z-10 mt-1.5 shrink-0">
+                        <TestRunnerPanel
+                          session={session}
+                          currentQuestion={rawCurrentQ}
+                          audioMuted={audioMuted}
+                          onPlaybackSpeedChange={handlePlaybackSpeedChange}
+                          onFinishAndSave={() => setShowSummary(true)}
+                          onUpdateRunnerOptions={handleUpdateRunnerOptions}
+                        />
+                      </div>
+                    )}
 
                     {/* 2 & 4. Center: Inline Probe Counter + Step Trail + Vertical Dock */}
                     <div
@@ -1621,8 +1793,15 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                       {!isSplit && (
                         <button
                           type="button"
-                          disabled={currentQ <= 1}
-                          onClick={() => jumpToQuestion(student.id, currentQ - 1)}
+                          disabled={rawCurrentQ <= 1}
+                          onClick={() =>
+                            jumpToQuestion(
+                              student.id,
+                              isTestMode && totalTestItems > 0
+                                ? Math.min(totalTestItems, rawCurrentQ - 1)
+                                : rawCurrentQ - 1
+                            )
+                          }
                           aria-label="Previous question"
                           className="h-6 w-6 rounded-lg border border-white/10 bg-white/5 text-slate-400 hover:text-white disabled:opacity-25 disabled:cursor-not-allowed flex items-center justify-center transition-colors"
                         >
@@ -1641,7 +1820,7 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                       {!isSplit && (
                         <button
                           type="button"
-                          disabled={currentQ >= maxQ}
+                          disabled={isTestCompleted || currentQ >= maxQ}
                           onClick={() => jumpToQuestion(student.id, currentQ + 1)}
                           aria-label="Next question"
                           className="h-6 w-6 rounded-lg border border-white/10 bg-white/5 text-slate-400 hover:text-white disabled:opacity-25 disabled:cursor-not-allowed flex items-center justify-center transition-colors"
@@ -1662,8 +1841,8 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
           <QuestionMapModal
             students={selectedStudents}
             attempts={session.attempts}
-            currentQuestionByStudent={session.currentQuestionByStudent}
-            maxQuestionByStudent={session.maxQuestionByStudent}
+            currentQuestionByStudent={modalCurrentQuestionByStudent}
+            maxQuestionByStudent={modalMaxQuestionByStudent}
             onJumpToQuestion={jumpToQuestion}
             onClose={() => setShowQuestionMap(false)}
           />
@@ -1674,8 +1853,8 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
             students={selectedStudents}
             focusStudentId={heatmapStudentId}
             attempts={session.attempts}
-            currentQuestionByStudent={session.currentQuestionByStudent}
-            maxQuestionByStudent={session.maxQuestionByStudent}
+            currentQuestionByStudent={modalCurrentQuestionByStudent}
+            maxQuestionByStudent={modalMaxQuestionByStudent}
             onJumpToQuestion={jumpToQuestion}
             onClose={() => {
               setShowHeatmap(false);

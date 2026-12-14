@@ -1,0 +1,968 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ActiveLiveSession } from '../components/LiveObserveBoard';
+import {
+  ADMIN_MODULE_PERMISSIONS,
+  DEFAULT_TEACHER_MODULE_PERMISSIONS,
+  NarrationConfigRecord,
+  ObserveSession,
+  TestItem,
+  TestRunnerOptions,
+  UserAccount,
+} from '../types/scoring';
+import {
+  buildRedHintsSsml,
+  buildPreviewTestPackage,
+  BLUE_SPEED_DEFAULT,
+  BLUE_SPEED_MAX,
+  BLUE_SPEED_PRESETS,
+  clampAudioRate,
+  getPreviewTestItems,
+  hasModuleAccess,
+  TEST_LEVELS_24,
+} from './test-catalog-preview';
+import {
+  DEFAULT_NARRATION_TEMPLATES,
+  isNarrationStale,
+  resolveNarrationCue,
+  sha256Hex,
+} from './narration-resolver';
+import { applyPrimaryScoreTransition } from './live-save';
+
+const mockSupabaseFrom = vi.fn();
+const mockSupabaseRpc = vi.fn();
+const mockGetSession = vi.fn();
+const mockGetUser = vi.fn();
+const mockSetSession = vi.fn();
+const mockSignOut = vi.fn();
+const mockChannelSend = vi.fn();
+const mockChannelSubscribe = vi.fn();
+const mockChannelOn = vi.fn();
+const mockChannel = vi.fn();
+const mockRemoveChannel = vi.fn();
+
+vi.mock('./supabase', () => ({
+  supabaseUrl: 'https://example.supabase.co',
+  supabaseAnonKey: 'test-anon-key',
+  supabase: {
+    from: (...args: unknown[]) => mockSupabaseFrom(...args),
+    rpc: (...args: unknown[]) => mockSupabaseRpc(...args),
+    channel: (...args: unknown[]) => mockChannel(...args),
+    removeChannel: (...args: unknown[]) => mockRemoveChannel(...args),
+    auth: {
+      getSession: (...args: unknown[]) => mockGetSession(...args),
+      refreshSession: vi.fn(),
+      getUser: (...args: unknown[]) => mockGetUser(...args),
+      signOut: (...args: unknown[]) => mockSignOut(...args),
+      setSession: (...args: unknown[]) => mockSetSession(...args),
+    },
+  },
+}));
+
+const mockPlayColorClick = vi.fn();
+
+vi.mock('./color-audio', async () => {
+  const actual = await vi.importActual<typeof import('./color-audio')>(
+    './color-audio'
+  );
+  return {
+    ...actual,
+    playColorClick: (...args: unknown[]) => mockPlayColorClick(...args),
+  };
+});
+
+import { normalizeModulePermissions, SupabaseDataStore } from './data-store';
+import {
+  buildRedSecondaryPayload,
+  createRedScreenShareUrl,
+  RedScreenSyncBridge,
+} from './red-sync';
+import {
+  playAudioUrl,
+  playColorFeedbackCue,
+  playTestItemSequence,
+} from './test-audio-runner';
+
+function makeAccount(overrides?: Partial<UserAccount>): UserAccount {
+  return {
+    id: 'user-1',
+    username: 'teacher1',
+    name: 'Teacher One',
+    role: 'teacher',
+    status: 'active',
+    createdAt: '2026-12-14T00:00:00.000Z',
+    modulePermissions: { ...DEFAULT_TEACHER_MODULE_PERMISSIONS },
+    ...overrides,
+  };
+}
+
+describe('module permissions & gating', () => {
+  it('defaults teacher permissions to false/false/false and admin to true/true/true', () => {
+    expect(DEFAULT_TEACHER_MODULE_PERMISSIONS).toEqual({
+      green_test: false,
+      red_test: false,
+      blue_test: false,
+    });
+    expect(ADMIN_MODULE_PERMISSIONS).toEqual({
+      green_test: true,
+      red_test: true,
+      blue_test: true,
+    });
+    expect(normalizeModulePermissions('admin', { green_test: false })).toEqual({
+      green_test: true,
+      red_test: true,
+      blue_test: true,
+    });
+    expect(normalizeModulePermissions('teacher', { red_test: true })).toEqual({
+      green_test: false,
+      red_test: true,
+      blue_test: false,
+    });
+  });
+
+  it('enforces hasModuleAccess for active admin, active teacher, inactive users, and null', () => {
+    const activeAdmin = makeAccount({
+      role: 'admin',
+      modulePermissions: {
+        green_test: false,
+        red_test: false,
+        blue_test: false,
+      },
+    });
+    const inactiveAdmin = makeAccount({
+      role: 'admin',
+      status: 'inactive',
+      modulePermissions: { ...ADMIN_MODULE_PERMISSIONS },
+    });
+    const partialTeacher = makeAccount({
+      role: 'teacher',
+      modulePermissions: {
+        green_test: true,
+        red_test: false,
+        blue_test: true,
+      },
+    });
+    const inactiveTeacher = makeAccount({
+      role: 'teacher',
+      status: 'inactive',
+      modulePermissions: {
+        green_test: true,
+        red_test: true,
+        blue_test: true,
+      },
+    });
+
+    expect(hasModuleAccess(null, 'green_test')).toBe(false);
+    expect(hasModuleAccess(undefined, 'red_test')).toBe(false);
+
+    expect(hasModuleAccess(activeAdmin, 'green_test')).toBe(true);
+    expect(hasModuleAccess(activeAdmin, 'red_test')).toBe(true);
+    expect(hasModuleAccess(activeAdmin, 'blue_test')).toBe(true);
+    expect(hasModuleAccess(inactiveAdmin, 'green_test')).toBe(false);
+
+    expect(hasModuleAccess(partialTeacher, 'green_test')).toBe(true);
+    expect(hasModuleAccess(partialTeacher, 'red_test')).toBe(false);
+    expect(hasModuleAccess(partialTeacher, 'blue_test')).toBe(true);
+    expect(hasModuleAccess(inactiveTeacher, 'green_test')).toBe(false);
+  });
+});
+
+describe('24-Level matrix & preview catalog invariants', () => {
+  it('defines all 24 canonical levels with M1-4 en, M5-8 vi, and CVR->Red hint count parity', () => {
+    expect(TEST_LEVELS_24).toHaveLength(24);
+    for (let i = 0; i < 24; i++) {
+      const spec = TEST_LEVELS_24[i];
+      expect(spec.level).toBe(i + 1);
+      expect(spec.mode).toBe(Math.floor(i / 3) + 1);
+      expect(spec.language).toBe(spec.mode <= 4 ? 'en' : 'vi');
+
+      const expectedHints =
+        spec.cvrOhm === 1
+          ? 1
+          : spec.cvrOhm === 3
+            ? 2
+            : spec.cvrOhm === 5
+              ? 3
+              : 4;
+      expect(spec.redHintCount).toBe(expectedHints);
+      expect(spec.blueSpeedDefault).toBe(1.5);
+      expect(spec.blueSpeedMax).toBe(3.0);
+    }
+  });
+
+  it('clamps audio playback rate cleanly with 1.5x default and 3.0x max', () => {
+    expect(BLUE_SPEED_DEFAULT).toBe(1.5);
+    expect(BLUE_SPEED_MAX).toBe(3.0);
+    expect([...BLUE_SPEED_PRESETS]).toEqual([1.0, 1.25, 1.5, 2.0, 2.5, 3.0]);
+
+    expect(clampAudioRate(Number.NaN)).toBe(1.5);
+    expect(clampAudioRate(Number.POSITIVE_INFINITY)).toBe(1.5);
+    expect(clampAudioRate(Number.NEGATIVE_INFINITY)).toBe(1.5);
+    expect(clampAudioRate(-5)).toBe(0.5);
+    expect(clampAudioRate(0)).toBe(0.5);
+    expect(clampAudioRate(0.2)).toBe(0.5);
+    expect(clampAudioRate(0.49)).toBe(0.5);
+    expect(clampAudioRate(1.25)).toBe(1.25);
+    expect(clampAudioRate(3.0)).toBe(3.0);
+    expect(clampAudioRate(3.01)).toBe(3.0);
+    expect(clampAudioRate(4.5)).toBe(3.0);
+    expect(clampAudioRate(10)).toBe(3.0);
+  });
+
+  it('derives Blue preview items 1:1 from Green in the same Set', () => {
+    for (const setId of ['Set 1', 'Set 2', 'Set 3'] as const) {
+      for (const level of [1, 6, 13, 24]) {
+        const green = getPreviewTestItems('green_test', setId, level);
+        const blue = getPreviewTestItems('blue_test', setId, level);
+        expect(green).toHaveLength(4);
+        expect(blue).toHaveLength(4);
+
+        for (let i = 0; i < 4; i++) {
+          expect(green[i].promptLanguage).toBe(level <= 12 ? 'en' : 'vi');
+          expect(green[i].sentenceEn).toBeTruthy();
+          expect(green[i].sentenceVi).toBeTruthy();
+
+          expect(blue[i].sourceGreenItemUid).toBe(green[i].itemUid);
+          expect(blue[i].sentenceEn).toBe(green[i].sentenceEn);
+          expect(blue[i].sentenceVi).toBe(green[i].sentenceVi);
+          expect(blue[i].promptTextForTts).toBe(green[i].promptTextForTts);
+          expect(blue[i].promptLanguage).toBe(green[i].promptLanguage);
+        }
+      }
+    }
+  });
+
+  it('builds Red preview hints with exact CVR counts, clean Hint 2 spoken text, separate detail, and 1.0s SSML breaks', () => {
+    const l1Red = getPreviewTestItems('red_test', 'Set 1', 1);
+    expect(l1Red).toHaveLength(3);
+    expect(l1Red[0].hintCount).toBe(1);
+    expect(l1Red[0].hints).toHaveLength(1);
+    expect(l1Red[0].pauseBetweenHintsSec).toBe(0);
+    expect(buildRedHintsSsml(l1Red[0].hints!)).not.toContain('<break');
+
+    const l10Red = getPreviewTestItems('red_test', 'Set 2', 10);
+    expect(l10Red).toHaveLength(3);
+    expect(l10Red[0].hintCount).toBe(4);
+    expect(l10Red[0].hints).toHaveLength(4);
+    expect(l10Red[0].pauseBetweenHintsSec).toBe(1.0);
+
+    const hint2 = l10Red[0].hints![1];
+    expect(hint2.slot).toBe(2);
+    expect(hint2.detail).toMatch(/^(Noun|Verb|Adjective|Adverb)$/);
+    expect(hint2.text).not.toMatch(/^(Noun|Verb|Adjective|Adverb)\s*:/i);
+
+    const ssml = buildRedHintsSsml(l10Red[0].hints!, 1.0);
+    expect(ssml.startsWith('<speak>')).toBe(true);
+    expect(ssml.endsWith('</speak>')).toBe(true);
+    expect(ssml.match(/<break time="1000ms"\/>/g)).toHaveLength(3);
+    expect(ssml).not.toContain(`${hint2.detail}:`);
+  });
+
+  it('marks preview packages with isPreviewFallback=true', () => {
+    const pkg = buildPreviewTestPackage('green_test', 'Set 1');
+    expect(pkg.isPreviewFallback).toBe(true);
+    expect(pkg.setId).toBe('Set 1');
+    expect(pkg.moduleKey).toBe('green_test');
+  });
+});
+
+describe('two-tier narration resolver & stale detection', () => {
+  const makeConfig = (
+    overrides: Partial<NarrationConfigRecord>
+  ): NarrationConfigRecord => ({
+    id: 'nc-1',
+    scope: 'package',
+    packageId: 'pkg-1',
+    targetType: 'test_intro',
+    levelOrModeKey: null,
+    enabled: true,
+    audioSourceMode: 'tts',
+    customTextEn: 'Package EN',
+    customTextVi: 'Package VI',
+    textSha256En: 'hash-en',
+    assetSha256En: 'hash-en',
+    textSha256Vi: 'hash-vi',
+    assetSha256Vi: 'hash-vi',
+    audioUrlEn: 'https://cdn.example/pkg-en.mp3',
+    audioUrlVi: 'https://cdn.example/pkg-vi.mp3',
+    ...overrides,
+  });
+
+  it('never marks custom_upload as stale and detects tts hash mismatches', () => {
+    expect(
+      isNarrationStale(
+        {
+          audioSourceMode: 'custom_upload',
+          customTextEn: 'Edited text without TTS regen',
+          customTextVi: 'Văn bản đã sửa',
+          textSha256En: 'new-hash',
+          assetSha256En: null,
+          textSha256Vi: 'new-vi-hash',
+          assetSha256Vi: 'old-vi-hash',
+        },
+        'en'
+      )
+    ).toBe(false);
+
+    expect(
+      isNarrationStale(
+        {
+          audioSourceMode: 'tts',
+          customTextEn: 'Hello',
+          customTextVi: '',
+          textSha256En: 'hash-a',
+          assetSha256En: 'hash-b',
+          textSha256Vi: null,
+          assetSha256Vi: null,
+        },
+        'en'
+      )
+    ).toBe(true);
+
+    expect(
+      isNarrationStale(
+        {
+          audioSourceMode: 'tts',
+          customTextEn: 'Hello',
+          customTextVi: '',
+          textSha256En: 'hash-a',
+          assetSha256En: 'hash-a',
+          textSha256Vi: null,
+          assetSha256Vi: null,
+        },
+        'en'
+      )
+    ).toBe(false);
+  });
+
+  it('resolves session -> package -> default and level -> mode for session_intro with en/vi language split', () => {
+    const packageConfigs: NarrationConfigRecord[] = [
+      makeConfig({ targetType: 'test_intro', enabled: true }),
+      makeConfig({
+        id: 'nc-mode2',
+        targetType: 'session_intro',
+        levelOrModeKey: 'mode_2',
+        customTextEn: 'Package Mode 2',
+      }),
+      makeConfig({
+        id: 'nc-lvl5',
+        targetType: 'session_intro',
+        levelOrModeKey: 'level_5',
+        customTextEn: 'Package Level 5',
+      }),
+    ];
+
+    const sessionOverrides: NarrationConfigRecord[] = [
+      makeConfig({
+        id: 'so-intro',
+        scope: 'session',
+        sessionId: 'ses-1',
+        targetType: 'test_intro',
+        enabled: false,
+        customTextEn: 'Session Override Off',
+      }),
+      makeConfig({
+        id: 'so-mode2',
+        scope: 'session',
+        sessionId: 'ses-1',
+        targetType: 'session_intro',
+        levelOrModeKey: 'mode_2',
+        audioSourceMode: 'custom_upload',
+        customTextEn: 'Session Mode 2 Upload',
+        audioUrlEn: 'https://cdn.example/custom-mode2.mp3',
+        assetSha256En: null,
+      }),
+    ];
+
+    // test_intro overridden and disabled at session scope
+    const introCue = resolveNarrationCue({
+      targetType: 'test_intro',
+      mode: 1,
+      level: 1,
+      packageConfigs,
+      sessionOverrides,
+    });
+    expect(introCue.sourceScope).toBe('session');
+    expect(introCue.shouldPlay).toBe(false);
+    expect(introCue.language).toBe('en');
+
+    // session_intro: session mode_2 beats package level_5
+    const sessionModeCue = resolveNarrationCue({
+      targetType: 'session_intro',
+      mode: 2,
+      level: 5,
+      packageConfigs,
+      sessionOverrides,
+    });
+    expect(sessionModeCue.sourceScope).toBe('session');
+    expect(sessionModeCue.audioSourceMode).toBe('custom_upload');
+    expect(sessionModeCue.audioUrl).toBe('https://cdn.example/custom-mode2.mp3');
+    expect(sessionModeCue.isStale).toBe(false);
+
+    // session_intro without session override falls back to package level -> package mode
+    const pkgLevelCue = resolveNarrationCue({
+      targetType: 'session_intro',
+      mode: 2,
+      level: 5,
+      packageConfigs,
+      sessionOverrides: [],
+    });
+    expect(pkgLevelCue.sourceScope).toBe('package');
+    expect(pkgLevelCue.text).toBe('Package Level 5');
+
+    // test_endtro falls back to default VI for mode >= 5
+    const defaultEndtroVi = resolveNarrationCue({
+      targetType: 'test_endtro',
+      mode: 6,
+      level: 16,
+      packageConfigs,
+      sessionOverrides,
+    });
+    expect(defaultEndtroVi.sourceScope).toBe('default');
+    expect(defaultEndtroVi.language).toBe('vi');
+    expect(defaultEndtroVi.shouldPlay).toBe(true);
+    expect(defaultEndtroVi.text).toBe(DEFAULT_NARRATION_TEMPLATES.test_endtro.vi);
+
+    // session level_1 override beats session mode_1 override, can disable package enabled,
+    // and custom_upload with changed customTextEn never sets isStale=true
+    const lvl1VsMode1Cue = resolveNarrationCue({
+      targetType: 'session_intro',
+      mode: 1,
+      level: 1,
+      packageConfigs: [
+        makeConfig({
+          id: 'pkg-lvl1',
+          targetType: 'session_intro',
+          levelOrModeKey: 'level_1',
+          enabled: true,
+          customTextEn: 'Package Level 1',
+        }),
+      ],
+      sessionOverrides: [
+        makeConfig({
+          id: 'ses-mode1',
+          scope: 'session',
+          sessionId: 'ses-1',
+          targetType: 'session_intro',
+          levelOrModeKey: 'mode_1',
+          enabled: true,
+          customTextEn: 'Session Mode 1',
+        }),
+        makeConfig({
+          id: 'ses-lvl1',
+          scope: 'session',
+          sessionId: 'ses-1',
+          targetType: 'session_intro',
+          levelOrModeKey: 'level_1',
+          enabled: false,
+          audioSourceMode: 'custom_upload',
+          customTextEn: 'Edited custom upload text after upload',
+          textSha256En: 'new-text-hash',
+          assetSha256En: 'old-asset-hash',
+          audioUrlEn: 'https://cdn.example/custom-lvl1.mp3',
+        }),
+      ],
+    });
+    expect(lvl1VsMode1Cue.sourceScope).toBe('session');
+    expect(lvl1VsMode1Cue.shouldPlay).toBe(false);
+    expect(lvl1VsMode1Cue.text).toBe('Edited custom upload text after upload');
+    expect(lvl1VsMode1Cue.isStale).toBe(false);
+  });
+
+  it('computes deterministic sha256Hex', async () => {
+    const h1 = await sha256Hex('Welcome to Chunks');
+    const h2 = await sha256Hex('Welcome to Chunks');
+    const h3 = await sha256Hex('Different');
+    expect(h1).toHaveLength(64);
+    expect(h1).toBe(h2);
+    expect(h1).not.toBe(h3);
+  });
+});
+
+describe('Red secondary screen payload & sync bridge', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    mockSupabaseFrom.mockReset();
+    mockSupabaseRpc.mockReset();
+    mockGetSession.mockReset();
+    mockChannelSend.mockReset().mockResolvedValue('ok');
+    mockChannelSubscribe.mockReset();
+    mockChannelOn.mockReset();
+    mockChannel.mockReset().mockImplementation(() => {
+      const ch = {
+        on: (...args: unknown[]) => {
+          mockChannelOn(...args);
+          return ch;
+        },
+        subscribe: () => {
+          mockChannelSubscribe();
+          return ch;
+        },
+        send: (...args: unknown[]) => mockChannelSend(...args),
+      };
+      return ch;
+    });
+    mockRemoveChannel.mockReset().mockResolvedValue('ok');
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('strips translations, sentences, and teacher scores from RedSecondaryScreenPayload', () => {
+    const redItem: TestItem = {
+      ...getPreviewTestItems('red_test', 'Set 1', 10)[0],
+      sentenceEn: 'SECRET ANSWER EN',
+      sentenceVi: 'SECRET ANSWER VI',
+    };
+
+    const payload = buildRedSecondaryPayload({
+      runId: 'run-123',
+      item: redItem,
+      currentItemIndex: 1,
+      status: 'active',
+    });
+
+    const serialized = JSON.stringify(payload);
+    expect(serialized).not.toContain('SECRET ANSWER');
+    expect(serialized).not.toContain('translation');
+    expect(serialized).not.toContain('effectiveColor');
+    expect(payload.hintCount).toBe(4);
+    expect(payload.activeHints).toHaveLength(4);
+    expect(payload.activeHints[1].detail).toBeTruthy();
+
+    expect(
+      createRedScreenShareUrl('https://app.example.com/', 'run-123', 'tok_abc')
+    ).toBe('https://app.example.com/shared/red/run-123?token=tok_abc');
+  });
+
+  it('publishes sync state to DB + scoped Realtime ping and subscribes via immediate RPC + 1000ms poll', async () => {
+    const upserts: unknown[] = [];
+    mockGetSession.mockResolvedValue({
+      data: { session: { user: { id: 'teacher-1' } } },
+    });
+    mockSupabaseFrom.mockImplementation((table: string) => {
+      expect(table).toBe('test_run_sync_state');
+      return {
+        upsert: vi.fn(async (row: unknown) => {
+          upserts.push(row);
+          return { error: null };
+        }),
+      };
+    });
+
+    const bridge = new RedScreenSyncBridge();
+    const item = getPreviewTestItems('red_test', 'Set 1', 4)[0];
+    const payload = buildRedSecondaryPayload({
+      runId: 'run-uuid-1',
+      item,
+      currentItemIndex: 0,
+      status: 'active',
+    });
+
+    await bridge.publishState(payload, 'share-token-0123456789abcdef');
+    expect(upserts).toHaveLength(1);
+    expect(mockChannel).toHaveBeenCalledWith(
+      'red-screen:run-uuid-1:share-token-0123456789abcdef'
+    );
+    expect(mockChannelSend).toHaveBeenCalledWith({
+      type: 'broadcast',
+      event: 'sync_ping',
+      payload: { updatedAt: payload.updatedAt },
+    });
+
+    mockSupabaseRpc.mockResolvedValue({
+      data: [
+        {
+          run_id: 'run-uuid-1',
+          level: 4,
+          mode: 2,
+          current_item_index: 1,
+          hint_count: 2,
+          active_hints_json: payload.activeHints,
+          status: 'active',
+          updated_at: '2026-12-14T11:00:00.000Z',
+        },
+      ],
+      error: null,
+    });
+
+    const received: unknown[] = [];
+    const unsubscribe = bridge.subscribe(
+      'run-uuid-1',
+      'share-token-0123456789abcdef',
+      (state) => received.push(state)
+    );
+
+    await vi.advanceTimersByTimeAsync(10);
+    expect(mockSupabaseRpc).toHaveBeenCalledTimes(1);
+    expect(received).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(mockSupabaseRpc).toHaveBeenCalledTimes(2);
+
+    unsubscribe();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(mockSupabaseRpc).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('test audio runner', () => {
+  const originalAudio = globalThis.Audio;
+
+  beforeEach(() => {
+    mockPlayColorClick.mockReset();
+  });
+
+  afterEach(() => {
+    Object.defineProperty(globalThis, 'Audio', {
+      value: originalAudio,
+      configurable: true,
+    });
+  });
+
+  it('emits manual-read-direct when audioUrl is missing', async () => {
+    const item = getPreviewTestItems('green_test', 'Set 1', 1)[0];
+    const phases: string[] = [];
+    const options: TestRunnerOptions = {
+      includeNumberPrefix: true,
+      playColorFeedback: true,
+      autoAdvance: true,
+      playbackSpeed: 1.0,
+    };
+
+    const res = await playTestItemSequence({
+      item,
+      itemOrder: 1,
+      options,
+      audioMuted: false,
+      onPhase: (p) => phases.push(p),
+    });
+
+    expect(res).toEqual({ mode: 'manual-read-direct' });
+    expect(phases).toEqual(['manual-read-direct']);
+  });
+
+  it('plays prefix -> item with clamped Blue playbackRate and supports AbortSignal cancellation', async () => {
+    const createdAudios: Array<{ src: string; playbackRate: number; paused: boolean }> = [];
+
+    class FakeAudio {
+      src: string;
+      playbackRate = 1;
+      currentTime = 0;
+      paused = false;
+      private listeners = new Map<string, Array<() => void>>();
+
+      constructor(src: string) {
+        this.src = src;
+        createdAudios.push(this);
+      }
+
+      addEventListener(type: string, cb: () => void) {
+        const list = this.listeners.get(type) ?? [];
+        list.push(cb);
+        this.listeners.set(type, list);
+      }
+
+      removeEventListener(type: string, cb: () => void) {
+        const list = this.listeners.get(type) ?? [];
+        this.listeners.set(
+          type,
+          list.filter((fn) => fn !== cb)
+        );
+      }
+
+      pause() {
+        this.paused = true;
+      }
+
+      play() {
+        setTimeout(() => {
+          for (const cb of this.listeners.get('ended') ?? []) cb();
+        }, 0);
+        return Promise.resolve();
+      }
+    }
+
+    Object.defineProperty(globalThis, 'Audio', {
+      value: FakeAudio,
+      configurable: true,
+    });
+
+    const blueItem: TestItem = {
+      ...getPreviewTestItems('blue_test', 'Set 1', 3)[0],
+      audioUrl: 'https://cdn.example/blue-q1.mp3',
+    };
+    const phases: string[] = [];
+
+    const res = await playTestItemSequence({
+      item: blueItem,
+      itemOrder: 2,
+      options: {
+        includeNumberPrefix: true,
+        playColorFeedback: true,
+        autoAdvance: true,
+        playbackSpeed: 4.2, // exceeds 3.0x -> clamped to 3.0
+      },
+      audioMuted: false,
+      onPhase: (p) => phases.push(p),
+    });
+
+    expect(res).toEqual({ mode: 'audio' });
+    expect(phases).toEqual(['prefix', 'item']);
+    expect(createdAudios).toHaveLength(2);
+    expect(createdAudios[0].src).toBe('/audio/number_2.wav');
+    expect(createdAudios[0].playbackRate).toBe(1.0);
+    expect(createdAudios[1].src).toBe('https://cdn.example/blue-q1.mp3');
+    expect(createdAudios[1].playbackRate).toBe(3.0);
+
+    // AbortSignal cancels pre-aborted playback cleanly
+    const controller = new AbortController();
+    controller.abort();
+    const aborted = await playAudioUrl('https://cdn.example/blue-q1.mp3', {
+      signal: controller.signal,
+    });
+    expect(aborted).toBe('aborted');
+  });
+
+  it('gates playColorFeedbackCue on enabled and !audioMuted', async () => {
+    await playColorFeedbackCue('purple', false, false);
+    await playColorFeedbackCue('purple', true, true);
+    expect(mockPlayColorClick).not.toHaveBeenCalled();
+
+    await playColorFeedbackCue('indigo', true, false);
+    expect(mockPlayColorClick).toHaveBeenCalledTimes(1);
+    expect(mockPlayColorClick).toHaveBeenCalledWith('indigo');
+  });
+});
+
+describe('SupabaseDataStore test system extensions & preview FK safety', () => {
+  const originalNavigator = globalThis.navigator;
+  const originalFetch = globalThis.fetch;
+
+  beforeEach(() => {
+    mockSupabaseFrom.mockReset();
+    mockGetSession.mockReset();
+    mockGetUser.mockReset();
+    mockSetSession.mockReset();
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { onLine: true },
+      configurable: true,
+    });
+  });
+
+  afterEach(() => {
+    Object.defineProperty(globalThis, 'navigator', {
+      value: originalNavigator,
+      configurable: true,
+    });
+    globalThis.fetch = originalFetch;
+  });
+
+  it('normalizes legacy signIn profile omitting modulePermissions', async () => {
+    mockSetSession.mockResolvedValue({ error: null });
+    globalThis.fetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          ok: true,
+          session: { accessToken: 'at', refreshToken: 'rt' },
+          profile: {
+            id: 't-1',
+            username: 'teacher1',
+            name: 'Teacher One',
+            role: 'teacher',
+            status: 'active',
+            createdAt: '2026-12-14T00:00:00.000Z',
+          },
+        }),
+        { status: 200 }
+      )
+    ) as typeof fetch;
+
+    const store = new SupabaseDataStore();
+    const user = await store.signIn('teacher1', 'secret123');
+    expect(user.modulePermissions).toEqual(DEFAULT_TEACHER_MODULE_PERMISSIONS);
+
+    globalThis.fetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          ok: true,
+          session: { accessToken: 'at-admin', refreshToken: 'rt-admin' },
+          profile: {
+            id: 'a-1',
+            username: 'admin1',
+            name: 'Admin One',
+            role: 'admin',
+            status: 'active',
+            createdAt: '2026-12-14T00:00:00.000Z',
+          },
+        }),
+        { status: 200 }
+      )
+    ) as typeof fetch;
+
+    const adminUser = await store.signIn('admin1', 'secret123');
+    expect(adminUser.modulePermissions).toEqual(ADMIN_MODULE_PERMISSIONS);
+  });
+
+  it('propagates testItemId via applyPrimaryScoreTransition and omits preview package_id/test_item_id on Supabase writes', async () => {
+    const liveSession: ActiveLiveSession = {
+      id: 'ses-preview-test',
+      teacherId: 'teacher-1',
+      title: 'Green Test Level 1',
+      studentIds: ['stu-1'],
+      startedAt: '2026-12-14T10:00:00.000Z',
+      attempts: [],
+      activeStudentIndex: 0,
+      currentQuestionByStudent: { 'stu-1': 1 },
+      maxQuestionByStudent: { 'stu-1': 1 },
+    };
+
+    const transition = applyPrimaryScoreTransition(
+      liveSession,
+      'stu-1',
+      'purple',
+      {
+        nowIso: '2026-12-14T10:00:05.000Z',
+        generateId: () => 'att-preview-1',
+        testItemId: 'preview-item-s1-grn-l01-001',
+      }
+    );
+    expect(transition.attempt.testItemId).toBe('preview-item-s1-grn-l01-001');
+
+    const sessionPayloads: Array<Record<string, unknown>> = [];
+    const attemptPayloads: Array<Record<string, unknown>> = [];
+
+    mockSupabaseFrom.mockImplementation((table: string) => {
+      if (table === 'scoring_sessions') {
+        return {
+          upsert: vi.fn(async (payload: Record<string, unknown>) => {
+            sessionPayloads.push(payload);
+            return { error: null };
+          }),
+        };
+      }
+      if (table === 'scoring_attempts') {
+        return {
+          upsert: vi.fn(async (payload: Record<string, unknown>) => {
+            attemptPayloads.push(payload);
+            return { error: null };
+          }),
+          delete: vi.fn(() => {
+            const chain = {
+              eq: vi.fn(() => chain),
+              then: (resolve: (val: { error: null }) => void) =>
+                Promise.resolve({ error: null }).then(resolve),
+            };
+            return chain;
+          }),
+        };
+      }
+      throw new Error(`Unexpected table ${table}`);
+    });
+
+    const store = new SupabaseDataStore();
+    const previewSessionMeta: Omit<ObserveSession, 'attempts'> = {
+      id: 'ses-preview-test',
+      teacherId: 'teacher-1',
+      title: 'Green Test Level 1',
+      studentIds: ['stu-1'],
+      startedAt: '2026-12-14T10:00:00.000Z',
+      finishedAt: '2026-12-14T10:01:00.000Z',
+      moduleKey: 'green_test',
+      setId: 'Set 1',
+      packageId: 'preview-pkg-set-1-green_test',
+      testLevel: 1,
+      playbackSpeed: 1.0,
+      isPreviewFallback: true,
+    };
+
+    await store.saveLiveAttempt(previewSessionMeta, transition.attempt);
+    expect(sessionPayloads[0]).toMatchObject({
+      module_key: 'green_test',
+      set_id: 'Set 1',
+      test_level: 1,
+      playback_speed: 1.0,
+    });
+    expect(sessionPayloads[0]).not.toHaveProperty('package_id');
+    expect(attemptPayloads[0]).not.toHaveProperty('test_item_id');
+
+    // Persisted non-preview test session DOES include package_id and test_item_id
+    const persistedMeta: Omit<ObserveSession, 'attempts'> = {
+      ...previewSessionMeta,
+      id: 'ses-real-test',
+      packageId: '11111111-1111-4111-8111-111111111111',
+      isPreviewFallback: false,
+    };
+    await store.saveSession({
+      ...persistedMeta,
+      attempts: [
+        {
+          ...transition.attempt,
+          sessionId: 'ses-real-test',
+          testItemId: '22222222-2222-4222-8222-222222222222',
+        },
+      ],
+    });
+    expect(sessionPayloads[1].package_id).toBe(
+      '11111111-1111-4111-8111-111111111111'
+    );
+    const savedRows = attemptPayloads[1] as unknown as Array<
+      Record<string, unknown>
+    >;
+    expect(savedRows[0].test_item_id).toBe(
+      '22222222-2222-4222-8222-222222222222'
+    );
+  });
+
+  it('falls back to preview catalog & local preview narration storage when DB catalog is empty', async () => {
+    const emptyChain = {
+      select: vi.fn(() => emptyChain),
+      eq: vi.fn(() => emptyChain),
+      order: vi.fn(() => emptyChain),
+      then: (resolve: (val: { data: unknown[]; error: null }) => void) =>
+        Promise.resolve({ data: [], error: null }).then(resolve),
+    };
+    mockSupabaseFrom.mockImplementation(() => emptyChain);
+
+    const store = new SupabaseDataStore();
+    const pkgs = await store.listTestPackages('red_test');
+    expect(pkgs).toHaveLength(3);
+    expect(pkgs.every((p) => p.isPreviewFallback)).toBe(true);
+
+    const { items, isPreviewFallback } = await store.listTestItems(
+      'red_test',
+      'Set 1',
+      4
+    );
+    expect(isPreviewFallback).toBe(true);
+    expect(items).toHaveLength(3);
+
+    const uploaded = await store.uploadCustomNarrationAudio({
+      fileName: 'intro.mp3',
+      mimeType: 'audio/mpeg',
+      base64Data: 'AAAA',
+      language: 'en',
+      assetKey: 'intro-en',
+      isPreviewFallback: true,
+    });
+    expect(uploaded.sourceMode).toBe('custom_upload');
+    expect(uploaded.publicUrl.startsWith('data:audio/mpeg;base64,')).toBe(true);
+
+    await store.upsertNarrationConfig({
+      packageId: pkgs[0].id,
+      targetType: 'test_intro',
+      levelOrModeKey: null,
+      enabled: true,
+      audioSourceMode: 'custom_upload',
+      customTextEn: 'Custom preview intro',
+      customTextVi: 'Lời chào thử nghiệm',
+      audioAssetIdEn: uploaded.id,
+      audioUrlEn: uploaded.publicUrl,
+    });
+
+    const configs = await store.listNarrationConfigs(pkgs[0].id);
+    expect(configs).toHaveLength(1);
+    expect(configs[0].audioUrlEn).toBe(uploaded.publicUrl);
+    expect(isNarrationStale(configs[0], 'en')).toBe(false);
+  });
+});
