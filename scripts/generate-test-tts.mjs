@@ -14,7 +14,13 @@ const ALLOWED_MODULES = new Set([
 ]);
 
 const DEFAULT_TTS_MODEL = "gemini-3.8-flash-tts";
-const DEFAULT_TTS_VOICE = "Callirrhoe";
+const DEFAULT_TTS_VOICE_EN = "Iapetus";
+const DEFAULT_TTS_VOICE_VI = "Callirrhoe";
+
+function resolveVoiceForLanguage(options, language) {
+  if (options.voiceOverride) return options.voiceOverride;
+  return language === "vi" ? options.voiceVi : options.voiceEn;
+}
 
 const REVIEW_24Q_SHEET_MAP = [
   { name: "02_Set1_Green_Focus", setId: "Set 1", moduleKey: "green_test" },
@@ -69,7 +75,9 @@ function parseCliArgs(argv) {
     setId: null,
     moduleFilter: null,
     model: (process.env.TTS_MODEL ?? DEFAULT_TTS_MODEL).trim() || DEFAULT_TTS_MODEL,
-    voice: (process.env.TTS_VOICE ?? DEFAULT_TTS_VOICE).trim() || DEFAULT_TTS_VOICE,
+    voiceOverride: (process.env.TTS_VOICE ?? "").trim() || null,
+    voiceEn: (process.env.TTS_VOICE_EN ?? DEFAULT_TTS_VOICE_EN).trim() || DEFAULT_TTS_VOICE_EN,
+    voiceVi: (process.env.TTS_VOICE_VI ?? DEFAULT_TTS_VOICE_VI).trim() || DEFAULT_TTS_VOICE_VI,
     outputDir: path.resolve(process.cwd(), ".tmp-tts"),
     xlsx: null,
   };
@@ -95,9 +103,17 @@ function parseCliArgs(argv) {
     } else if (token.startsWith("--model=")) {
       args.model = token.slice("--model=".length).trim() || DEFAULT_TTS_MODEL;
     } else if (token === "--voice" && argv[i + 1]) {
-      args.voice = argv[++i].trim() || DEFAULT_TTS_VOICE;
+      args.voiceOverride = argv[++i].trim() || null;
     } else if (token.startsWith("--voice=")) {
-      args.voice = token.slice("--voice=".length).trim() || DEFAULT_TTS_VOICE;
+      args.voiceOverride = token.slice("--voice=".length).trim() || null;
+    } else if (token === "--voice-en" && argv[i + 1]) {
+      args.voiceEn = argv[++i].trim() || DEFAULT_TTS_VOICE_EN;
+    } else if (token.startsWith("--voice-en=")) {
+      args.voiceEn = token.slice("--voice-en=".length).trim() || DEFAULT_TTS_VOICE_EN;
+    } else if (token === "--voice-vi" && argv[i + 1]) {
+      args.voiceVi = argv[++i].trim() || DEFAULT_TTS_VOICE_VI;
+    } else if (token.startsWith("--voice-vi=")) {
+      args.voiceVi = token.slice("--voice-vi=".length).trim() || DEFAULT_TTS_VOICE_VI;
     } else if (token === "--output-dir" && argv[i + 1]) {
       args.outputDir = path.resolve(argv[++i]);
     } else if (token.startsWith("--output-dir=")) {
@@ -285,7 +301,10 @@ function runOfflinePolicyDryRun(options) {
     mode: "dry-run",
     source: "offline-policy-check",
     model: options.model,
-    voice: options.voice,
+    voices: {
+      en: resolveVoiceForLanguage(options, "en"),
+      vi: resolveVoiceForLanguage(options, "vi"),
+    },
     audioFormat: isGeminiTtsModel(options.model) ? "audio/wav" : "audio/mpeg",
     packageVersion: options.packageVersion,
     setFilter: options.setId ?? "all",
@@ -355,7 +374,10 @@ function runXlsxDryRun(options) {
     schemaFormat: isReview24Q ? "review_24q" : "legacy_approval",
     xlsx: options.xlsx,
     model: options.model,
-    voice: options.voice,
+    voices: {
+      en: resolveVoiceForLanguage(options, "en"),
+      vi: resolveVoiceForLanguage(options, "vi"),
+    },
     audioFormat: isGeminiTtsModel(options.model) ? "audio/wav" : "audio/mpeg",
     packageVersion: options.packageVersion,
     ttsApiCallsExecuted: 0,
@@ -633,13 +655,15 @@ async function main() {
       }
 
       if (item.module_key === "green_test") {
-        const hash = sha256Hex(`${options.model}:${options.voice}:${item.prompt_text_for_tts}`);
+        const voice = resolveVoiceForLanguage(options, item.prompt_language);
+        const hash = sha256Hex(`${options.model}:${voice}:${item.prompt_text_for_tts}`);
         const existing = item.audio_asset_id ? assetById.get(item.audio_asset_id) : null;
         if (existing && existing.text_sha256 === hash) greenSkipped += 1;
         else greenSynth += 1;
       } else if (item.module_key === "red_test") {
+        const voice = resolveVoiceForLanguage(options, item.prompt_language);
         const built = buildRedPromptForModel(item.item_uid, item.hints_json ?? [], options.model);
-        const hash = sha256Hex(`${options.model}:${options.voice}:${built.textOrSsml}`);
+        const hash = sha256Hex(`${options.model}:${voice}:${built.textOrSsml}`);
         const existing = item.audio_asset_id ? assetById.get(item.audio_asset_id) : null;
         if (existing && existing.text_sha256 === hash) redSkipped += 1;
         else redSynth += 1;
@@ -657,7 +681,10 @@ async function main() {
           mode: "dry-run",
           source: "supabase-readonly",
           model: options.model,
-          voice: options.voice,
+          voices: {
+            en: resolveVoiceForLanguage(options, "en"),
+            vi: resolveVoiceForLanguage(options, "vi"),
+          },
           packageVersion: options.packageVersion,
           ttsApiCallsExecuted: 0,
           filesWritten: 0,
@@ -721,7 +748,8 @@ async function main() {
       continue;
     }
 
-    const hash = sha256Hex(`${options.model}:${options.voice}:${item.prompt_text_for_tts}`);
+    const voice = resolveVoiceForLanguage(options, item.prompt_language);
+    const hash = sha256Hex(`${options.model}:${voice}:${item.prompt_text_for_tts}`);
     const existing = item.audio_asset_id ? assetById.get(item.audio_asset_id) : null;
     if (existing && existing.text_sha256 === hash) {
       greenAssetBySetAndUid.set(`${item.set_id}::${item.item_uid}`, existing.id);
@@ -732,7 +760,7 @@ async function main() {
       apiKey: googleTtsKey,
       genAiClient,
       model: options.model,
-      voice: options.voice,
+      voice,
       textOrSsml: item.prompt_text_for_tts,
       isSsml: false,
       language: item.prompt_language,
@@ -749,7 +777,7 @@ async function main() {
       textSha256: hash,
       audioBuffer,
       ttsModel: options.model,
-      ttsVoice: options.voice,
+      ttsVoice: voice,
     });
     await supabaseRest(supabaseUrl, serviceRoleKey, `test_items?id=eq.${item.id}`, {
       method: "PATCH",
@@ -764,8 +792,9 @@ async function main() {
       if (item.module_key !== "red_test") continue;
       if (options.setId && item.set_id !== options.setId) continue;
 
+      const voice = resolveVoiceForLanguage(options, item.prompt_language);
       const built = buildRedPromptForModel(item.item_uid, item.hints_json ?? [], options.model);
-      const hash = sha256Hex(`${options.model}:${options.voice}:${built.textOrSsml}`);
+      const hash = sha256Hex(`${options.model}:${voice}:${built.textOrSsml}`);
       const existing = item.audio_asset_id ? assetById.get(item.audio_asset_id) : null;
       if (existing && existing.text_sha256 === hash) continue;
 
@@ -773,7 +802,7 @@ async function main() {
         apiKey: googleTtsKey,
         genAiClient,
         model: options.model,
-        voice: options.voice,
+        voice,
         textOrSsml: built.textOrSsml,
         isSsml: built.isSsml,
         language: item.prompt_language,
@@ -790,7 +819,7 @@ async function main() {
         textSha256: hash,
         audioBuffer,
         ttsModel: options.model,
-        ttsVoice: options.voice,
+        ttsVoice: voice,
       });
       await supabaseRest(supabaseUrl, serviceRoleKey, `test_items?id=eq.${item.id}`, {
         method: "PATCH",
@@ -843,11 +872,12 @@ async function main() {
         const existing = existingId ? assetById.get(existingId) : null;
         if (existing && existing.text_sha256 === hash) continue;
 
+        const voice = resolveVoiceForLanguage(options, lang);
         const { audioBuffer, contentType, ext } = await synthesizeTts({
           apiKey: googleTtsKey,
           genAiClient,
           model: options.model,
-          voice: options.voice,
+          voice,
           textOrSsml: text,
           isSsml: false,
           language: lang,
@@ -863,7 +893,7 @@ async function main() {
           textSha256: hash,
           audioBuffer,
           ttsModel: options.model,
-          ttsVoice: options.voice,
+          ttsVoice: voice,
         });
         if (lang === "en") {
           updates.audio_asset_id_en = saved.id;
@@ -894,7 +924,10 @@ async function main() {
         status: "completed",
         packageVersion: options.packageVersion,
         model: options.model,
-        voice: options.voice,
+        voices: {
+          en: resolveVoiceForLanguage(options, "en"),
+          vi: resolveVoiceForLanguage(options, "vi"),
+        },
       },
       null,
       2,
