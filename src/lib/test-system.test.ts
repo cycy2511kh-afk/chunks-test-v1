@@ -16,10 +16,33 @@ import {
   BLUE_SPEED_MAX,
   BLUE_SPEED_PRESETS,
   clampAudioRate,
+  DEFAULT_UNLOCKED_SETS,
+  getDefaultPlaybackSpeed,
   getPreviewTestItems,
+  getTestLevelSpec,
+  GREEN_RED_SPEED_DEFAULT,
+  GREEN_RED_SPEED_PRESETS,
   hasModuleAccess,
+  isTestSetLocked,
   TEST_LEVELS_24,
 } from './test-catalog-preview';
+import {
+  isObserveAnalysisSession,
+  isTestResultSession,
+  partitionSessionsByScope,
+} from './session-scope';
+import {
+  DIMENSION_INTRO_SPECS,
+  getDimensionIntroSpec,
+  playDimensionIntroMockup,
+  stopDimensionIntroMockup,
+} from './dimension-intro-audio';
+import {
+  formatPlacementLabel,
+  getRedHintPlacements,
+  RED_PLACEMENT_MATRIX_24,
+} from './red-placement-matrix';
+import { getRedHintPlacements as getIngestRedHintPlacements } from '../../scripts/ingest-test-packages.mjs';
 import {
   DEFAULT_NARRATION_TEMPLATES,
   isNarrationStale,
@@ -1241,5 +1264,564 @@ describe('SupabaseDataStore test system extensions & preview FK safety', () => {
     await expect(
       store.updateModulePermissions('teacher-preview-1', { red_test: true })
     ).rejects.toSatisfy((err: unknown) => isAuthInvalidError(err));
+  });
+});
+
+describe('R1: session-scope partitioning (Result vs Analysis separation)', () => {
+  const makeSession = (
+    id: string,
+    moduleKey?: ObserveSession['moduleKey']
+  ): ObserveSession => ({
+    id,
+    teacherId: 'teacher-1',
+    title: `Session ${id}`,
+    studentIds: ['stu-1'],
+    startedAt: '2026-12-15T08:00:00.000Z',
+    finishedAt: '2026-12-15T08:10:00.000Z',
+    attempts: [],
+    ...(moduleKey ? { moduleKey } : {}),
+  });
+
+  it('classifies moduleKey sessions as Test Results and non-moduleKey sessions as Observe Analysis', () => {
+    const observe = makeSession('obs-1');
+    const green = makeSession('tst-g', 'green_test');
+    const red = makeSession('tst-r', 'red_test');
+    const blue = makeSession('tst-b', 'blue_test');
+
+    expect(isTestResultSession(observe)).toBe(false);
+    expect(isObserveAnalysisSession(observe)).toBe(true);
+
+    for (const testSess of [green, red, blue]) {
+      expect(isTestResultSession(testSess)).toBe(true);
+      expect(isObserveAnalysisSession(testSess)).toBe(false);
+    }
+
+    const partitioned = partitionSessionsByScope([observe, green, red, blue]);
+    expect(partitioned.observeSessions.map((s) => s.id)).toEqual(['obs-1']);
+    expect(partitioned.testResultSessions.map((s) => s.id)).toEqual([
+      'tst-g',
+      'tst-r',
+      'tst-b',
+    ]);
+  });
+});
+
+describe('R2: 0D–7D dimension intro mockup specs & playback abort handling', () => {
+  afterEach(() => {
+    stopDimensionIntroMockup();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it('derives all 8 dimensions (0D–7D) deterministically from TEST_LEVELS_24', () => {
+    expect(DIMENSION_INTRO_SPECS).toHaveLength(8);
+    expect(DIMENSION_INTRO_SPECS.map((s) => s.dimension)).toEqual([
+      '0D',
+      '1D',
+      '2D',
+      '3D',
+      '4D',
+      '5D',
+      '6D',
+      '7D',
+    ]);
+
+    for (const [idx, spec] of DIMENSION_INTRO_SPECS.entries()) {
+      const levels = TEST_LEVELS_24.filter(
+        (l) => l.dimension === spec.dimension
+      );
+      const expectedCci = Array.from(new Set(levels.map((l) => l.cciA))).sort(
+        (a, b) => a - b
+      );
+      expect(spec.mode).toBe(idx + 1);
+      expect(spec.language).toBe(idx < 4 ? 'en' : 'vi');
+      expect(spec.cvrOhm).toBe(levels[0].cvrOhm);
+      expect(spec.cciValues).toEqual(expectedCci);
+      expect(spec.questionCount).toBe(3);
+      expect(spec.script).toContain(spec.dimension);
+      expect(spec.script).toContain(`${spec.cvrOhm}Ω`);
+      expect(getDimensionIntroSpec(spec.dimension)).toEqual(spec);
+    }
+
+    expect(getDimensionIntroSpec('UNKNOWN').dimension).toBe('0D');
+  });
+
+  it('plays when muted, respects pre-aborted AbortSignal, and aborts mid-flight via stopDimensionIntroMockup', async () => {
+    const mutedRes = await playDimensionIntroMockup('2D', {
+      audioMuted: true,
+    });
+    expect(mutedRes).toBe('played');
+
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const preRes = await playDimensionIntroMockup('0D', {
+      audioMuted: false,
+      signal: preAborted.signal,
+    });
+    expect(preRes).toBe('aborted');
+
+    vi.useFakeTimers();
+    const activePromise = playDimensionIntroMockup('5D', {
+      audioMuted: false,
+    });
+    stopDimensionIntroMockup();
+    await expect(activePromise).resolves.toBe('aborted');
+
+    const abortController = new AbortController();
+    const signalPromise = playDimensionIntroMockup('6D', {
+      audioMuted: false,
+      signal: abortController.signal,
+    });
+    abortController.abort();
+    await expect(signalPromise).resolves.toBe('aborted');
+
+    const fullPromise = playDimensionIntroMockup('1D', {
+      audioMuted: false,
+    });
+    await vi.advanceTimersByTimeAsync(400);
+    await expect(fullPromise).resolves.toBe('played');
+  });
+
+  it('cancels suspended AudioContext before oscillator creation on rapid switching or stopDimensionIntroMockup', async () => {
+    vi.useFakeTimers();
+
+    const contexts: Array<{
+      oscillatorCount: number;
+      closed: boolean;
+    }> = [];
+
+    class FakeSuspendedAudioContext {
+      state: 'suspended' | 'running' | 'closed' = 'suspended';
+      currentTime = 0;
+      destination = {};
+      private tracker: { oscillatorCount: number; closed: boolean };
+
+      constructor() {
+        this.tracker = { oscillatorCount: 0, closed: false };
+        contexts.push(this.tracker);
+      }
+
+      resume() {
+        return new Promise<void>((resolve) => {
+          setTimeout(() => {
+            if (this.state === 'suspended') {
+              this.state = 'running';
+            }
+            resolve();
+          }, 15);
+        });
+      }
+
+      createOscillator() {
+        this.tracker.oscillatorCount += 1;
+        return {
+          type: 'sine',
+          frequency: { setValueAtTime: vi.fn() },
+          connect: vi.fn(),
+          start: vi.fn(),
+          stop: vi.fn(),
+        };
+      }
+
+      createGain() {
+        return {
+          gain: {
+            setValueAtTime: vi.fn(),
+            exponentialRampToValueAtTime: vi.fn(),
+          },
+          connect: vi.fn(),
+        };
+      }
+
+      close() {
+        this.state = 'closed';
+        this.tracker.closed = true;
+        return Promise.resolve();
+      }
+    }
+
+    vi.stubGlobal('window', {
+      AudioContext: FakeSuspendedAudioContext,
+    });
+
+    // 1. Rapid switch 0D -> 1D while 0D AudioContext.resume() is still pending
+    const p0 = playDimensionIntroMockup('0D', { audioMuted: false });
+    await vi.advanceTimersByTimeAsync(5);
+    const p1 = playDimensionIntroMockup('1D', { audioMuted: false });
+    await vi.advanceTimersByTimeAsync(20);
+
+    await expect(p0).resolves.toBe('aborted');
+    expect(contexts[0].oscillatorCount).toBe(0);
+    expect(contexts[0].closed).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(360);
+    await expect(p1).resolves.toBe('played');
+    expect(contexts[1].oscillatorCount).toBe(2);
+
+    // 2. Explicit stopDimensionIntroMockup() while 2D AudioContext.resume() is pending
+    const p2 = playDimensionIntroMockup('2D', { audioMuted: false });
+    await vi.advanceTimersByTimeAsync(5);
+    stopDimensionIntroMockup();
+    await vi.advanceTimersByTimeAsync(15);
+
+    await expect(p2).resolves.toBe('aborted');
+    expect(contexts[2].oscillatorCount).toBe(0);
+    expect(contexts[2].closed).toBe(true);
+  });
+});
+
+describe('R3 & R4: Set locking rules & Green/Red playback speed defaults', () => {
+  const originalAudio = globalThis.Audio;
+
+  afterEach(() => {
+    Object.defineProperty(globalThis, 'Audio', {
+      value: originalAudio,
+      configurable: true,
+    });
+  });
+
+  it('locks Set 2 and Set 3 by default and locks any non-active Set while running', () => {
+    expect([...DEFAULT_UNLOCKED_SETS]).toEqual(['Set 1']);
+
+    // Default / Set 1 selected, idle
+    expect(isTestSetLocked('Set 1')).toBe(false);
+    expect(isTestSetLocked('Set 2')).toBe(true);
+    expect(isTestSetLocked('Set 3')).toBe(true);
+    expect(
+      isTestSetLocked('Set 2', { activeSetId: 'Set 1', isTestRunning: false })
+    ).toBe(true);
+
+    // Running on Set 1 locks Set 2 & Set 3
+    expect(
+      isTestSetLocked('Set 1', { activeSetId: 'Set 1', isTestRunning: true })
+    ).toBe(false);
+    expect(
+      isTestSetLocked('Set 2', { activeSetId: 'Set 1', isTestRunning: true })
+    ).toBe(true);
+    expect(
+      isTestSetLocked('Set 3', { activeSetId: 'Set 1', isTestRunning: true })
+    ).toBe(true);
+
+    // Running on Set 2 (even with all sets unlocked) locks Set 1 & Set 3
+    expect(
+      isTestSetLocked('Set 1', {
+        activeSetId: 'Set 2',
+        isTestRunning: true,
+        unlockedSets: ['Set 1', 'Set 2', 'Set 3'],
+      })
+    ).toBe(true);
+    expect(
+      isTestSetLocked('Set 2', {
+        activeSetId: 'Set 2',
+        isTestRunning: true,
+        unlockedSets: ['Set 1', 'Set 2', 'Set 3'],
+      })
+    ).toBe(false);
+    expect(
+      isTestSetLocked('Set 3', {
+        activeSetId: 'Set 2',
+        isTestRunning: true,
+        unlockedSets: ['Set 1', 'Set 2', 'Set 3'],
+      })
+    ).toBe(true);
+  });
+
+  it('defaults Green & Red playback speed to 1.0x, Blue to 1.5x, and applies options.playbackSpeed to Green & Red items', async () => {
+    expect(GREEN_RED_SPEED_DEFAULT).toBe(1.0);
+    expect([...GREEN_RED_SPEED_PRESETS]).toEqual([0.75, 1.0, 1.25, 1.5, 2.0]);
+    expect(getDefaultPlaybackSpeed('green_test')).toBe(1.0);
+    expect(getDefaultPlaybackSpeed('red_test')).toBe(1.0);
+    expect(getDefaultPlaybackSpeed('blue_test')).toBe(1.5);
+    expect(getDefaultPlaybackSpeed(undefined)).toBe(1.0);
+    expect(clampAudioRate(Number.NaN, 1.0)).toBe(1.0);
+    expect(clampAudioRate(Number.POSITIVE_INFINITY, 1.0)).toBe(1.0);
+
+    const createdAudios: Array<{ src: string; playbackRate: number }> = [];
+    class FakeAudio {
+      src: string;
+      playbackRate = 1;
+      private listeners = new Map<string, Array<() => void>>();
+
+      constructor(src: string) {
+        this.src = src;
+        createdAudios.push(this);
+      }
+
+      addEventListener(type: string, cb: () => void) {
+        const list = this.listeners.get(type) ?? [];
+        list.push(cb);
+        this.listeners.set(type, list);
+      }
+
+      removeEventListener(type: string, cb: () => void) {
+        const list = this.listeners.get(type) ?? [];
+        this.listeners.set(
+          type,
+          list.filter((fn) => fn !== cb)
+        );
+      }
+
+      pause() {}
+
+      play() {
+        setTimeout(() => {
+          for (const cb of this.listeners.get('ended') ?? []) cb();
+        }, 0);
+        return Promise.resolve();
+      }
+    }
+
+    Object.defineProperty(globalThis, 'Audio', {
+      value: FakeAudio,
+      configurable: true,
+    });
+
+    const greenItem: TestItem = {
+      ...getPreviewTestItems('green_test', 'Set 1', 1)[0],
+      audioUrl: 'https://cdn.example/green-q1.wav',
+    };
+    const redItem: TestItem = {
+      ...getPreviewTestItems('red_test', 'Set 1', 4)[0],
+      audioUrl: 'https://cdn.example/red-q4.wav',
+    };
+
+    await playTestItemSequence({
+      item: greenItem,
+      itemOrder: 1,
+      options: {
+        includeNumberPrefix: true,
+        playColorFeedback: true,
+        autoAdvance: true,
+        playbackSpeed: 1.25,
+      },
+      audioMuted: false,
+    });
+
+    await playTestItemSequence({
+      item: redItem,
+      itemOrder: 4,
+      options: {
+        includeNumberPrefix: false,
+        playColorFeedback: true,
+        autoAdvance: true,
+        playbackSpeed: 0.75,
+      },
+      audioMuted: false,
+    });
+
+    expect(createdAudios).toHaveLength(3);
+    expect(createdAudios[0].src).toBe('/audio/number_1.wav');
+    expect(createdAudios[0].playbackRate).toBe(1.0);
+    expect(createdAudios[1].src).toBe('https://cdn.example/green-q1.wav');
+    expect(createdAudios[1].playbackRate).toBe(1.25);
+    expect(createdAudios[2].src).toBe('https://cdn.example/red-q4.wav');
+    expect(createdAudios[2].playbackRate).toBe(0.75);
+  });
+});
+
+describe('R5: Red 24Q placement matrix, single-language payloads & RPC fallback', () => {
+  const rankMap = { start: 0, middle: 1, end: 2 } as const;
+
+  beforeEach(() => {
+    mockSupabaseFrom.mockReset();
+    mockSupabaseRpc.mockReset();
+    mockGetSession.mockReset();
+    mockChannelSend.mockReset().mockResolvedValue('ok');
+    mockChannelSubscribe.mockReset();
+    mockChannelOn.mockReset();
+    mockChannel.mockReset().mockImplementation(() => {
+      const ch = {
+        on: (...args: unknown[]) => {
+          mockChannelOn(...args);
+          return ch;
+        },
+        subscribe: () => {
+          mockChannelSubscribe();
+          return ch;
+        },
+        send: (...args: unknown[]) => mockChannelSend(...args),
+      };
+      return ch;
+    });
+    mockRemoveChannel.mockReset().mockResolvedValue('ok');
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('satisfies hintCount length, monotonic start<=middle<=end order, and 0 adjacent collisions across Q1..Q24 and Sets 1..3', () => {
+    expect(RED_PLACEMENT_MATRIX_24).toHaveLength(24);
+
+    for (const setId of [undefined, 'Set 1', 'Set 2', 'Set 3'] as const) {
+      let prevSignature: string | null = null;
+      for (let level = 1; level <= 24; level += 1) {
+        const spec = getTestLevelSpec(level);
+        const placements = getRedHintPlacements(
+          level,
+          spec.redHintCount,
+          setId
+        );
+
+        expect(placements).toHaveLength(spec.redHintCount);
+
+        for (let i = 1; i < placements.length; i += 1) {
+          expect(rankMap[placements[i - 1]]).toBeLessThanOrEqual(
+            rankMap[placements[i]]
+          );
+        }
+
+        const signature = placements.join('|');
+        if (prevSignature !== null) {
+          expect(signature).not.toBe(prevSignature);
+        }
+        prevSignature = signature;
+      }
+    }
+
+    expect(formatPlacementLabel('start', 'en')).toBe('Start of sentence');
+    expect(formatPlacementLabel('middle', 'en')).toBe('Middle of sentence');
+    expect(formatPlacementLabel('end', 'en')).toBe('End of sentence');
+    expect(formatPlacementLabel('start', 'vi')).toBe('Đầu câu');
+    expect(formatPlacementLabel('middle', 'vi')).toBe('Giữa câu');
+    expect(formatPlacementLabel('end', 'vi')).toBe('Cuối câu');
+  });
+
+  it('matches ingest-test-packages.mjs placement matrix 1:1 across Sets 1–3 and Levels 1–24 with distinct set rotations', () => {
+    for (let level = 1; level <= 24; level += 1) {
+      const spec = getTestLevelSpec(level);
+      const signaturesForLevel = new Set<string>();
+
+      for (const setId of ['Set 1', 'Set 2', 'Set 3'] as const) {
+        const clientPlacements = getRedHintPlacements(
+          level,
+          spec.redHintCount,
+          setId
+        );
+        const ingestPlacements = getIngestRedHintPlacements(
+          level,
+          spec.redHintCount,
+          setId
+        );
+        expect(ingestPlacements).toEqual(clientPlacements);
+        signaturesForLevel.add(clientPlacements.join('|'));
+      }
+
+      // Every mode rotates across 3 distinct configurations per Set
+      expect(signaturesForLevel.size).toBe(3);
+    }
+  });
+
+  it('attaches strict promptLanguage & placement to buildRedSecondaryPayload across Q1–24 without leaking sentences or scores', () => {
+    for (let level = 1; level <= 24; level += 1) {
+      const item: TestItem = {
+        ...getPreviewTestItems('red_test', 'Set 1', level)[0],
+        sentenceEn: `SECRET_EN_${level}`,
+        sentenceVi: `SECRET_VI_${level}`,
+      };
+      const payload = buildRedSecondaryPayload({
+        runId: `run-${level}`,
+        item,
+        currentItemIndex: level - 1,
+        status: 'active',
+      });
+
+      expect(payload.promptLanguage).toBe(level <= 12 ? 'en' : 'vi');
+      expect(payload.activeHints).toHaveLength(item.hintCount ?? 1);
+      for (const hint of payload.activeHints) {
+        expect(['start', 'middle', 'end']).toContain(hint.placement);
+      }
+
+      const serialized = JSON.stringify(payload);
+      expect(serialized).not.toContain(`SECRET_EN_${level}`);
+      expect(serialized).not.toContain(`SECRET_VI_${level}`);
+      expect(serialized).not.toContain('translation');
+      expect(serialized).not.toContain('effectiveColor');
+    }
+  });
+
+  it('falls back gracefully on missing prompt_language column during publishState and hydrates legacy RPC rows on subscribe', async () => {
+    vi.useFakeTimers();
+    const upserts: Array<Record<string, unknown>> = [];
+    mockGetSession.mockResolvedValue({
+      data: { session: { user: { id: 'teacher-1' } } },
+    });
+    mockSupabaseFrom.mockImplementation(() => ({
+      upsert: vi.fn(async (row: Record<string, unknown>) => {
+        upserts.push(row);
+        if ('prompt_language' in row) {
+          return {
+            error: {
+              code: '42703',
+              message:
+                'column test_run_sync_state.prompt_language does not exist',
+            },
+          };
+        }
+        return { error: null };
+      }),
+    }));
+
+    const bridge = new RedScreenSyncBridge();
+    const viItem = getPreviewTestItems('red_test', 'Set 1', 22)[0];
+    const viPayload = buildRedSecondaryPayload({
+      runId: 'run-vi-22',
+      item: viItem,
+      currentItemIndex: 21,
+      status: 'active',
+    });
+
+    await bridge.publishState(viPayload, 'share-token-0123456789abcdef');
+    expect(upserts).toHaveLength(2);
+    expect(upserts[0]).toHaveProperty('prompt_language', 'vi');
+    expect(upserts[1]).not.toHaveProperty('prompt_language');
+
+    // Subsequent publish uses cached fallback without retrying prompt_language
+    await bridge.publishState(viPayload, 'share-token-0123456789abcdef');
+    expect(upserts).toHaveLength(3);
+    expect(upserts[2]).not.toHaveProperty('prompt_language');
+
+    // Legacy RPC row omitting prompt_language & placement still resolves promptLanguage='vi' and valid placements
+    mockSupabaseRpc.mockResolvedValue({
+      data: [
+        {
+          run_id: 'run-vi-legacy-22',
+          level: 22,
+          mode: 8,
+          current_item_index: 21,
+          hint_count: 4,
+          active_hints_json: [
+            { slot: 1, category: 'Chunks', text: 'Doanh số' },
+            { slot: 2, category: 'Word types', detail: 'Verb', text: 'đánh giá' },
+            { slot: 3, category: 'Logic word', text: 'sau cùng' },
+            { slot: 4, category: 'Fancy word', text: 'bứt phá' },
+          ],
+          status: 'active',
+          updated_at: '2026-12-15T12:00:00.000Z',
+        },
+      ],
+      error: null,
+    });
+
+    const received: Array<{
+      promptLanguage?: string;
+      activeHints: Array<{ placement?: string }>;
+    }> = [];
+    const unsubscribe = bridge.subscribe(
+      'run-vi-legacy-22',
+      'share-token-0123456789abcdef',
+      (state) => received.push(state)
+    );
+    await vi.advanceTimersByTimeAsync(10);
+    unsubscribe();
+
+    expect(received).toHaveLength(1);
+    expect(received[0].promptLanguage).toBe('vi');
+    expect(received[0].activeHints.map((h) => h.placement)).toEqual([
+      'start',
+      'start',
+      'middle',
+      'end',
+    ]);
   });
 });

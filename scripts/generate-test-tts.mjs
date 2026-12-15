@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { GoogleGenAI } from "@google/genai";
 import { readXlsxWorkbook } from "./lib/xlsx-reader.mjs";
 
 const ALLOWED_SETS = new Set(["Set 1", "Set 2", "Set 3"]);
@@ -11,6 +12,33 @@ const ALLOWED_MODULES = new Set([
   "blue_test",
   "narration",
 ]);
+
+const DEFAULT_TTS_MODEL = "gemini-3.8-flash-tts";
+const DEFAULT_TTS_VOICE = "Callirrhoe";
+
+const REVIEW_24Q_SHEET_MAP = [
+  { name: "02_Set1_Green_Focus", setId: "Set 1", moduleKey: "green_test" },
+  { name: "03_Set1_Red_Improv", setId: "Set 1", moduleKey: "red_test" },
+  { name: "04_Set1_Blue_Observe", setId: "Set 1", moduleKey: "blue_test" },
+  { name: "05_Set2_Green_Focus", setId: "Set 2", moduleKey: "green_test" },
+  { name: "06_Set2_Red_Improv", setId: "Set 2", moduleKey: "red_test" },
+  { name: "07_Set2_Blue_Observe", setId: "Set 2", moduleKey: "blue_test" },
+  { name: "08_Set3_Green_Focus", setId: "Set 3", moduleKey: "green_test" },
+  { name: "09_Set3_Red_Improv", setId: "Set 3", moduleKey: "red_test" },
+  { name: "10_Set3_Blue_Observe", setId: "Set 3", moduleKey: "blue_test" },
+];
+
+const LEGACY_SHEET_MAP = [
+  { name: "04_Set1_Green_Focus", setId: "Set 1", moduleKey: "green_test" },
+  { name: "05_Set1_Red_Improv", setId: "Set 1", moduleKey: "red_test" },
+  { name: "06_Set1_Blue_Observe", setId: "Set 1", moduleKey: "blue_test" },
+  { name: "07_Set2_Green_Focus", setId: "Set 2", moduleKey: "green_test" },
+  { name: "08_Set2_Red_Improv", setId: "Set 2", moduleKey: "red_test" },
+  { name: "09_Set2_Blue_Observe", setId: "Set 2", moduleKey: "blue_test" },
+  { name: "10_Set3_Green_Focus", setId: "Set 3", moduleKey: "green_test" },
+  { name: "11_Set3_Red_Improv", setId: "Set 3", moduleKey: "red_test" },
+  { name: "12_Set3_Blue_Observe", setId: "Set 3", moduleKey: "blue_test" },
+];
 
 function loadDotEnvIfPresent(envPath) {
   if (!fs.existsSync(envPath)) return;
@@ -40,6 +68,8 @@ function parseCliArgs(argv) {
     packageVersion: "v1",
     setId: null,
     moduleFilter: null,
+    model: (process.env.TTS_MODEL ?? DEFAULT_TTS_MODEL).trim() || DEFAULT_TTS_MODEL,
+    voice: (process.env.TTS_VOICE ?? DEFAULT_TTS_VOICE).trim() || DEFAULT_TTS_VOICE,
     outputDir: path.resolve(process.cwd(), ".tmp-tts"),
     xlsx: null,
   };
@@ -60,6 +90,14 @@ function parseCliArgs(argv) {
       args.moduleFilter = argv[++i].trim();
     } else if (token.startsWith("--module=")) {
       args.moduleFilter = token.slice("--module=".length).trim();
+    } else if (token === "--model" && argv[i + 1]) {
+      args.model = argv[++i].trim() || DEFAULT_TTS_MODEL;
+    } else if (token.startsWith("--model=")) {
+      args.model = token.slice("--model=".length).trim() || DEFAULT_TTS_MODEL;
+    } else if (token === "--voice" && argv[i + 1]) {
+      args.voice = argv[++i].trim() || DEFAULT_TTS_VOICE;
+    } else if (token.startsWith("--voice=")) {
+      args.voice = token.slice("--voice=".length).trim() || DEFAULT_TTS_VOICE;
     } else if (token === "--output-dir" && argv[i + 1]) {
       args.outputDir = path.resolve(argv[++i]);
     } else if (token.startsWith("--output-dir=")) {
@@ -81,6 +119,10 @@ function parseCliArgs(argv) {
   }
 
   return args;
+}
+
+export function isGeminiTtsModel(model) {
+  return String(model ?? "").trim().toLowerCase().startsWith("gemini-");
 }
 
 function sha256Hex(text) {
@@ -114,6 +156,19 @@ export function buildRedHintsSsml(hints) {
   return `<speak>${body}</speak>`;
 }
 
+export function buildRedHintsGeminiPrompt(hints) {
+  const ordered = [...(Array.isArray(hints) ? hints : [])]
+    .sort((a, b) => Number(a.slot ?? 0) - Number(b.slot ?? 0))
+    .map((h) => String(h.text ?? "").trim())
+    .filter(Boolean);
+
+  if (ordered.length === 0) {
+    throw new Error("Cannot build Red Gemini TTS prompt from empty hints array.");
+  }
+
+  return ordered.length >= 2 ? ordered.join(" <short pause> ") : ordered[0];
+}
+
 function validateRedSsml(itemUid, hints, ssml) {
   const hintList = Array.isArray(hints) ? hints : [];
   if (hintList.length >= 2 && !ssml.includes('<break time="1000ms"/>')) {
@@ -130,6 +185,68 @@ function validateRedSsml(itemUid, hints, ssml) {
       }
     }
   }
+}
+
+function validateRedGeminiPrompt(itemUid, hints, prompt) {
+  const hintList = Array.isArray(hints) ? hints : [];
+  if (hintList.length >= 2 && !prompt.includes("<short pause>")) {
+    throw new Error(`Red Gemini prompt missing <short pause> tag for ${itemUid}`);
+  }
+  if (hintList.length === 1 && prompt.includes("<short pause>")) {
+    throw new Error(`Red 1-hint Gemini prompt must not include <short pause> for ${itemUid}`);
+  }
+  for (const h of hintList) {
+    if (h.detail && Number(h.slot) === 2) {
+      const posPrefix = `${String(h.detail).trim()}:`;
+      if (prompt.toLowerCase().includes(posPrefix.toLowerCase())) {
+        throw new Error(`Red Gemini prompt leaked Hint 2 POS label '${posPrefix}' for ${itemUid}`);
+      }
+    }
+  }
+}
+
+function extractHintsFromWorkbookRow(row) {
+  const payloadRaw = String(row.Secondary_Screen_Display_Payload ?? "").trim();
+  if (payloadRaw) {
+    const parsed = JSON.parse(payloadRaw);
+    if (Array.isArray(parsed?.hints) && parsed.hints.length > 0) {
+      return parsed.hints;
+    }
+  }
+
+  const hints = [];
+  const h1 = String(row.Hint_1_Chunks_Text ?? row.Hint_1_Chunks ?? "").trim();
+  if (h1) hints.push({ slot: 1, category: "Chunks", text: h1 });
+
+  const h2 = String(row.Hint_2_Word_Types_Text ?? row.Hint_2_Word_Type ?? "").trim();
+  const h2Pos = String(row.Hint_2_Word_Type_POS ?? row.Hint_2_POS ?? "").trim();
+  if (h2) {
+    hints.push({
+      slot: 2,
+      category: "Word types",
+      ...(h2Pos ? { detail: h2Pos } : {}),
+      text: h2,
+    });
+  }
+
+  const h3 = String(row.Hint_3_Logic_Word_Text ?? row.Hint_3_Logic_Word ?? "").trim();
+  if (h3) hints.push({ slot: 3, category: "Logic word", text: h3 });
+
+  const h4 = String(row.Hint_4_Fancy_Word_Text ?? row.Hint_4_Fancy_Word ?? "").trim();
+  if (h4) hints.push({ slot: 4, category: "Fancy word", text: h4 });
+
+  return hints;
+}
+
+function buildRedPromptForModel(itemUid, hints, model) {
+  if (isGeminiTtsModel(model)) {
+    const prompt = buildRedHintsGeminiPrompt(hints);
+    validateRedGeminiPrompt(itemUid, hints, prompt);
+    return { textOrSsml: prompt, isSsml: false };
+  }
+  const ssml = buildRedHintsSsml(hints);
+  validateRedSsml(itemUid, hints, ssml);
+  return { textOrSsml: ssml, isSsml: true };
 }
 
 function runOfflinePolicyDryRun(options) {
@@ -149,10 +266,14 @@ function runOfflinePolicyDryRun(options) {
     },
   ];
 
-  const validatedSsml = samples.map((s) => {
-    const ssml = buildRedHintsSsml(s.hints);
-    validateRedSsml(s.itemUid, s.hints, ssml);
-    return { itemUid: s.itemUid, hintCount: s.hints.length, ssml };
+  const validatedPrompts = samples.map((s) => {
+    const built = buildRedPromptForModel(s.itemUid, s.hints, options.model);
+    return {
+      itemUid: s.itemUid,
+      hintCount: s.hints.length,
+      prompt: built.textOrSsml,
+      isSsml: built.isSsml,
+    };
   });
 
   const narrationSamples = [
@@ -163,6 +284,9 @@ function runOfflinePolicyDryRun(options) {
   return {
     mode: "dry-run",
     source: "offline-policy-check",
+    model: options.model,
+    voice: options.voice,
+    audioFormat: isGeminiTtsModel(options.model) ? "audio/wav" : "audio/mpeg",
     packageVersion: options.packageVersion,
     setFilter: options.setId ?? "all",
     moduleFilter: options.moduleFilter ?? "all",
@@ -170,11 +294,11 @@ function runOfflinePolicyDryRun(options) {
     filesWritten: 0,
     policiesVerified: {
       greenSingleLanguageTts: true,
-      redSsmlBreak1000msNoDetailPosSpoken: true,
+      redPauseAndNoDetailPosSpoken: true,
       blueZeroTtsCallsReusesGreenAsset: true,
       narrationSkipsCustomUpload: true,
     },
-    validatedSsml,
+    validatedPrompts,
     narrationSampleHandling: narrationSamples,
     errors: 0,
   };
@@ -182,22 +306,13 @@ function runOfflinePolicyDryRun(options) {
 
 function runXlsxDryRun(options) {
   const wb = readXlsxWorkbook(options.xlsx);
-  const sheetMap = [
-    { name: "04_Set1_Green_Focus", setId: "Set 1", moduleKey: "green_test" },
-    { name: "05_Set1_Red_Improv", setId: "Set 1", moduleKey: "red_test" },
-    { name: "06_Set1_Blue_Observe", setId: "Set 1", moduleKey: "blue_test" },
-    { name: "07_Set2_Green_Focus", setId: "Set 2", moduleKey: "green_test" },
-    { name: "08_Set2_Red_Improv", setId: "Set 2", moduleKey: "red_test" },
-    { name: "09_Set2_Blue_Observe", setId: "Set 2", moduleKey: "blue_test" },
-    { name: "10_Set3_Green_Focus", setId: "Set 3", moduleKey: "green_test" },
-    { name: "11_Set3_Red_Improv", setId: "Set 3", moduleKey: "red_test" },
-    { name: "12_Set3_Blue_Observe", setId: "Set 3", moduleKey: "blue_test" },
-  ];
+  const isReview24Q = Boolean(wb.sheets["02_Set1_Green_Focus"]);
+  const sheetMap = isReview24Q ? REVIEW_24Q_SHEET_MAP : LEGACY_SHEET_MAP;
 
   let greenPlanned = 0;
   let redPlanned = 0;
   let blueLinked = 0;
-  let redSsmlChecked = 0;
+  let redPromptsValidated = 0;
 
   for (const s of sheetMap) {
     if (options.setId && s.setId !== options.setId) continue;
@@ -206,35 +321,49 @@ function runXlsxDryRun(options) {
     }
     const rows = wb.sheets[s.name] ?? [];
     for (const row of rows) {
-      if (s.moduleKey === "green_test") greenPlanned += 1;
-      else if (s.moduleKey === "blue_test") blueLinked += 1;
-      else if (s.moduleKey === "red_test") {
+      const itemUid = String(row.Item_UID ?? row.Item_ID ?? "").trim();
+      if (s.moduleKey === "green_test") {
+        greenPlanned += 1;
+      } else if (s.moduleKey === "blue_test") {
+        blueLinked += 1;
+      } else if (s.moduleKey === "red_test") {
         redPlanned += 1;
-        const payload = JSON.parse(row.Secondary_Screen_Display_Payload);
-        const ssml = buildRedHintsSsml(payload.hints);
-        validateRedSsml(row.Item_UID, payload.hints, ssml);
-        redSsmlChecked += 1;
+        const hints = extractHintsFromWorkbookRow(row);
+        buildRedPromptForModel(itemUid, hints, options.model);
+        redPromptsValidated += 1;
       }
     }
   }
 
-  const narrationRows = wb.sheets["03_Intro_Endtro_Config"] ?? [];
-  const narrationTtsRows = narrationRows.filter(
-    (r) => String(r.Audio_Source_Mode ?? "tts").trim() !== "custom_upload",
-  ).length;
-  const narrationCustomSkipped = narrationRows.length - narrationTtsRows;
+  const narrationRows = wb.sheets["03_Intro_Endtro_Config"];
+  let narrationTtsRows;
+  let narrationCustomSkipped;
+  if (Array.isArray(narrationRows) && narrationRows.length > 0) {
+    narrationTtsRows = narrationRows.filter(
+      (r) => String(r.Audio_Source_Mode ?? "tts").trim() !== "custom_upload",
+    ).length;
+    narrationCustomSkipped = narrationRows.length - narrationTtsRows;
+  } else {
+    // 11-sheet REVIEW_24Q workbook synthesizes 10 default TTS templates per package (test_intro, test_endtro, mode_1..mode_8)
+    narrationTtsRows = 10;
+    narrationCustomSkipped = 0;
+  }
 
   return {
     mode: "dry-run",
     source: "xlsx-workbook",
+    schemaFormat: isReview24Q ? "review_24q" : "legacy_approval",
     xlsx: options.xlsx,
+    model: options.model,
+    voice: options.voice,
+    audioFormat: isGeminiTtsModel(options.model) ? "audio/wav" : "audio/mpeg",
     packageVersion: options.packageVersion,
     ttsApiCallsExecuted: 0,
     filesWritten: 0,
     plannedCounts: {
       greenSingleLangTts: greenPlanned,
-      redSsmlTts: redPlanned,
-      redSsmlValidated: redSsmlChecked,
+      redPromptTts: redPlanned,
+      redPromptsValidated,
       blueTtsCalls: 0,
       blueGreenAssetLinks: blueLinked,
       narrationTtsTemplates: narrationTtsRows,
@@ -242,6 +371,46 @@ function runXlsxDryRun(options) {
     },
     errors: 0,
   };
+}
+
+function hasRiffWaveHeader(buffer) {
+  return (
+    buffer.length >= 12 &&
+    buffer.subarray(0, 4).toString("ascii") === "RIFF" &&
+    buffer.subarray(8, 12).toString("ascii") === "WAVE"
+  );
+}
+
+function parseSampleRateFromMimeType(mimeType) {
+  const match = String(mimeType ?? "").match(/rate=(\d+)/i);
+  if (match) {
+    const parsed = Number.parseInt(match[1], 10);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return 24000;
+}
+
+function wrapPcm16AsWav(pcmBuffer, sampleRate = 24000, channels = 1, bitsPerSample = 16) {
+  const byteRate = (sampleRate * channels * bitsPerSample) / 8;
+  const blockAlign = (channels * bitsPerSample) / 8;
+  const dataSize = pcmBuffer.length;
+  const header = Buffer.alloc(44);
+
+  header.write("RIFF", 0, "ascii");
+  header.writeUInt32LE(36 + dataSize, 4);
+  header.write("WAVE", 8, "ascii");
+  header.write("fmt ", 12, "ascii");
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(channels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(byteRate, 28);
+  header.writeUInt16LE(blockAlign, 32);
+  header.writeUInt16LE(bitsPerSample, 34);
+  header.write("data", 36, "ascii");
+  header.writeUInt32LE(dataSize, 40);
+
+  return Buffer.concat([header, pcmBuffer]);
 }
 
 async function supabaseRest(supabaseUrl, serviceRoleKey, pathAndQuery, options = {}) {
@@ -264,7 +433,63 @@ async function supabaseRest(supabaseUrl, serviceRoleKey, pathAndQuery, options =
   return data;
 }
 
-async function synthesizeGoogleTts({ apiKey, textOrSsml, isSsml, language }) {
+async function synthesizeGeminiTts({ genAiClient, model, voice, text }) {
+  if (model.startsWith("gemini-3.8-")) {
+    const interaction = await genAiClient.interactions.create({
+      model,
+      input: [
+        {
+          type: "user_input",
+          content: [{ type: "text", text }],
+        },
+      ],
+      response_format: { type: "audio" },
+      generation_config: {
+        speech_config: [{ voice }],
+      },
+    });
+    const audioData = interaction?.output_audio?.data;
+    const mimeType = interaction?.output_audio?.mime_type ?? "audio/wav";
+    if (!audioData) {
+      throw new Error(`Gemini Interactions TTS missing output_audio.data for ${model}`);
+    }
+    const raw = Buffer.from(audioData, "base64");
+    const wavBuffer = hasRiffWaveHeader(raw)
+      ? raw
+      : wrapPcm16AsWav(raw, parseSampleRateFromMimeType(mimeType));
+    return { audioBuffer: wavBuffer, contentType: "audio/wav", ext: "wav" };
+  }
+
+  const response = await genAiClient.models.generateContent({
+    model,
+    contents: [{ role: "user", parts: [{ text }] }],
+    config: {
+      responseModalities: ["AUDIO"],
+      speechConfig: {
+        voiceConfig: {
+          prebuiltVoiceConfig: {
+            voiceName: voice,
+          },
+        },
+      },
+    },
+  });
+  const parts = response?.candidates?.[0]?.content?.parts ?? [];
+  const audioPart = parts.find((part) => part?.inlineData?.data);
+  const inlineData = audioPart?.inlineData;
+  const base64Data = inlineData?.data ?? response?.data;
+  const mimeType = inlineData?.mimeType ?? "audio/L16;codec=pcm;rate=24000";
+  if (!base64Data) {
+    throw new Error(`Gemini generateContent TTS missing audio data for ${model}`);
+  }
+  const raw = Buffer.from(base64Data, "base64");
+  const wavBuffer = hasRiffWaveHeader(raw)
+    ? raw
+    : wrapPcm16AsWav(raw, parseSampleRateFromMimeType(mimeType));
+  return { audioBuffer: wavBuffer, contentType: "audio/wav", ext: "wav" };
+}
+
+async function synthesizeCloudTts({ apiKey, textOrSsml, isSsml, language }) {
   const voiceConfig =
     language === "vi"
       ? { languageCode: "vi-VN", name: "vi-VN-Neural2-A" }
@@ -283,10 +508,21 @@ async function synthesizeGoogleTts({ apiKey, textOrSsml, isSsml, language }) {
     },
   );
   if (!res.ok) {
-    throw new Error(`Google TTS failed (${res.status}): ${await res.text()}`);
+    throw new Error(`Google Cloud TTS failed (${res.status}): ${await res.text()}`);
   }
   const json = await res.json();
-  return Buffer.from(json.audioContent, "base64");
+  return {
+    audioBuffer: Buffer.from(json.audioContent, "base64"),
+    contentType: "audio/mpeg",
+    ext: "mp3",
+  };
+}
+
+async function synthesizeTts({ apiKey, genAiClient, model, voice, textOrSsml, isSsml, language }) {
+  if (isGeminiTtsModel(model)) {
+    return synthesizeGeminiTts({ genAiClient, model, voice, text: textOrSsml });
+  }
+  return synthesizeCloudTts({ apiKey, textOrSsml, isSsml, language });
 }
 
 async function uploadAudioToStorageAndRecord({
@@ -294,9 +530,12 @@ async function uploadAudioToStorageAndRecord({
   serviceRoleKey,
   assetKey,
   storagePath,
+  contentType,
   language,
   textSha256,
   audioBuffer,
+  ttsModel,
+  ttsVoice,
 }) {
   const uploadRes = await fetch(
     `${supabaseUrl}/storage/v1/object/test-audio/${storagePath}`,
@@ -305,7 +544,7 @@ async function uploadAudioToStorageAndRecord({
       headers: {
         apikey: serviceRoleKey,
         Authorization: `Bearer ${serviceRoleKey}`,
-        "Content-Type": "audio/mpeg",
+        "Content-Type": contentType,
         "x-upsert": "true",
       },
       body: audioBuffer,
@@ -334,6 +573,8 @@ async function uploadAudioToStorageAndRecord({
         source_mode: "tts",
         text_sha256: textSha256,
         byte_size: audioBuffer.byteLength,
+        tts_model: ttsModel,
+        tts_voice: ttsVoice,
       }),
     },
   );
@@ -341,8 +582,8 @@ async function uploadAudioToStorageAndRecord({
 }
 
 async function main() {
-  const options = parseCliArgs(process.argv.slice(2));
   loadDotEnvIfPresent(path.resolve(process.cwd(), ".env"));
+  const options = parseCliArgs(process.argv.slice(2));
 
   const supabaseUrl = (
     process.env.SUPABASE_URL ??
@@ -392,14 +633,13 @@ async function main() {
       }
 
       if (item.module_key === "green_test") {
-        const hash = sha256Hex(item.prompt_text_for_tts);
+        const hash = sha256Hex(`${options.model}:${options.voice}:${item.prompt_text_for_tts}`);
         const existing = item.audio_asset_id ? assetById.get(item.audio_asset_id) : null;
         if (existing && existing.text_sha256 === hash) greenSkipped += 1;
         else greenSynth += 1;
       } else if (item.module_key === "red_test") {
-        const ssml = buildRedHintsSsml(item.hints_json ?? []);
-        validateRedSsml(item.item_uid, item.hints_json ?? [], ssml);
-        const hash = sha256Hex(ssml);
+        const built = buildRedPromptForModel(item.item_uid, item.hints_json ?? [], options.model);
+        const hash = sha256Hex(`${options.model}:${options.voice}:${built.textOrSsml}`);
         const existing = item.audio_asset_id ? assetById.get(item.audio_asset_id) : null;
         if (existing && existing.text_sha256 === hash) redSkipped += 1;
         else redSynth += 1;
@@ -416,6 +656,8 @@ async function main() {
         {
           mode: "dry-run",
           source: "supabase-readonly",
+          model: options.model,
+          voice: options.voice,
           packageVersion: options.packageVersion,
           ttsApiCallsExecuted: 0,
           filesWritten: 0,
@@ -432,13 +674,21 @@ async function main() {
     return;
   }
 
-  const googleTtsKey = (process.env.GOOGLE_TTS_API_KEY ?? "").trim();
+  const googleTtsKey = (
+    process.env.GOOGLE_TTS_API_KEY ??
+    process.env.GEMINI_API_KEY ??
+    ""
+  ).trim();
   if (!supabaseUrl || !serviceRoleKey) {
     throw new Error("Missing SUPABASE_URL (or VITE_SUPABASE_URL) and SUPABASE_SERVICE_ROLE_KEY.");
   }
   if (!googleTtsKey && options.moduleFilter !== "blue_test") {
-    throw new Error("Missing GOOGLE_TTS_API_KEY for TTS synthesis.");
+    throw new Error("Missing GOOGLE_TTS_API_KEY (or GEMINI_API_KEY) for TTS synthesis.");
   }
+
+  const genAiClient = isGeminiTtsModel(options.model) && googleTtsKey
+    ? new GoogleGenAI({ apiKey: googleTtsKey, httpOptions: { apiVersion: "v1beta" } })
+    : null;
 
   fs.mkdirSync(options.outputDir, { recursive: true });
 
@@ -471,29 +721,35 @@ async function main() {
       continue;
     }
 
-    const hash = sha256Hex(item.prompt_text_for_tts);
+    const hash = sha256Hex(`${options.model}:${options.voice}:${item.prompt_text_for_tts}`);
     const existing = item.audio_asset_id ? assetById.get(item.audio_asset_id) : null;
     if (existing && existing.text_sha256 === hash) {
       greenAssetBySetAndUid.set(`${item.set_id}::${item.item_uid}`, existing.id);
       continue;
     }
 
-    const audioBuffer = await synthesizeGoogleTts({
+    const { audioBuffer, contentType, ext } = await synthesizeTts({
       apiKey: googleTtsKey,
+      genAiClient,
+      model: options.model,
+      voice: options.voice,
       textOrSsml: item.prompt_text_for_tts,
       isSsml: false,
       language: item.prompt_language,
     });
-    fs.writeFileSync(path.join(options.outputDir, `${item.item_uid}.mp3`), audioBuffer);
+    fs.writeFileSync(path.join(options.outputDir, `${item.item_uid}.${ext}`), audioBuffer);
 
     const saved = await uploadAudioToStorageAndRecord({
       supabaseUrl,
       serviceRoleKey,
       assetKey: `item_${options.packageVersion}_${item.item_uid}`,
-      storagePath: `items/${options.packageVersion}/green/${item.item_uid}.mp3`,
+      storagePath: `items/${options.packageVersion}/green/${item.item_uid}.${ext}`,
+      contentType,
       language: item.prompt_language,
       textSha256: hash,
       audioBuffer,
+      ttsModel: options.model,
+      ttsVoice: options.voice,
     });
     await supabaseRest(supabaseUrl, serviceRoleKey, `test_items?id=eq.${item.id}`, {
       method: "PATCH",
@@ -502,34 +758,39 @@ async function main() {
     greenAssetBySetAndUid.set(`${item.set_id}::${item.item_uid}`, saved.id);
   }
 
-  // 2. Red Test (SSML with <break time="1000ms"/>, NO detail POS spoken)
+  // 2. Red Test (Gemini <short pause> or Cloud TTS <break time="1000ms"/>, NO detail POS spoken)
   if (!options.moduleFilter || options.moduleFilter === "red_test") {
     for (const item of items) {
       if (item.module_key !== "red_test") continue;
       if (options.setId && item.set_id !== options.setId) continue;
 
-      const ssml = buildRedHintsSsml(item.hints_json ?? []);
-      validateRedSsml(item.item_uid, item.hints_json ?? [], ssml);
-      const hash = sha256Hex(ssml);
+      const built = buildRedPromptForModel(item.item_uid, item.hints_json ?? [], options.model);
+      const hash = sha256Hex(`${options.model}:${options.voice}:${built.textOrSsml}`);
       const existing = item.audio_asset_id ? assetById.get(item.audio_asset_id) : null;
       if (existing && existing.text_sha256 === hash) continue;
 
-      const audioBuffer = await synthesizeGoogleTts({
+      const { audioBuffer, contentType, ext } = await synthesizeTts({
         apiKey: googleTtsKey,
-        textOrSsml: ssml,
-        isSsml: true,
+        genAiClient,
+        model: options.model,
+        voice: options.voice,
+        textOrSsml: built.textOrSsml,
+        isSsml: built.isSsml,
         language: item.prompt_language,
       });
-      fs.writeFileSync(path.join(options.outputDir, `${item.item_uid}.mp3`), audioBuffer);
+      fs.writeFileSync(path.join(options.outputDir, `${item.item_uid}.${ext}`), audioBuffer);
 
       const saved = await uploadAudioToStorageAndRecord({
         supabaseUrl,
         serviceRoleKey,
         assetKey: `item_${options.packageVersion}_${item.item_uid}`,
-        storagePath: `items/${options.packageVersion}/red/${item.item_uid}.mp3`,
+        storagePath: `items/${options.packageVersion}/red/${item.item_uid}.${ext}`,
+        contentType,
         language: item.prompt_language,
         textSha256: hash,
         audioBuffer,
+        ttsModel: options.model,
+        ttsVoice: options.voice,
       });
       await supabaseRest(supabaseUrl, serviceRoleKey, `test_items?id=eq.${item.id}`, {
         method: "PATCH",
@@ -582,8 +843,11 @@ async function main() {
         const existing = existingId ? assetById.get(existingId) : null;
         if (existing && existing.text_sha256 === hash) continue;
 
-        const audioBuffer = await synthesizeGoogleTts({
+        const { audioBuffer, contentType, ext } = await synthesizeTts({
           apiKey: googleTtsKey,
+          genAiClient,
+          model: options.model,
+          voice: options.voice,
           textOrSsml: text,
           isSsml: false,
           language: lang,
@@ -593,10 +857,13 @@ async function main() {
           supabaseUrl,
           serviceRoleKey,
           assetKey: `narration_${cfg.package_id}_${cfg.target_type}_${keySuffix}_${lang}`,
-          storagePath: `narration/${cfg.package_id}/${cfg.target_type}/${keySuffix}_${lang}.mp3`,
+          storagePath: `narration/${cfg.package_id}/${cfg.target_type}/${keySuffix}_${lang}.${ext}`,
+          contentType,
           language: lang,
           textSha256: hash,
           audioBuffer,
+          ttsModel: options.model,
+          ttsVoice: options.voice,
         });
         if (lang === "en") {
           updates.audio_asset_id_en = saved.id;
@@ -621,7 +888,18 @@ async function main() {
     }
   }
 
-  console.log(JSON.stringify({ status: "completed", packageVersion: options.packageVersion }, null, 2));
+  console.log(
+    JSON.stringify(
+      {
+        status: "completed",
+        packageVersion: options.packageVersion,
+        model: options.model,
+        voice: options.voice,
+      },
+      null,
+      2,
+    ),
+  );
 }
 
 const isMain =

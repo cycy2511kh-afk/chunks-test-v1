@@ -2,6 +2,7 @@ import React from 'react';
 import {
   Activity,
   BarChart3,
+  ClipboardCheck,
   Shield,
   Users,
   Volume2,
@@ -51,6 +52,7 @@ interface SidebarProps {
   accountCount: number;
   studentCount: number;
   sessionCount: number;
+  resultSessionCount?: number;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -63,6 +65,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   accountCount,
   studentCount,
   sessionCount,
+  resultSessionCount = 0,
 }) => {
   const initials = currentUser.name
     .split(' ')
@@ -180,6 +183,32 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 }`}
               />
               <span>Live Session</span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onSelectTeacherView('results')}
+            className={`w-full flex items-center justify-between rounded-xl px-3 py-2.5 text-sm transition-colors whitespace-nowrap ${
+              teacherView === 'results'
+                ? 'bg-red-50 font-semibold text-red-800'
+                : 'font-medium text-slate-500 hover:bg-slate-50 hover:text-slate-900'
+            }`}
+          >
+            <span className="flex items-center gap-2.5">
+              <ClipboardCheck
+                className={`w-4 h-4 shrink-0 ${
+                  teacherView === 'results' ? 'text-red-700' : 'text-slate-400'
+                }`}
+              />
+              <span>Test Results</span>
+            </span>
+            <span
+              className={`font-mono text-xs tabular-nums ${
+                teacherView === 'results' ? 'text-red-700' : 'text-slate-400'
+              }`}
+            >
+              {resultSessionCount}
             </span>
           </button>
 

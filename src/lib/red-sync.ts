@@ -1,11 +1,32 @@
 import {
+  RedHintPlacement,
   RedSecondaryScreenPayload,
   TestItem,
+  TestSetId,
 } from '../types/scoring';
+import { getRedHintPlacements } from './red-placement-matrix';
 import { supabase } from './supabase';
 
 const RED_STORAGE_PREFIX = 'chunks_red_screen_state:';
 const RED_CHANNEL_PREFIX = 'chunks_red_screen:';
+
+function isValidPlacement(val: unknown): val is RedHintPlacement {
+  return val === 'start' || val === 'middle' || val === 'end';
+}
+
+function isMissingColumnError(
+  error: { message?: string; code?: string } | null | undefined
+): boolean {
+  if (!error) return false;
+  const code = typeof error.code === 'string' ? error.code : '';
+  if (code === '42703' || code === 'PGRST204') return true;
+  const msg =
+    typeof error.message === 'string' ? error.message.toLowerCase() : '';
+  return (
+    (msg.includes('column') && msg.includes('does not exist')) ||
+    (msg.includes('could not find the') && msg.includes('schema cache'))
+  );
+}
 
 export function generateRedShareToken(): string {
   if (typeof globalThis.crypto !== 'undefined' && globalThis.crypto.getRandomValues) {
@@ -29,14 +50,20 @@ export function buildRedSecondaryPayload(args: {
   const maxHints = Math.max(
     1,
     Math.min(4, item.hintCount ?? item.hints?.length ?? 1)
-  );
+  ) as 1 | 2 | 3 | 4;
   const rawHints = (item.hints ?? []).slice(0, maxHints);
+  const fallbackPlacements = getRedHintPlacements(
+    item.level,
+    maxHints,
+    item.setId
+  );
 
-  const activeHints = rawHints.map((hint) => {
+  const activeHints = rawHints.map((hint, idx) => {
     const clean: RedSecondaryScreenPayload['activeHints'][number] = {
       slot: hint.slot,
       category: hint.category,
       text: hint.text,
+      placement: hint.placement ?? fallbackPlacements[idx],
     };
     if (hint.detail) {
       clean.detail = hint.detail;
@@ -44,10 +71,18 @@ export function buildRedSecondaryPayload(args: {
     return clean;
   });
 
+  const promptLanguage: 'en' | 'vi' =
+    item.promptLanguage === 'en' || item.promptLanguage === 'vi'
+      ? item.promptLanguage
+      : item.mode <= 4
+        ? 'en'
+        : 'vi';
+
   return {
     runId,
     level: item.level,
     mode: item.mode,
+    promptLanguage,
     currentItemIndex,
     hintCount: maxHints,
     activeHints,
@@ -69,6 +104,8 @@ interface RpcRedSyncRow {
   run_id: string;
   level: number;
   mode: number;
+  set_id?: TestSetId | null;
+  prompt_language?: 'en' | 'vi' | null;
   current_item_index: number;
   hint_count: number;
   active_hints_json: unknown;
@@ -89,27 +126,87 @@ function sanitizeHintsArray(raw: unknown): RedSecondaryScreenPayload['activeHint
       typeof obj.detail === 'string' && obj.detail.trim()
         ? obj.detail
         : undefined;
+    const placement = isValidPlacement(obj.placement)
+      ? obj.placement
+      : undefined;
     result.push({
       slot,
       category,
       ...(detail ? { detail } : {}),
       text,
+      ...(placement ? { placement } : {}),
     });
   }
   return result;
 }
 
-function mapRpcRowToPayload(row: RpcRedSyncRow): RedSecondaryScreenPayload {
+function normalizePayloadPlacements(
+  payload: RedSecondaryScreenPayload,
+  setId?: TestSetId
+): RedSecondaryScreenPayload {
+  const mode = Number(payload.mode);
+  const level = Number(payload.level);
+  const hintCount = Math.min(
+    4,
+    Math.max(1, Number(payload.hintCount) || payload.activeHints.length || 1)
+  ) as 1 | 2 | 3 | 4;
+  const promptLanguage: 'en' | 'vi' =
+    payload.promptLanguage === 'en' || payload.promptLanguage === 'vi'
+      ? payload.promptLanguage
+      : mode <= 4
+        ? 'en'
+        : 'vi';
+  const resolvedSetId =
+    setId ?? (payload as RedSecondaryScreenPayload & { setId?: TestSetId }).setId;
+  const fallbackPlacements = getRedHintPlacements(
+    level,
+    hintCount,
+    resolvedSetId
+  );
+  const activeHints = payload.activeHints.map((h, idx) => ({
+    slot: h.slot,
+    category: h.category,
+    ...(h.detail ? { detail: h.detail } : {}),
+    text: h.text,
+    placement: isValidPlacement(h.placement)
+      ? h.placement
+      : fallbackPlacements[idx],
+  }));
+
   return {
-    runId: row.run_id,
-    level: Number(row.level),
-    mode: Number(row.mode),
-    currentItemIndex: Number(row.current_item_index),
-    hintCount: Number(row.hint_count),
-    activeHints: sanitizeHintsArray(row.active_hints_json),
-    status: row.status === 'completed' ? 'completed' : 'active',
-    updatedAt: row.updated_at,
+    ...payload,
+    level,
+    mode,
+    promptLanguage,
+    hintCount,
+    activeHints,
   };
+}
+
+function mapRpcRowToPayload(row: RpcRedSyncRow): RedSecondaryScreenPayload {
+  const level = Number(row.level);
+  const mode = Number(row.mode);
+  const hintCount = Number(row.hint_count);
+  const promptLanguage: 'en' | 'vi' =
+    row.prompt_language === 'en' || row.prompt_language === 'vi'
+      ? row.prompt_language
+      : mode <= 4
+        ? 'en'
+        : 'vi';
+  return normalizePayloadPlacements(
+    {
+      runId: row.run_id,
+      level,
+      mode,
+      promptLanguage,
+      currentItemIndex: Number(row.current_item_index),
+      hintCount,
+      activeHints: sanitizeHintsArray(row.active_hints_json),
+      status: row.status === 'completed' ? 'completed' : 'active',
+      updatedAt: row.updated_at,
+    },
+    row.set_id ?? undefined
+  );
 }
 
 function getStorageKey(runId: string, shareToken: string): string {
@@ -118,6 +215,7 @@ function getStorageKey(runId: string, shareToken: string): string {
 
 export class RedScreenSyncBridge {
   private publishChannels = new Map<string, ReturnType<typeof supabase.channel>>();
+  private supportsPromptLanguageColumn = true;
 
   async publishState(
     payload: RedSecondaryScreenPayload,
@@ -125,10 +223,11 @@ export class RedScreenSyncBridge {
   ): Promise<void> {
     if (!payload.runId || !shareToken) return;
 
-    const sanitizedPayload: RedSecondaryScreenPayload = {
+    const sanitizedPayload = normalizePayloadPlacements({
       runId: payload.runId,
       level: payload.level,
       mode: payload.mode,
+      promptLanguage: payload.promptLanguage,
       currentItemIndex: payload.currentItemIndex,
       hintCount: payload.hintCount,
       activeHints: payload.activeHints.map((h) => ({
@@ -136,10 +235,11 @@ export class RedScreenSyncBridge {
         category: h.category,
         ...(h.detail ? { detail: h.detail } : {}),
         text: h.text,
+        ...(h.placement ? { placement: h.placement } : {}),
       })),
       status: payload.status,
       updatedAt: payload.updatedAt,
-    };
+    });
 
     // 1. Local same-browser fallback (localStorage + BroadcastChannel)
     try {
@@ -165,27 +265,43 @@ export class RedScreenSyncBridge {
       // Ignore BroadcastChannel errors
     }
 
-    // 2. Supabase table upsert when authenticated
+    // 2. Supabase table upsert when authenticated (with missing prompt_language column fallback)
     try {
       const { data: sessionData } = await supabase.auth.getSession();
       const userId = sessionData.session?.user?.id;
       if (userId) {
-        await supabase.from('test_run_sync_state').upsert(
-          {
-            run_id: sanitizedPayload.runId,
-            teacher_id: userId,
-            share_token: shareToken,
-            module_key: 'red_test',
-            level: sanitizedPayload.level,
-            mode: sanitizedPayload.mode,
-            current_item_index: sanitizedPayload.currentItemIndex,
-            hint_count: sanitizedPayload.hintCount,
-            active_hints_json: sanitizedPayload.activeHints,
-            status: sanitizedPayload.status,
-            updated_at: sanitizedPayload.updatedAt,
-          },
-          { onConflict: 'run_id' }
-        );
+        const baseRow = {
+          run_id: sanitizedPayload.runId,
+          teacher_id: userId,
+          share_token: shareToken,
+          module_key: 'red_test',
+          level: sanitizedPayload.level,
+          mode: sanitizedPayload.mode,
+          current_item_index: sanitizedPayload.currentItemIndex,
+          hint_count: sanitizedPayload.hintCount,
+          active_hints_json: sanitizedPayload.activeHints,
+          status: sanitizedPayload.status,
+          updated_at: sanitizedPayload.updatedAt,
+        };
+        if (this.supportsPromptLanguageColumn) {
+          const { error } = await supabase.from('test_run_sync_state').upsert(
+            {
+              ...baseRow,
+              prompt_language: sanitizedPayload.promptLanguage ?? 'en',
+            },
+            { onConflict: 'run_id' }
+          );
+          if (error && isMissingColumnError(error)) {
+            this.supportsPromptLanguageColumn = false;
+            await supabase
+              .from('test_run_sync_state')
+              .upsert(baseRow, { onConflict: 'run_id' });
+          }
+        } else {
+          await supabase
+            .from('test_run_sync_state')
+            .upsert(baseRow, { onConflict: 'run_id' });
+        }
       }
     } catch {
       // Non-fatal in preview/offline mode
@@ -236,9 +352,10 @@ export class RedScreenSyncBridge {
     let disposed = false;
     let lastSignature = '';
 
-    const deliver = (payload: RedSecondaryScreenPayload) => {
+    const deliver = (rawPayload: RedSecondaryScreenPayload) => {
       if (disposed) return;
-      const sig = `${payload.updatedAt}|${payload.currentItemIndex}|${payload.status}|${JSON.stringify(payload.activeHints)}`;
+      const payload = normalizePayloadPlacements(rawPayload);
+      const sig = `${payload.updatedAt}|${payload.currentItemIndex}|${payload.promptLanguage}|${payload.status}|${JSON.stringify(payload.activeHints)}`;
       if (sig === lastSignature) return;
       lastSignature = sig;
       onState(payload);

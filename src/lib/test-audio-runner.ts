@@ -4,7 +4,7 @@ import {
   playPrefixChime,
   unlockColorAudioContext,
 } from './color-audio';
-import { clampAudioRate } from './test-catalog-preview';
+import { clampAudioRate, getDefaultPlaybackSpeed } from './test-catalog-preview';
 
 export interface PlayAudioUrlOptions {
   playbackRate?: number;
@@ -133,8 +133,10 @@ export async function playTestItemSequence(args: {
   }
 
   onPhase?.('item');
-  const playbackRate =
-    item.moduleKey === 'blue_test' ? clampAudioRate(options.playbackSpeed) : 1.0;
+  const playbackRate = clampAudioRate(
+    options.playbackSpeed,
+    getDefaultPlaybackSpeed(item.moduleKey)
+  );
 
   const itemResult = await playAudioUrl(itemUrl, {
     playbackRate,

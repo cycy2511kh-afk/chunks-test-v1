@@ -7,15 +7,44 @@ import {
   TestSetId,
   UserAccount,
 } from '../types/scoring';
+import { getRedHintPlacements } from './red-placement-matrix';
 
 export const BLUE_SPEED_PRESETS = [1.0, 1.25, 1.5, 2.0, 2.5, 3.0] as const;
 export const BLUE_SPEED_DEFAULT = 1.5;
 export const BLUE_SPEED_MAX = 3.0;
+export const GREEN_RED_SPEED_DEFAULT = 1.0;
+export const GREEN_RED_SPEED_PRESETS = [0.75, 1.0, 1.25, 1.5, 2.0] as const;
 export const AUDIO_RATE_MIN = 0.5;
 
-export function clampAudioRate(rate: number): number {
+export const DEFAULT_UNLOCKED_SETS: readonly TestSetId[] = ['Set 1'];
+
+export function isTestSetLocked(
+  targetSetId: TestSetId,
+  opts?: {
+    activeSetId?: TestSetId;
+    isTestRunning?: boolean;
+    unlockedSets?: readonly TestSetId[];
+  }
+): boolean {
+  if (opts?.isTestRunning && opts.activeSetId) {
+    return targetSetId !== opts.activeSetId;
+  }
+  const unlocked = opts?.unlockedSets ?? DEFAULT_UNLOCKED_SETS;
+  return !unlocked.includes(targetSetId);
+}
+
+export function getDefaultPlaybackSpeed(moduleKey?: TestModuleKey): number {
+  return moduleKey === 'blue_test'
+    ? BLUE_SPEED_DEFAULT
+    : GREEN_RED_SPEED_DEFAULT;
+}
+
+export function clampAudioRate(
+  rate: number,
+  fallback = BLUE_SPEED_DEFAULT
+): number {
   if (!Number.isFinite(rate)) {
-    return BLUE_SPEED_DEFAULT;
+    return fallback;
   }
   return Math.min(BLUE_SPEED_MAX, Math.max(AUDIO_RATE_MIN, rate));
 }
@@ -2641,14 +2670,16 @@ export function getPreviewTestItems(
     ];
   }
 
-  // red_test: 1 item per level (24Q/set), exact hintCount (1..4), clean Hint 2 spoken text + separate POS detail
+  // red_test: 1 item per level (24Q/set), exact hintCount (1..4), clean Hint 2 spoken text + separate POS detail + placement
   const pkgId = buildPreviewPackageId('red_test', setId);
   const entry = RED_CATALOG_24Q[setId][spec.level - 1];
   const hintCount = entry.hintCount;
   const pauseBetweenHintsSec = hintCount >= 2 ? 1.0 : 0.0;
-  const hints: RedHintItem[] = entry.hints.map((h) => ({
+  const placements = getRedHintPlacements(spec.level, hintCount, setId);
+  const hints: RedHintItem[] = entry.hints.map((h, idx) => ({
     ...h,
     text: h.slot === 2 ? stripPosPrefix(h.text) : h.text,
+    placement: h.placement ?? placements[idx],
   }));
   const promptTextForTts = hints
     .map((h) => h.text)

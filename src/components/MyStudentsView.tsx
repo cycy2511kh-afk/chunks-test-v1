@@ -3,6 +3,7 @@ import {
   AlertCircle,
   BarChart3,
   Check,
+  ClipboardCheck,
   Pencil,
   Play,
   Plus,
@@ -33,6 +34,7 @@ interface MyStudentsViewProps {
   onDeleteStudent: (studentId: string) => Promise<void>;
   onScoreLiveStudent: (studentId: string) => void;
   onOpenStudentAnalysis: (studentId: string) => void;
+  onOpenStudentResults?: (studentId: string) => void;
 }
 
 export const MyStudentsView: React.FC<MyStudentsViewProps> = ({
@@ -50,6 +52,7 @@ export const MyStudentsView: React.FC<MyStudentsViewProps> = ({
   onDeleteStudent,
   onScoreLiveStudent,
   onOpenStudentAnalysis,
+  onOpenStudentResults,
 }) => {
   const [newName, setNewName] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -467,6 +470,16 @@ export const MyStudentsView: React.FC<MyStudentsViewProps> = ({
                               >
                                 <Play className="w-3 h-3 fill-current" />
                                 <span>Score Live</span>
+                              </button>
+                            )}
+                            {onOpenStudentResults && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenStudentResults(student.id)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-700 hover:bg-slate-200 text-[11px] font-semibold transition-colors whitespace-nowrap"
+                              >
+                                <ClipboardCheck className="w-3 h-3 text-slate-600" />
+                                <span>Results</span>
                               </button>
                             )}
                             <button

@@ -36,6 +36,7 @@ import {
   SPECTRUM_META,
   SPECTRUM_ORDER,
 } from '../lib/metrics';
+import { isObserveAnalysisSession } from '../lib/session-scope';
 import { AnalysisChartsPanel } from './AnalysisChartsPanel';
 
 interface AnalysisViewProps {
@@ -234,10 +235,12 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
 
   const sortedSessionsDesc = useMemo(
     () =>
-      [...sessions].sort(
-        (a, b) =>
-          new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime()
-      ),
+      [...sessions]
+        .filter(isObserveAnalysisSession)
+        .sort(
+          (a, b) =>
+            new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime()
+        ),
     [sessions]
   );
 

@@ -44,6 +44,7 @@ export type AdminNavView = 'accounts' | 'narration';
 export type TeacherNavView =
   | 'students'
   | 'live'
+  | 'results'
   | 'analysis'
   | 'test_green'
   | 'test_red'
@@ -113,12 +114,15 @@ export interface TestLevelSpec {
   blueSpeedMax: number;
 }
 
+export type RedHintPlacement = 'start' | 'middle' | 'end';
+
 export interface RedHintItem {
   slot: 1 | 2 | 3 | 4;
   category: 'Chunks' | 'Word types' | 'Logic word' | 'Fancy word' | string;
   detail?: string;
   text: string;
   translation?: string;
+  placement?: RedHintPlacement;
 }
 
 export interface TestItem {
@@ -206,6 +210,7 @@ export interface RedSecondaryScreenPayload {
   runId: string;
   level: number;
   mode: number;
+  promptLanguage?: 'en' | 'vi';
   currentItemIndex: number;
   hintCount: number;
   activeHints: Array<{
@@ -213,6 +218,7 @@ export interface RedSecondaryScreenPayload {
     category: string;
     detail?: string;
     text: string;
+    placement?: RedHintPlacement;
   }>;
   status: 'active' | 'completed';
   updatedAt: string;

@@ -1,11 +1,79 @@
 import React, { useEffect, useState } from 'react';
 import { AlertCircle, CheckCircle2, Clock, Radio } from 'lucide-react';
-import { RedSecondaryScreenPayload } from '../types/scoring';
+import {
+  RedHintPlacement,
+  RedSecondaryScreenPayload,
+  TestSetId,
+} from '../types/scoring';
+import {
+  formatPlacementLabel,
+  getRedHintPlacements,
+} from '../lib/red-placement-matrix';
 import { redScreenSyncBridge } from '../lib/red-sync';
 
 interface RedSecondaryScreenViewProps {
   runId: string;
   shareToken: string;
+}
+
+function localizeHintCategory(category: string, lang: 'en' | 'vi'): string {
+  const normalized = category.trim().toLowerCase();
+  if (lang === 'vi') {
+    switch (normalized) {
+      case 'chunks':
+        return 'Cụm từ';
+      case 'word types':
+        return 'Từ loại';
+      case 'logic word':
+        return 'Từ nối';
+      case 'fancy word':
+        return 'Từ nâng cao';
+      default:
+        return category;
+    }
+  }
+  switch (normalized) {
+    case 'cụm từ':
+      return 'Chunks';
+    case 'từ loại':
+      return 'Word types';
+    case 'từ nối':
+      return 'Logic word';
+    case 'từ nâng cao':
+      return 'Fancy word';
+    default:
+      return category;
+  }
+}
+
+function localizePosDetail(detail: string, lang: 'en' | 'vi'): string {
+  const normalized = detail.trim().toLowerCase();
+  if (lang === 'vi') {
+    switch (normalized) {
+      case 'noun':
+        return 'Danh từ';
+      case 'verb':
+        return 'Động từ';
+      case 'adjective':
+        return 'Tính từ';
+      case 'adverb':
+        return 'Trạng từ';
+      default:
+        return detail;
+    }
+  }
+  switch (normalized) {
+    case 'danh từ':
+      return 'Noun';
+    case 'động từ':
+      return 'Verb';
+    case 'tính từ':
+      return 'Adjective';
+    case 'trạng từ':
+      return 'Adverb';
+    default:
+      return detail;
+  }
 }
 
 export const RedSecondaryScreenView: React.FC<RedSecondaryScreenViewProps> = ({
@@ -48,10 +116,39 @@ export const RedSecondaryScreenView: React.FC<RedSecondaryScreenViewProps> = ({
     ? payload.status
     : 'waiting';
 
+  const lang: 'en' | 'vi' = payload
+    ? payload.promptLanguage === 'en' || payload.promptLanguage === 'vi'
+      ? payload.promptLanguage
+      : payload.mode <= 4
+        ? 'en'
+        : 'vi'
+    : 'en';
+
+  const statusLabel =
+    lang === 'vi'
+      ? status === 'completed'
+        ? 'Hoàn thành'
+        : status === 'active'
+          ? 'Đang làm'
+          : 'Đang chờ'
+      : status;
+
+  const fallbackPlacements: RedHintPlacement[] = payload
+    ? getRedHintPlacements(
+        payload.level,
+        Math.min(
+          4,
+          Math.max(1, payload.hintCount || payload.activeHints.length || 1)
+        ) as 1 | 2 | 3 | 4,
+        (payload as RedSecondaryScreenPayload & { setId?: TestSetId }).setId
+      )
+    : [];
+
   return (
     <div
       data-testid="red-secondary-screen"
       data-sync-status={status}
+      data-prompt-language={lang}
       className="min-h-[100dvh] w-full bg-slate-950 text-slate-100 flex flex-col"
     >
       {/* Read-only Student Header */}
@@ -62,11 +159,15 @@ export const RedSecondaryScreenView: React.FC<RedSecondaryScreenViewProps> = ({
           </div>
           <div>
             <h1 className="font-display text-sm sm:text-base font-bold text-white">
-              Red Test · Student Hint Screen
+              {lang === 'vi'
+                ? 'Bài kiểm tra Red · Màn hình Gợi ý'
+                : 'Red Test · Student Hint Screen'}
             </h1>
             <p className="font-mono text-[11px] text-slate-400">
               {payload
-                ? `Mode ${payload.mode} · Level ${payload.level} · Item ${payload.currentItemIndex + 1}`
+                ? lang === 'vi'
+                  ? `Chế độ ${payload.mode} · Cấp độ ${payload.level} · Câu ${payload.currentItemIndex + 1}`
+                  : `Mode ${payload.mode} · Level ${payload.level} · Item ${payload.currentItemIndex + 1}`
                 : 'Read-only companion view'}
             </p>
           </div>
@@ -74,7 +175,9 @@ export const RedSecondaryScreenView: React.FC<RedSecondaryScreenViewProps> = ({
 
         <div
           data-testid="red-sync-status-pill"
-          className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-mono text-xs font-semibold uppercase tracking-wide ${
+          className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-mono text-xs font-semibold tracking-wide ${
+            lang === 'en' ? 'uppercase' : ''
+          } ${
             status === 'completed'
               ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200'
               : status === 'active'
@@ -89,7 +192,7 @@ export const RedSecondaryScreenView: React.FC<RedSecondaryScreenViewProps> = ({
           ) : (
             <Clock className="w-3.5 h-3.5 text-slate-400" />
           )}
-          <span>{status}</span>
+          <span>{statusLabel}</span>
         </div>
       </header>
 
@@ -134,44 +237,76 @@ export const RedSecondaryScreenView: React.FC<RedSecondaryScreenViewProps> = ({
           <div className="w-full max-w-2xl space-y-4">
             <div className="flex items-center justify-between text-xs font-mono text-slate-400 px-1">
               <span>
-                Mode {payload.mode} · Level {payload.level}
+                {lang === 'vi'
+                  ? `Chế độ ${payload.mode} · Cấp độ ${payload.level}`
+                  : `Mode ${payload.mode} · Level ${payload.level}`}
               </span>
               <span>
-                {payload.activeHints.length}{' '}
-                {payload.activeHints.length === 1 ? 'Hint' : 'Hints'}
+                {lang === 'vi'
+                  ? `${payload.activeHints.length} Gợi ý`
+                  : `${payload.activeHints.length} ${
+                      payload.activeHints.length === 1 ? 'Hint' : 'Hints'
+                    }`}
               </span>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {payload.activeHints.slice(0, 4).map((hint) => (
-                <div
-                  key={hint.slot}
-                  data-testid={`secondary-hint-${hint.slot}`}
-                  className="rounded-2xl border border-white/15 bg-slate-900/85 p-4 space-y-2 shadow-xl"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-xs font-semibold text-rose-300">
-                      Hint {hint.slot} · {hint.category}
-                    </span>
-                    {hint.detail && (
-                      <span
-                        data-testid={`secondary-hint-detail-${hint.slot}`}
-                        className="rounded-full border border-indigo-400/40 bg-indigo-500/20 px-2 py-0.5 font-mono text-[11px] font-semibold text-indigo-200"
-                      >
-                        {hint.detail}
+              {payload.activeHints.slice(0, 4).map((hint, idx) => {
+                const placement: RedHintPlacement =
+                  hint.placement ?? fallbackPlacements[idx] ?? 'start';
+                const localizedCategory = localizeHintCategory(
+                  hint.category,
+                  lang
+                );
+                const localizedDetail = hint.detail
+                  ? localizePosDetail(hint.detail, lang)
+                  : null;
+                const placementLabel = formatPlacementLabel(placement, lang);
+
+                return (
+                  <div
+                    key={hint.slot}
+                    data-testid={`secondary-hint-${hint.slot}`}
+                    data-placement={placement}
+                    className="rounded-2xl border border-white/15 bg-slate-900/85 p-4 space-y-2 shadow-xl"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-mono text-xs font-semibold text-rose-300">
+                        {lang === 'vi'
+                          ? `Gợi ý ${hint.slot} · ${localizedCategory}`
+                          : `Hint ${hint.slot} · ${localizedCategory}`}
                       </span>
-                    )}
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {localizedDetail && (
+                          <span
+                            data-testid={`secondary-hint-detail-${hint.slot}`}
+                            className="rounded-full border border-indigo-400/40 bg-indigo-500/20 px-2 py-0.5 font-mono text-[11px] font-semibold text-indigo-200"
+                          >
+                            {localizedDetail}
+                          </span>
+                        )}
+                        <span
+                          data-testid={`secondary-hint-placement-${hint.slot}`}
+                          data-placement={placement}
+                          className="rounded-full border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-amber-200"
+                        >
+                          {placementLabel}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="font-display text-lg sm:text-xl font-bold text-white leading-snug">
+                      {hint.text}
+                    </div>
                   </div>
-                  <div className="font-display text-lg sm:text-xl font-bold text-white leading-snug">
-                    {hint.text}
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
 
             {status === 'completed' && (
               <div className="rounded-2xl border border-emerald-400/30 bg-emerald-500/10 px-4 py-3 text-center text-xs font-medium text-emerald-200">
-                This Red Test run has been completed.
+                {lang === 'vi'
+                  ? 'Đã hoàn thành bài kiểm tra Red.'
+                  : 'This Red Test run has been completed.'}
               </div>
             )}
           </div>

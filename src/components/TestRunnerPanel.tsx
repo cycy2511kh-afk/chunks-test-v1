@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Copy,
   ExternalLink,
+  Gauge,
   Loader2,
   Play,
   Square,
@@ -13,17 +14,28 @@ import {
 import {
   NarrationConfigRecord,
   NarrationTargetType,
+  RedHintPlacement,
   TestItem,
   TestModuleKey,
   TestRunnerOptions,
 } from '../types/scoring';
 import { dataStore } from '../lib/data-store';
+import {
+  DimensionIntroPlaybackMode,
+  stopDimensionIntroMockup,
+} from '../lib/dimension-intro-audio';
 import { resolveNarrationCue } from '../lib/narration-resolver';
 import {
-  BLUE_SPEED_DEFAULT,
+  formatPlacementLabel,
+  getRedHintPlacements,
+} from '../lib/red-placement-matrix';
+import {
   buildPreviewPackageId,
   clampAudioRate,
+  getDefaultPlaybackSpeed,
   getTestLevelSpec,
+  GREEN_RED_SPEED_DEFAULT,
+  GREEN_RED_SPEED_PRESETS,
 } from '../lib/test-catalog-preview';
 import {
   playAudioUrl,
@@ -52,6 +64,12 @@ export interface TestRunnerPanelProps {
   onFinishAndSave: () => void;
   onUpdateRunnerOptions?: (opts: TestRunnerOptions) => void;
   onPhaseChange?: (phase: TestRunnerPhase) => void;
+  dimensionIntroMode?: DimensionIntroPlaybackMode;
+  onPlayDimensionIntro?: (
+    dimension: string,
+    signal: AbortSignal
+  ) => Promise<void>;
+  externalAbortSeq?: number;
   manualCueTrigger?: ManualNarrationTrigger | null;
   onManualCueStatusChange?: (status: {
     playing: NarrationTargetType | null;
@@ -63,15 +81,23 @@ const DEFAULT_RUNNER_OPTIONS: TestRunnerOptions = {
   includeNumberPrefix: true,
   playColorFeedback: true,
   autoAdvance: true,
-  playbackSpeed: BLUE_SPEED_DEFAULT,
+  playbackSpeed: GREEN_RED_SPEED_DEFAULT,
 };
+
+function formatSpeedLabel(rate: number): string {
+  return Number.isInteger(rate * 10) ? `${rate.toFixed(1)}x` : `${rate}x`;
+}
 
 export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
   session,
   currentQuestion,
   audioMuted,
+  onPlaybackSpeedChange,
   onFinishAndSave,
   onPhaseChange,
+  dimensionIntroMode = 'auto',
+  onPlayDimensionIntro,
+  externalAbortSeq = 0,
   manualCueTrigger = null,
   onManualCueStatusChange,
 }) => {
@@ -95,6 +121,8 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
     return idx >= 0 ? idx + 1 : 1;
   }, [currentItem, currentQuestion, levelItems, totalInLevel]);
 
+  const defaultSpeed = getDefaultPlaybackSpeed(moduleKey);
+
   const runnerOptions: TestRunnerOptions = useMemo(
     () => ({
       ...DEFAULT_RUNNER_OPTIONS,
@@ -102,10 +130,11 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
       playbackSpeed: clampAudioRate(
         session.playbackSpeed ??
           session.runnerOptions?.playbackSpeed ??
-          BLUE_SPEED_DEFAULT
+          defaultSpeed,
+        defaultSpeed
       ),
     }),
-    [session.playbackSpeed, session.runnerOptions]
+    [defaultSpeed, session.playbackSpeed, session.runnerOptions]
   );
 
   const [phase, setPhase] = useState<TestRunnerPhase>('ready');
@@ -114,6 +143,7 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
     'idle' | 'prefix' | 'item' | 'manual-read-direct'
   >('idle');
   const [shareCopied, setShareCopied] = useState(false);
+  const [speedMenuOpen, setSpeedMenuOpen] = useState(false);
   const [narrationLoaded, setNarrationLoaded] = useState(false);
   const [packageConfigs, setPackageConfigs] = useState<NarrationConfigRecord[]>(
     []
@@ -129,6 +159,7 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
   const prevQuestionRef = useRef<number>(currentQuestion);
   const prevLevelRef = useRef<number>(level);
   const lastManualCueSeqRef = useRef<number>(0);
+  const lastExternalAbortSeqRef = useRef<number>(externalAbortSeq);
   const abortRef = useRef<AbortController | null>(null);
   const narrationLoadPromiseRef = useRef<
     Promise<{
@@ -151,9 +182,7 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
     return controller.signal;
   }, [abortActiveAudio]);
 
-  // Reset ONLY on session or Set change — NEVER reset to 'ready' on level jump/advance!
-  const sessionRunKey = `${session.id}:${session.setId ?? ''}`;
-
+  // Reset ONLY on session.id change — NEVER reset to 'ready' on level jump/advance!
   useEffect(() => {
     isMountedRef.current = true;
     hasStartedRef.current = false;
@@ -164,6 +193,7 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
     setPhase('ready');
     setIntroCueLabel(null);
     setAudioStatus('idle');
+    setSpeedMenuOpen(false);
     onManualCueStatusChange?.({ playing: null, text: null });
 
     return () => {
@@ -171,7 +201,19 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
       abortActiveAudio();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionRunKey]);
+  }, [session.id]);
+
+  // Abort active TestRunner audio when external speaker preview is triggered
+  useEffect(() => {
+    if (externalAbortSeq === lastExternalAbortSeqRef.current) return;
+    lastExternalAbortSeqRef.current = externalAbortSeq;
+    abortActiveAudio();
+    setAudioStatus('idle');
+    if (phase === 'intro') {
+      setIntroCueLabel(null);
+      setPhase('active');
+    }
+  }, [abortActiveAudio, externalAbortSeq, phase]);
 
   // Notify parent on phase changes
   useEffect(() => {
@@ -229,6 +271,7 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
     lastManualCueSeqRef.current = manualCueTrigger.seq;
 
     const runManualCue = async () => {
+      stopDimensionIntroMockup();
       await unlockBrowserAudio();
       const signal = createAbortSignal();
 
@@ -288,6 +331,7 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
 
   const playItemByIndex = useCallback(
     async (item: TestItem, itemOrder: number) => {
+      stopDimensionIntroMockup();
       const signal = createAbortSignal();
       if (!item.audioUrl?.trim()) {
         setAudioStatus('manual-read-direct');
@@ -357,6 +401,11 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
         }
       }
 
+      if (dimensionIntroMode === 'auto' && onPlayDimensionIntro) {
+        await onPlayDimensionIntro(levelSpec.dimension, signal);
+        if (signal.aborted || !isMountedRef.current) return;
+      }
+
       const sessionIntroCue = resolveNarrationCue({
         targetType: 'session_intro',
         mode: levelSpec.mode,
@@ -392,11 +441,14 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
     audioMuted,
     createAbortSignal,
     currentQuestion,
+    dimensionIntroMode,
     itemOrderInLevel,
     items,
     level,
+    levelSpec.dimension,
     levelSpec.mode,
     narrationLoaded,
+    onPlayDimensionIntro,
     packageConfigs,
     phase,
     playItemByIndex,
@@ -480,10 +532,12 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
         }
 
         const crossedIntoNewLevel = nextItem.level !== prevLvl;
+        const prevDim = getTestLevelSpec(prevLvl).dimension;
 
         // Auto-advance when moving forward (or seamlessly crossing Q_k -> Q_{k+1}) and autoAdvance === true
         if (currentQuestion > prevQ && runnerOptions.autoAdvance) {
           const nextLevelSpec = getTestLevelSpec(nextItem.level);
+          const crossedIntoNewDimension = nextLevelSpec.dimension !== prevDim;
           const nextLevelItems = items.filter((it) => it.level === nextItem.level);
           const nextOrderInLevel =
             nextLevelItems.length <= 1
@@ -497,6 +551,16 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
             const runNext = async () => {
               if (crossedIntoNewLevel) {
                 const signal = createAbortSignal();
+                if (
+                  crossedIntoNewDimension &&
+                  dimensionIntroMode === 'auto' &&
+                  onPlayDimensionIntro
+                ) {
+                  await onPlayDimensionIntro(nextLevelSpec.dimension, signal);
+                  if (signal.aborted || !isMountedRef.current) {
+                    return;
+                  }
+                }
                 const sessionIntroCue = resolveNarrationCue({
                   targetType: 'session_intro',
                   mode: nextLevelSpec.mode,
@@ -528,10 +592,12 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
     audioMuted,
     createAbortSignal,
     currentQuestion,
+    dimensionIntroMode,
     items,
     level,
     levelSpec.mode,
     narrationLoaded,
+    onPlayDimensionIntro,
     packageConfigs,
     phase,
     playItemByIndex,
@@ -748,35 +814,66 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
                   )}
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                  {visibleHints.map((hint) => (
-                    <div
-                      key={hint.slot}
-                      data-testid={`red-hint-${hint.slot}`}
-                      className="rounded-xl border border-white/10 bg-slate-950/75 px-2.5 py-1.5 space-y-0.5"
-                    >
-                      <div className="flex items-center justify-between gap-1.5">
-                        <span className="font-mono text-[10px] font-semibold text-rose-300">
-                          Hint {hint.slot} · {hint.category}
-                        </span>
-                        {hint.detail && (
-                          <span
-                            data-testid={`red-hint-detail-${hint.slot}`}
-                            className="rounded-full border border-indigo-400/40 bg-indigo-500/20 px-1.5 py-[1px] font-mono text-[9px] font-semibold text-indigo-200"
-                          >
-                            {hint.detail}
+                  {visibleHints.map((hint, idx) => {
+                    const maxHints = Math.min(
+                      4,
+                      Math.max(
+                        1,
+                        currentItem.hintCount ?? visibleHints.length
+                      )
+                    ) as 1 | 2 | 3 | 4;
+                    const fallbackPlacements = getRedHintPlacements(
+                      currentItem.level,
+                      maxHints,
+                      currentItem.setId
+                    );
+                    const placement: RedHintPlacement =
+                      hint.placement ?? fallbackPlacements[idx] ?? 'start';
+                    const placementLabel = formatPlacementLabel(
+                      placement,
+                      currentItem.promptLanguage
+                    );
+
+                    return (
+                      <div
+                        key={hint.slot}
+                        data-testid={`red-hint-${hint.slot}`}
+                        data-placement={placement}
+                        className="rounded-xl border border-white/10 bg-slate-950/75 px-2.5 py-1.5 space-y-0.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-1">
+                          <span className="font-mono text-[10px] font-semibold text-rose-300">
+                            Hint {hint.slot} · {hint.category}
                           </span>
+                          <div className="flex items-center gap-1 flex-wrap">
+                            {hint.detail && (
+                              <span
+                                data-testid={`red-hint-detail-${hint.slot}`}
+                                className="rounded-full border border-indigo-400/40 bg-indigo-500/20 px-1.5 py-[1px] font-mono text-[9px] font-semibold text-indigo-200"
+                              >
+                                {hint.detail}
+                              </span>
+                            )}
+                            <span
+                              data-testid={`red-hint-placement-${hint.slot}`}
+                              data-placement={placement}
+                              className="rounded-full border border-amber-400/40 bg-amber-500/15 px-1.5 py-[1px] font-mono text-[9px] font-semibold text-amber-200"
+                            >
+                              {placementLabel}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="text-xs sm:text-sm font-semibold text-white">
+                          {hint.text}
+                        </div>
+                        {hint.translation && (
+                          <div className="text-[10px] text-slate-400">
+                            {hint.translation}
+                          </div>
                         )}
                       </div>
-                      <div className="text-xs sm:text-sm font-semibold text-white">
-                        {hint.text}
-                      </div>
-                      {hint.translation && (
-                        <div className="text-[10px] text-slate-400">
-                          {hint.translation}
-                        </div>
-                      )}
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -854,6 +951,54 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          {(moduleKey === 'green_test' || moduleKey === 'red_test') && (
+            <div className="inline-flex flex-wrap items-center gap-1">
+              <button
+                type="button"
+                data-testid="test-speed-button"
+                aria-label="Audio playback speed"
+                aria-expanded={speedMenuOpen}
+                onClick={() => setSpeedMenuOpen((v) => !v)}
+                className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/10 px-2 py-1 font-mono text-[10px] font-semibold text-slate-100 hover:bg-white/15 transition-colors whitespace-nowrap"
+              >
+                <Gauge className="w-3 h-3 text-emerald-300 shrink-0" />
+                <span>{formatSpeedLabel(runnerOptions.playbackSpeed)}</span>
+              </button>
+              {speedMenuOpen && (
+                <div
+                  data-testid="test-speed-presets"
+                  role="group"
+                  aria-label="Select audio playback speed"
+                  className="inline-flex flex-wrap items-center gap-0.5 rounded-lg border border-white/15 bg-slate-950/90 p-0.5"
+                >
+                  {GREEN_RED_SPEED_PRESETS.map((rate) => {
+                    const selected =
+                      Math.abs(runnerOptions.playbackSpeed - rate) < 0.01;
+                    return (
+                      <button
+                        key={rate}
+                        type="button"
+                        data-testid={`test-speed-preset-${rate}`}
+                        aria-pressed={selected}
+                        onClick={() => {
+                          onPlaybackSpeedChange?.(rate);
+                          setSpeedMenuOpen(false);
+                        }}
+                        className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold transition-colors whitespace-nowrap ${
+                          selected
+                            ? 'bg-emerald-500/30 text-emerald-100 border border-emerald-400/50'
+                            : 'text-slate-300 hover:text-white hover:bg-white/10'
+                        }`}
+                      >
+                        {formatSpeedLabel(rate)}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
           {moduleKey === 'red_test' && redShareUrl && (
             <div data-testid="footer-red-share" className="inline-flex items-center gap-1">
               <button

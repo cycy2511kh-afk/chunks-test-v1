@@ -303,8 +303,17 @@ async function main() {
     supabaseRest(
       supabaseUrl,
       serviceRoleKey,
-      "test_audio_assets?select=id,public_url,text_sha256",
-    ),
+      "test_audio_assets?select=id,public_url,text_sha256,tts_model,tts_voice",
+    ).catch((err) => {
+      if (String(err?.message ?? "").includes("42703") || String(err?.message ?? "").includes("tts_model")) {
+        return supabaseRest(
+          supabaseUrl,
+          serviceRoleKey,
+          "test_audio_assets?select=id,public_url,text_sha256",
+        );
+      }
+      throw err;
+    }),
     supabaseRest(
       supabaseUrl,
       serviceRoleKey,

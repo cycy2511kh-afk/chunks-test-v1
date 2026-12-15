@@ -5,8 +5,11 @@ import {
   assertNoHorizontalOverflow,
   discardSessionViaSummary,
   getAccountRow,
+  getBySessionSummaryRow,
+  launchLiveSession,
   loginAs,
   saveSessionViaSummary,
+  saveTestSessionViaSummary,
   scorePrimary,
   switchMobileSection,
 } from './helpers';
@@ -98,6 +101,7 @@ interface MockRedSyncRow {
   module_key: 'red_test';
   level: number;
   mode: number;
+  prompt_language?: 'en' | 'vi';
   current_item_index: number;
   hint_count: number;
   active_hints_json: unknown[];
@@ -789,6 +793,7 @@ async function installMockSupabaseRoutes(
             run_id: row.run_id,
             level: row.level,
             mode: row.mode,
+            prompt_language: row.prompt_language ?? (row.mode <= 4 ? 'en' : 'vi'),
             current_item_index: row.current_item_index,
             hint_count: row.hint_count,
             active_hints_json: row.active_hints_json,
@@ -1442,7 +1447,7 @@ test.describe('Chunks Test System (Green / Red / Blue), Permissions & Narration 
 
     await expect(runnerPanel).toHaveAttribute('data-test-phase', 'endtro', { timeout: 10_000 });
     await expect(page.getByTestId('test-endtro-card')).toContainText('Test Complete');
-    await saveSessionViaSummary(page);
+    await saveTestSessionViaSummary(page);
 
     // =========================================================================
     // Part B: Blue Test (1:1 Green parity, speed slider inside Left Rail / Drawer defaulting to 1.5x, max 3.0x)
@@ -1552,11 +1557,380 @@ test.describe('Chunks Test System (Green / Red / Blue), Permissions & Narration 
       await expect(secondaryRoot).toHaveAttribute('data-sync-status', 'completed', {
         timeout: 10_000,
       });
-      await expect(secondaryRoot).toContainText('This Red Test run has been completed.');
+      await expect(secondaryRoot).toHaveAttribute('data-prompt-language', 'vi');
+      await expect(secondaryRoot).toContainText('Hoàn thành');
+      await expect(secondaryRoot).toContainText('Đã hoàn thành bài kiểm tra Red.');
     } finally {
       await studentContext.close();
     }
 
+    await saveTestSessionViaSummary(page);
+  });
+
+  test('4. R1 Result vs Analysis Separation: Structured 24Q tests route to Test Results and stay isolated from Live Observe Analysis', async ({
+    page,
+  }) => {
+    const state = createMockDbState({
+      usePersistedPackages: false,
+      defaultTeacherPermissions: {
+        green_test: true,
+        red_test: true,
+        blue_test: true,
+      },
+    });
+    await installMockSupabaseRoutes(page, state);
+
+    await loginAs(page, 'teacher.seeded', 'TeachPass123!');
+
+    // Verify seeded Green test session is in Test Results and NOT in Analysis
+    await switchMobileSection(page, 'Analysis');
+    await expect(page.getByRole('heading', { name: /^Analysis\s*·/i })).toBeVisible();
+    await expect(page.getByText('Seeded Green Set 1 L1')).toHaveCount(0);
+
+    await switchMobileSection(page, 'Test Results');
+    await expect(page.getByRole('heading', { name: /^Test Results\s*·/i })).toBeVisible();
+    await expect(page.getByRole('row', { name: /Seeded Green Set 1 L1/i })).toBeVisible();
+
+    // Run a Live Observe session -> Finish & Save must route to /teacher/analysis
+    await launchLiveSession(page, ['Alice Chen'], 'Live Observe Separation Run');
+    await scorePrimary(page, 'Alice Chen', 'Purple');
     await saveSessionViaSummary(page);
+    await expect(page).toHaveURL(/\/teacher\/analysis/);
+    await expect(getBySessionSummaryRow(page, 'Live Observe Separation Run')).toBeVisible();
+    await expect(page.getByText('Seeded Green Set 1 L1')).toHaveCount(0);
+
+    // Run a Green Test -> Finish & Save must route to /teacher/results and NOT pollute Analysis
+    await switchMobileNavSection(page, 'Green Test');
+    await page.getByLabel(/Session Title/i).fill('Green Separation Run');
+    await page.getByRole('button', { name: 'Start Green Test' }).click();
+    const runnerPanel = page.getByTestId('test-runner-panel');
+    await runnerPanel.getByRole('button', { name: 'Start Test' }).click();
+    await expect(runnerPanel).toHaveAttribute('data-test-phase', 'active', { timeout: 10_000 });
+    await scorePrimary(page, 'Alice Chen', 'Purple');
+    await saveTestSessionViaSummary(page);
+
+    await expect(page).toHaveURL(/\/teacher\/results/);
+    await expect(page.getByRole('row', { name: /Green Separation Run/i })).toBeVisible();
+    await expect(page.getByText('Live Observe Separation Run')).toHaveCount(0);
+
+    await switchMobileSection(page, 'Analysis');
+    await expect(page.getByRole('heading', { name: /^Analysis\s*·/i })).toBeVisible();
+    await expect(getBySessionSummaryRow(page, 'Live Observe Separation Run')).toBeVisible();
+    await expect(page.getByText('Green Separation Run')).toHaveCount(0);
+  });
+
+  test('5. R2 & R3: 0D–7D Dimension Intro Mode Selector + Speaker Mockup & Set Locking Rules', async ({
+    page,
+  }) => {
+    const state = createMockDbState({
+      usePersistedPackages: false,
+      defaultTeacherPermissions: {
+        green_test: true,
+        red_test: true,
+        blue_test: true,
+      },
+    });
+    await installMockSupabaseRoutes(page, state);
+
+    await loginAs(page, 'teacher.seeded', 'TeachPass123!');
+    await switchMobileNavSection(page, 'Green Test');
+    await expect(page.getByRole('heading', { name: 'Green Test Launcher' })).toBeVisible();
+
+    // R3 Launcher: Set 1 unlocked, Set 2 & Set 3 locked by default
+    const launcherSetGroup = page.getByRole('group', { name: 'Test Set' });
+    const launcherSet1 = launcherSetGroup.getByRole('button', { name: 'Set 1' });
+    const launcherSet2 = launcherSetGroup.getByRole('button', { name: 'Set 2' });
+    const launcherSet3 = launcherSetGroup.getByRole('button', { name: 'Set 3' });
+    await expect(launcherSet1).toBeEnabled();
+    await expect(launcherSet1).toHaveAttribute('data-set-locked', 'false');
+    await expect(launcherSet2).toBeDisabled();
+    await expect(launcherSet2).toHaveAttribute('aria-disabled', 'true');
+    await expect(launcherSet2).toHaveAttribute('data-set-locked', 'true');
+    await expect(launcherSet3).toBeDisabled();
+    await expect(launcherSet3).toHaveAttribute('aria-disabled', 'true');
+    await expect(launcherSet3).toHaveAttribute('data-set-locked', 'true');
+
+    await page.getByRole('button', { name: 'Start Green Test' }).click();
+    await expect(page.locator('.observe-root')).toBeVisible({ timeout: 15_000 });
+
+    // Open mobile learner map drawer and inspect R2 + R3 controls before Start Test
+    await page.getByRole('button', { name: 'Toggle learner map drawer' }).click();
+
+    // Regression: selector lives ONLY in the rail/drawer, never duplicated inside <main>
+    await expect(page.locator('main').getByTestId('dimension-intro-mode-selector')).toHaveCount(0);
+
+    const drawer = page.getByTestId('mobile-learner-drawer');
+    const modeSelector = drawer.getByTestId('dimension-intro-mode-selector');
+    const dimList = drawer.getByTestId('rail-dimension-list');
+    await expect(modeSelector).toBeVisible();
+    await expect(dimList).toBeVisible();
+
+    // R2: selector sits directly above the student/dimension card area
+    const selectorBox = await modeSelector.boundingBox();
+    const cardBox = await dimList.boundingBox();
+    expect(selectorBox).not.toBeNull();
+    expect(cardBox).not.toBeNull();
+    expect(selectorBox!.y).toBeLessThan(cardBox!.y);
+
+    await expect(drawer.getByTestId('dim-intro-mode-auto')).toHaveAttribute('aria-pressed', 'true');
+    await expect(drawer.getByTestId('dim-intro-mode-manual')).toHaveAttribute('aria-pressed', 'false');
+    await expect(drawer.getByTestId('dim-intro-mode-off')).toHaveAttribute('aria-pressed', 'false');
+
+    // R2: Labels remain strictly 0D–7D and each has a speaker button
+    for (const dim of ['0D', '1D', '2D', '3D', '4D', '5D', '6D', '7D']) {
+      const group = dimList.getByTestId(`rail-dim-group-${dim}`);
+      await expect(group).toBeVisible();
+      await expect(group.locator('span').first()).toHaveText(dim);
+      await expect(group.getByTestId(`dim-intro-speaker-${dim}`)).toBeEnabled();
+    }
+
+    // Trigger 4D mockup intro -> caption appears
+    await drawer.getByTestId('dim-intro-speaker-4D').click();
+    const caption = drawer.getByTestId('dim-intro-caption');
+    await expect(caption).toBeVisible();
+    await expect(caption).toContainText('4D');
+    await expect(caption).toContainText('CVR 1Ω');
+    await expect(caption).toContainText('3 câu hỏi');
+
+    // Switch to 'off' -> disables all 0D–7D speaker buttons and clears caption
+    await drawer.getByTestId('dim-intro-mode-off').click();
+    await expect(drawer.getByTestId('dim-intro-mode-off')).toHaveAttribute('aria-pressed', 'true');
+    for (const dim of ['0D', '1D', '2D', '3D', '4D', '5D', '6D', '7D']) {
+      await expect(drawer.getByTestId(`dim-intro-speaker-${dim}`)).toBeDisabled();
+    }
+    await expect(drawer.getByTestId('dim-intro-caption')).toHaveCount(0);
+
+    // Switch back to 'manual' for clean run
+    await drawer.getByTestId('dim-intro-mode-manual').click();
+    await expect(drawer.getByTestId('dim-intro-speaker-0D')).toBeEnabled();
+
+    // R3 Rail: Set 2 & Set 3 locked before and after Start Test, while 1..24 level jump works
+    const railSetGroup = dimList.getByRole('group', { name: 'Switch test set' });
+    await expect(railSetGroup.getByRole('button', { name: 'Set 2' })).toBeDisabled();
+    await expect(railSetGroup.getByRole('button', { name: 'Set 3' })).toBeDisabled();
+
+    await page.getByRole('button', { name: 'Close learner rail' }).click();
+    const runnerPanel = page.getByTestId('test-runner-panel');
+    await runnerPanel.getByRole('button', { name: 'Start Test' }).click();
+    await expect(runnerPanel).toHaveAttribute('data-test-phase', 'active', { timeout: 10_000 });
+
+    await page.getByRole('button', { name: 'Toggle learner map drawer' }).click();
+    await expect(railSetGroup.getByRole('button', { name: 'Set 1' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(railSetGroup.getByRole('button', { name: 'Set 2' })).toBeDisabled();
+    await expect(railSetGroup.getByRole('button', { name: 'Set 3' })).toBeDisabled();
+
+    // Jumping levels within Set 1 still works cleanly
+    await dimList.getByTestId('rail-level-btn-15').click();
+    await expect(page.getByTestId('footer-question-counter')).toHaveText('Q15/24');
+    await expect(page.getByTestId('footer-level-pill')).toContainText('M5 · 4D');
+
+    // Regression: on desktop (1280x800), exactly 1 dimension-intro-mode-selector exists (strict mode, no .first())
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await expect(page.locator('main').getByTestId('dimension-intro-mode-selector')).toHaveCount(0);
+    await expect(page.getByTestId('dimension-intro-mode-selector')).toHaveCount(1);
+    await expect(page.getByTestId('dimension-intro-mode-selector')).toBeVisible();
+    await page.setViewportSize({ width: 390, height: 844 });
+
+    await discardSessionViaSummary(page);
+  });
+
+  test('6. R4 Playback Speed Controls: Green & Red default to 1.0x (mobile & desktop fit), Blue keeps 1.5x', async ({
+    page,
+  }) => {
+    const state = createMockDbState({
+      usePersistedPackages: false,
+      defaultTeacherPermissions: {
+        green_test: true,
+        red_test: true,
+        blue_test: true,
+      },
+    });
+    await installMockSupabaseRoutes(page, state);
+
+    await loginAs(page, 'teacher.seeded', 'TeachPass123!');
+
+    // Verify Green Test Launcher & Runner speed control defaults to 1.0x
+    for (const mod of [
+      {
+        nav: 'Green Test' as const,
+        heading: 'Green Test Launcher',
+        startBtn: 'Start Green Test',
+      },
+      {
+        nav: 'Red Test' as const,
+        heading: 'Red Test Launcher',
+        startBtn: 'Start Red Test',
+      },
+    ]) {
+      await switchMobileNavSection(page, mod.nav);
+      await expect(page.getByRole('heading', { name: mod.heading })).toBeVisible();
+      const launcherSpeed = page.getByTestId('launcher-speed-control');
+      await expect(launcherSpeed).toBeVisible();
+      await expect(
+        launcherSpeed.getByRole('button', { name: /^1(\.0)?x$/ })
+      ).toHaveAttribute('aria-pressed', 'true');
+
+      await page.getByRole('button', { name: mod.startBtn }).click();
+      const runnerPanel = page.getByTestId('test-runner-panel');
+      await runnerPanel.getByRole('button', { name: 'Start Test' }).click();
+      await expect(runnerPanel).toHaveAttribute('data-test-phase', 'active', {
+        timeout: 10_000,
+      });
+
+      const footerSpeedBtn = page.getByTestId('test-speed-button');
+      await expect(footerSpeedBtn).toBeVisible();
+      await expect(footerSpeedBtn).toContainText('1.0x');
+      await assertLiveBoardFitsViewport(page);
+      await assertNoHorizontalOverflow(page);
+
+      // Open preset cycler and select 1.25x on 390x844 mobile without overflow/clipping
+      await footerSpeedBtn.click();
+      await expect(page.getByTestId('test-speed-presets')).toBeVisible();
+      await page.getByTestId('test-speed-preset-1.25').click();
+      await expect(footerSpeedBtn).toContainText('1.25x');
+      await assertLiveBoardFitsViewport(page);
+      await assertNoHorizontalOverflow(page);
+
+      // Verify rail slider syncs & fits on 1280x800 desktop
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await expect(page.getByTestId('rail-green-red-speed')).toBeVisible();
+      await expect(page.getByTestId('green-red-speed-value')).toHaveText('1.25x');
+      await assertLiveBoardFitsViewport(page);
+      await assertNoHorizontalOverflow(page);
+
+      await page.setViewportSize({ width: 390, height: 844 });
+      await discardSessionViaSummary(page);
+    }
+
+    // Blue Test still defaults to 1.5x
+    await switchMobileNavSection(page, 'Blue Test');
+    const blueLauncherSpeed = page.getByTestId('launcher-speed-control');
+    await expect(
+      blueLauncherSpeed.getByRole('button', { name: '1.5x', exact: true })
+    ).toHaveAttribute('aria-pressed', 'true');
+    await page.getByRole('button', { name: 'Start Blue Test' }).click();
+    await page.getByRole('button', { name: 'Toggle learner map drawer' }).click();
+    await expect(page.getByTestId('rail-blue-speed')).toBeVisible();
+    await expect(page.getByTestId('blue-speed-value')).toHaveText('1.5x');
+    await page.getByRole('button', { name: 'Close learner rail' }).click();
+    await discardSessionViaSummary(page);
+  });
+
+  test('7. R5 Red Student Share Screen: Single-Language EN (Q1–12) vs VI (Q13–24) & Placement Matrix Badges', async ({
+    browser,
+    page,
+  }) => {
+    const state = createMockDbState({
+      usePersistedPackages: false,
+      defaultTeacherPermissions: {
+        green_test: true,
+        red_test: true,
+        blue_test: true,
+      },
+    });
+    await installMockSupabaseRoutes(page, state);
+
+    await loginAs(page, 'teacher.seeded', 'TeachPass123!');
+    await switchMobileNavSection(page, 'Red Test');
+    await page.locator('#test-level-select').selectOption('10');
+    await page.getByRole('button', { name: 'Start Red Test' }).click();
+
+    const runnerPanel = page.getByTestId('test-runner-panel');
+    await runnerPanel.getByRole('button', { name: 'Start Test' }).click();
+    await expect(runnerPanel).toHaveAttribute('data-test-phase', 'active', {
+      timeout: 10_000,
+    });
+
+    // Verify Level 10 placement badges on Teacher screen: ['start', 'middle', 'middle', 'end']
+    await expect(page.getByTestId('red-hint-placement-1')).toHaveText('Start of sentence');
+    await expect(page.getByTestId('red-hint-placement-2')).toHaveText('Middle of sentence');
+    await expect(page.getByTestId('red-hint-placement-3')).toHaveText('Middle of sentence');
+    await expect(page.getByTestId('red-hint-placement-4')).toHaveText('End of sentence');
+
+    const shareHref = await page
+      .getByTestId('footer-red-share')
+      .getByRole('link', { name: 'Open Student Hint Screen' })
+      .getAttribute('href');
+    expect(shareHref).toMatch(/\/shared\/red\/.+\?token=.+/);
+
+    const studentContext = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+    });
+    await installMockSupabaseRoutes(studentContext, state);
+    const studentPage = await studentContext.newPage();
+
+    try {
+      await studentPage.goto(shareHref!);
+      const secondaryRoot = studentPage.getByTestId('red-secondary-screen');
+      await expect(secondaryRoot).toHaveAttribute('data-sync-status', 'active', {
+        timeout: 15_000,
+      });
+
+      // Q10 (EN): strictly English, zero Vietnamese leaks
+      await expect(secondaryRoot).toHaveAttribute('data-prompt-language', 'en');
+      await expect(secondaryRoot).toContainText('Red Test · Student Hint Screen');
+      await expect(secondaryRoot).toContainText('4 Hints');
+      await expect(studentPage.getByTestId('secondary-hint-placement-1')).toHaveText('Start of sentence');
+      await expect(studentPage.getByTestId('secondary-hint-placement-2')).toHaveText('Middle of sentence');
+      await expect(studentPage.getByTestId('secondary-hint-placement-3')).toHaveText('Middle of sentence');
+      await expect(studentPage.getByTestId('secondary-hint-placement-4')).toHaveText('End of sentence');
+      for (const viLeak of ['Đầu câu', 'Giữa câu', 'Cuối câu', 'Gợi ý', 'Đang làm', 'Động từ']) {
+        await expect(secondaryRoot).not.toContainText(viLeak);
+      }
+
+      // Jump to Q22 (VI, 4 hints: ['start', 'start', 'middle', 'end']) -> strict Vietnamese rendering
+      await page.getByRole('button', { name: 'Toggle learner map drawer' }).click();
+      await page.getByTestId('rail-level-btn-22').click();
+      await expect(page.getByTestId('footer-question-counter')).toHaveText('Q22/24');
+      await expect(page.getByTestId('red-hint-placement-1')).toHaveText('Đầu câu');
+      await expect(page.getByTestId('red-hint-placement-2')).toHaveText('Đầu câu');
+      await expect(page.getByTestId('red-hint-placement-3')).toHaveText('Giữa câu');
+      await expect(page.getByTestId('red-hint-placement-4')).toHaveText('Cuối câu');
+
+      await expect(secondaryRoot).toHaveAttribute('data-prompt-language', 'vi', {
+        timeout: 10_000,
+      });
+      await expect(secondaryRoot).toContainText('Bài kiểm tra Red · Màn hình Gợi ý');
+      await expect(secondaryRoot).toContainText('Chế độ 8 · Cấp độ 22 · Câu 22');
+      await expect(studentPage.getByTestId('red-sync-status-pill')).toHaveText('Đang làm');
+      await expect(secondaryRoot).toContainText('4 Gợi ý');
+      await expect(studentPage.getByTestId('secondary-hint-detail-2')).toHaveText('Động từ');
+      await expect(studentPage.getByTestId('secondary-hint-placement-1')).toHaveText('Đầu câu');
+      await expect(studentPage.getByTestId('secondary-hint-placement-2')).toHaveText('Đầu câu');
+      await expect(studentPage.getByTestId('secondary-hint-placement-3')).toHaveText('Giữa câu');
+      await expect(studentPage.getByTestId('secondary-hint-placement-4')).toHaveText('Cuối câu');
+
+      // Zero English UI labels or translations on Vietnamese student screen
+      for (const enLeak of [
+        'Student Hint Screen',
+        'Hints',
+        'Start of sentence',
+        'Middle of sentence',
+        'End of sentence',
+        'Word types',
+        'Logic word',
+        'Fancy word',
+        'Verb',
+        'Sales',
+        'evaluate',
+      ]) {
+        await expect(secondaryRoot).not.toContainText(enLeak);
+      }
+
+      // Jump to Q24 and score -> completed state in Vietnamese
+      await page.getByRole('button', { name: 'Toggle learner map drawer' }).click();
+      await page.getByTestId('rail-level-btn-24').click();
+      await scorePrimary(page, 'Alice Chen', 'Purple');
+      await expect(secondaryRoot).toHaveAttribute('data-sync-status', 'completed', {
+        timeout: 10_000,
+      });
+      await expect(studentPage.getByTestId('red-sync-status-pill')).toHaveText('Hoàn thành');
+      await expect(secondaryRoot).toContainText('Đã hoàn thành bài kiểm tra Red.');
+      await expect(secondaryRoot).not.toContainText('This Red Test run has been completed.');
+    } finally {
+      await studentContext.close();
+    }
+
+    await discardSessionViaSummary(page);
   });
 });

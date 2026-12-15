@@ -14,6 +14,7 @@ import {
   Student,
   TeacherNavView,
   TestModuleKey,
+  TestSetId,
   TimeScope,
   UserAccount,
   WorkspaceRole,
@@ -23,6 +24,11 @@ import {
   dataStore,
   isAuthInvalidError,
 } from './lib/data-store';
+import {
+  isObserveAnalysisSession,
+  isTestResultSession,
+  partitionSessionsByScope,
+} from './lib/session-scope';
 import { clampAudioRate, hasModuleAccess } from './lib/test-catalog-preview';
 import { generateRedShareToken } from './lib/red-sync';
 import { LoginScreen } from './components/LoginScreen';
@@ -41,6 +47,7 @@ import {
   LiveObserveBoard,
 } from './components/LiveObserveBoard';
 import { AnalysisView } from './components/AnalysisView';
+import { TestResultsView } from './components/TestResultsView';
 import { RedSecondaryScreenView } from './components/RedSecondaryScreenView';
 
 interface ParsedRoute {
@@ -49,6 +56,8 @@ interface ParsedRoute {
   teacherView: TeacherNavView;
   studentId?: string;
   sessionId?: string;
+  moduleFilter?: 'all' | TestModuleKey;
+  setFilter?: 'all' | TestSetId;
 }
 
 interface SharedRedRoute {
@@ -102,6 +111,20 @@ function parseTestModuleSegment(segment: string): TeacherNavView | null {
   }
 }
 
+function parseModuleParam(value: string | null): 'all' | TestModuleKey {
+  if (value === 'green_test' || value === 'red_test' || value === 'blue_test') {
+    return value;
+  }
+  return 'all';
+}
+
+function parseSetParam(value: string | null): 'all' | TestSetId {
+  if (value === 'Set 1' || value === 'Set 2' || value === 'Set 3') {
+    return value;
+  }
+  return 'all';
+}
+
 function parseAppRoute(
   pathname: string,
   search: string,
@@ -138,6 +161,18 @@ function parseAppRoute(
     return { workspace: 'teacher', adminView: 'accounts', teacherView: 'live' };
   }
 
+  if (cleanPath === '/teacher/results' || cleanPath === '/results') {
+    return {
+      workspace: 'teacher',
+      adminView: 'accounts',
+      teacherView: 'results',
+      studentId: studentParam,
+      sessionId: sessionParam,
+      moduleFilter: parseModuleParam(params.get('module')),
+      setFilter: parseSetParam(params.get('set')),
+    };
+  }
+
   if (cleanPath === '/teacher/analysis' || cleanPath === '/analysis') {
     return {
       workspace: 'teacher',
@@ -168,6 +203,10 @@ function buildAppUrl(args: {
   analysisStudentId: string | 'all';
   analysisTimeScope: TimeScope;
   analysisSessionId: string;
+  resultsStudentId: string | 'all';
+  resultsSessionId: string;
+  resultsModuleFilter: 'all' | TestModuleKey;
+  resultsSetFilter: 'all' | TestSetId;
 }): string {
   if (!args.signedIn) return '/login';
   if (args.workspace === 'admin') {
@@ -180,6 +219,23 @@ function buildAppUrl(args: {
   if (args.teacherView === 'test_green') return '/teacher/tests/green';
   if (args.teacherView === 'test_red') return '/teacher/tests/red';
   if (args.teacherView === 'test_blue') return '/teacher/tests/blue';
+  if (args.teacherView === 'results') {
+    const params = new URLSearchParams();
+    if (args.resultsStudentId && args.resultsStudentId !== 'all') {
+      params.set('student', args.resultsStudentId);
+    }
+    if (args.resultsSessionId) {
+      params.set('session', args.resultsSessionId);
+    }
+    if (args.resultsModuleFilter && args.resultsModuleFilter !== 'all') {
+      params.set('module', args.resultsModuleFilter);
+    }
+    if (args.resultsSetFilter && args.resultsSetFilter !== 'all') {
+      params.set('set', args.resultsSetFilter);
+    }
+    const qs = params.toString();
+    return qs ? `/teacher/results?${qs}` : '/teacher/results';
+  }
   if (args.teacherView === 'analysis') {
     const params = new URLSearchParams();
     if (args.analysisStudentId && args.analysisStudentId !== 'all') {
@@ -223,7 +279,7 @@ export default function App() {
   );
   const dirtyLiveSessionIdsRef = useRef<Set<string>>(new Set());
 
-  // Analysis & teacher filter state
+  // Analysis, Results & teacher filter state
   const [selectedTeacherId, setSelectedTeacherId] = useState<string | 'all'>(
     'all'
   );
@@ -232,6 +288,16 @@ export default function App() {
   );
   const [analysisTimeScope, setAnalysisTimeScope] = useState<TimeScope>('all');
   const [analysisSessionId, setAnalysisSessionId] = useState<string>('');
+  const [resultsStudentId, setResultsStudentId] = useState<string | 'all'>(
+    'all'
+  );
+  const [resultsSessionId, setResultsSessionId] = useState<string>('');
+  const [resultsModuleFilter, setResultsModuleFilter] = useState<
+    'all' | TestModuleKey
+  >('all');
+  const [resultsSetFilter, setResultsSetFilter] = useState<'all' | TestSetId>(
+    'all'
+  );
 
   const resetSessionState = useCallback(() => {
     dirtyLiveSessionIdsRef.current.clear();
@@ -248,6 +314,10 @@ export default function App() {
     setAnalysisStudentId('all');
     setAnalysisTimeScope('all');
     setAnalysisSessionId('');
+    setResultsStudentId('all');
+    setResultsSessionId('');
+    setResultsModuleFilter('all');
+    setResultsSetFilter('all');
   }, []);
 
   const hydrateUserWorkspace = useCallback(async (user: UserAccount) => {
@@ -277,9 +347,18 @@ export default function App() {
       students.some((s) => s.id === initialRoute.studentId)
         ? initialRoute.studentId
         : 'all';
-    const validSessionId =
+    const testSessions = sessions.filter(isTestResultSession);
+    const observeOnlySessions = sessions.filter(isObserveAnalysisSession);
+    const validResultSessionId =
+      initialRoute.teacherView === 'results' &&
       initialRoute.sessionId &&
-      sessions.some((s) => s.id === initialRoute.sessionId)
+      testSessions.some((s) => s.id === initialRoute.sessionId)
+        ? initialRoute.sessionId
+        : '';
+    const validAnalysisSessionId =
+      initialRoute.teacherView === 'analysis' &&
+      initialRoute.sessionId &&
+      observeOnlySessions.some((s) => s.id === initialRoute.sessionId)
         ? initialRoute.sessionId
         : '';
 
@@ -292,9 +371,31 @@ export default function App() {
     setAdminView(initialRoute.adminView);
     setTeacherView(initialRoute.teacherView);
     setSelectedTeacherId('all');
-    setAnalysisStudentId(validStudentId);
-    setAnalysisTimeScope(validSessionId ? 'single' : 'all');
-    setAnalysisSessionId(validSessionId);
+    if (initialRoute.teacherView === 'results') {
+      setResultsStudentId(validStudentId);
+      setResultsSessionId(validResultSessionId);
+      setResultsModuleFilter(initialRoute.moduleFilter ?? 'all');
+      setResultsSetFilter(initialRoute.setFilter ?? 'all');
+      setAnalysisStudentId('all');
+      setAnalysisTimeScope('all');
+      setAnalysisSessionId('');
+    } else if (initialRoute.teacherView === 'analysis') {
+      setAnalysisStudentId(validStudentId);
+      setAnalysisTimeScope(validAnalysisSessionId ? 'single' : 'all');
+      setAnalysisSessionId(validAnalysisSessionId);
+      setResultsStudentId('all');
+      setResultsSessionId('');
+      setResultsModuleFilter('all');
+      setResultsSetFilter('all');
+    } else {
+      setAnalysisStudentId('all');
+      setAnalysisTimeScope('all');
+      setAnalysisSessionId('');
+      setResultsStudentId('all');
+      setResultsSessionId('');
+      setResultsModuleFilter('all');
+      setResultsSetFilter('all');
+    }
     setActiveSession(null);
   }, []);
 
@@ -364,6 +465,10 @@ export default function App() {
       analysisStudentId,
       analysisTimeScope,
       analysisSessionId,
+      resultsStudentId,
+      resultsSessionId,
+      resultsModuleFilter,
+      resultsSetFilter,
     });
     const currentUrl = `${window.location.pathname}${window.location.search}`;
     if (currentUrl !== targetUrl) {
@@ -383,6 +488,10 @@ export default function App() {
     analysisTimeScope,
     currentUser,
     isInitializing,
+    resultsModuleFilter,
+    resultsSessionId,
+    resultsSetFilter,
+    resultsStudentId,
     sharedRedRoute,
     teacherView,
     workspace,
@@ -415,13 +524,32 @@ export default function App() {
       ) {
         setActiveSession(null);
       }
-      if (parsed.teacherView === 'analysis') {
+      if (parsed.teacherView === 'results') {
         const validStudent =
           parsed.studentId && allStudents.some((s) => s.id === parsed.studentId)
             ? parsed.studentId
             : 'all';
         const validSession =
-          parsed.sessionId && allSessions.some((s) => s.id === parsed.sessionId)
+          parsed.sessionId &&
+          allSessions
+            .filter(isTestResultSession)
+            .some((s) => s.id === parsed.sessionId)
+            ? parsed.sessionId
+            : '';
+        setResultsStudentId(validStudent);
+        setResultsSessionId(validSession);
+        setResultsModuleFilter(parsed.moduleFilter ?? 'all');
+        setResultsSetFilter(parsed.setFilter ?? 'all');
+      } else if (parsed.teacherView === 'analysis') {
+        const validStudent =
+          parsed.studentId && allStudents.some((s) => s.id === parsed.studentId)
+            ? parsed.studentId
+            : 'all';
+        const validSession =
+          parsed.sessionId &&
+          allSessions
+            .filter(isObserveAnalysisSession)
+            .some((s) => s.id === parsed.sessionId)
             ? parsed.sessionId
             : '';
         setAnalysisStudentId(validStudent);
@@ -475,7 +603,11 @@ export default function App() {
     if (!filterableTeachers.some((t) => t.id === selectedTeacherId)) {
       setSelectedTeacherId('all');
       setAnalysisSessionId('');
+      setResultsSessionId('');
       setAnalysisStudentId((prev) =>
+        prev === 'all' || allStudents.some((s) => s.id === prev) ? prev : 'all'
+      );
+      setResultsStudentId((prev) =>
         prev === 'all' || allStudents.some((s) => s.id === prev) ? prev : 'all'
       );
     }
@@ -483,7 +615,7 @@ export default function App() {
 
   const effectiveTeacherId = isAdmin ? effectiveSelectedTeacherId : currentUser?.id;
 
-  // Role- & filter-scoped data for MyStudentsView, AnalysisView, and navigation badges
+  // Role- & filter-scoped data for MyStudentsView, TestResultsView, AnalysisView, and navigation badges
   const visibleStudents = useMemo(() => {
     if (!currentUser) return [];
     if (currentUser.role !== 'admin') {
@@ -501,6 +633,11 @@ export default function App() {
     if (effectiveTeacherId === 'all') return allSessions;
     return allSessions.filter((s) => s.teacherId === effectiveTeacherId);
   }, [allSessions, currentUser, effectiveTeacherId]);
+
+  const { testResultSessions, observeSessions } = useMemo(
+    () => partitionSessionsByScope(visibleSessions),
+    [visibleSessions]
+  );
 
   const handleSignIn = useCallback(
     async (
@@ -706,6 +843,10 @@ export default function App() {
         setAnalysisSessionId((prev) =>
           prev && nextSessions.some((s) => s.id === prev) ? prev : ''
         );
+        setResultsStudentId((prev) => (prev === studentId ? 'all' : prev));
+        setResultsSessionId((prev) =>
+          prev && nextSessions.some((s) => s.id === prev) ? prev : ''
+        );
         if (currentUser.role === 'admin') {
           const ownerIdsAfterDelete = new Set<string>();
           for (const s of nextStudents) ownerIdsAfterDelete.add(s.teacherId);
@@ -816,7 +957,13 @@ export default function App() {
     (nextTeacherId: string | 'all') => {
       setSelectedTeacherId(nextTeacherId);
       setAnalysisSessionId('');
+      setResultsSessionId('');
       setAnalysisStudentId((prev) => {
+        if (prev === 'all' || nextTeacherId === 'all') return prev;
+        const student = allStudents.find((s) => s.id === prev);
+        return student && student.teacherId === nextTeacherId ? prev : 'all';
+      });
+      setResultsStudentId((prev) => {
         if (prev === 'all' || nextTeacherId === 'all') return prev;
         const student = allStudents.find((s) => s.id === prev);
         return student && student.teacherId === nextTeacherId ? prev : 'all';
@@ -838,6 +985,24 @@ export default function App() {
       setAnalysisStudentId(studentId);
       setAnalysisTimeScope('all');
       setAnalysisSessionId('');
+    },
+    [allStudents, currentUser?.role]
+  );
+
+  const handleOpenStudentResults = useCallback(
+    (studentId: string) => {
+      const student = allStudents.find((s) => s.id === studentId);
+      if (currentUser?.role === 'admin' && student) {
+        setSelectedTeacherId((prev) =>
+          prev !== 'all' && prev !== student.teacherId ? student.teacherId : prev
+        );
+      }
+      setWorkspace('teacher');
+      setTeacherView('results');
+      setResultsStudentId(studentId);
+      setResultsModuleFilter('all');
+      setResultsSetFilter('all');
+      setResultsSessionId('');
     },
     [allStudents, currentUser?.role]
   );
@@ -915,10 +1080,18 @@ export default function App() {
             'all';
 
       setWorkspace('teacher');
-      setTeacherView('analysis');
-      setAnalysisStudentId(targetStudentId);
-      setAnalysisTimeScope('single');
-      setAnalysisSessionId(savedSession.id);
+      if (activeSession.moduleKey) {
+        setTeacherView('results');
+        setResultsStudentId(targetStudentId);
+        setResultsModuleFilter('all');
+        setResultsSetFilter('all');
+        setResultsSessionId(savedSession.id);
+      } else {
+        setTeacherView('analysis');
+        setAnalysisStudentId(targetStudentId);
+        setAnalysisTimeScope('single');
+        setAnalysisSessionId(savedSession.id);
+      }
       setActiveSession(null);
     } catch (err) {
       await verifyOrEvictOnAuthError(err);
@@ -949,6 +1122,7 @@ export default function App() {
         const nextSessions = await dataStore.listSessions(listScopeId);
         setAllSessions(nextSessions);
         setAnalysisSessionId((prev) => (prev === sessionId ? '' : prev));
+        setResultsSessionId((prev) => (prev === sessionId ? '' : prev));
         if (currentUser.role === 'admin') {
           const ownerIdsAfterDelete = new Set<string>();
           for (const s of allStudents) ownerIdsAfterDelete.add(s.teacherId);
@@ -1052,7 +1226,8 @@ export default function App() {
         onSelectTeacherView={setTeacherView}
         accountCount={accounts.length}
         studentCount={visibleStudents.length}
-        sessionCount={visibleSessions.length}
+        sessionCount={observeSessions.length}
+        resultSessionCount={testResultSessions.length}
       />
 
       <div className="flex-1 flex min-h-0 overflow-hidden">
@@ -1065,7 +1240,8 @@ export default function App() {
           onSelectTeacherView={setTeacherView}
           accountCount={accounts.length}
           studentCount={visibleStudents.length}
-          sessionCount={visibleSessions.length}
+          sessionCount={observeSessions.length}
+          resultSessionCount={testResultSessions.length}
         />
 
         {effectiveWorkspace === 'admin' ? (
@@ -1098,6 +1274,7 @@ export default function App() {
             onDeleteStudent={handleDeleteStudent}
             onScoreLiveStudent={handleScoreLiveSingleStudent}
             onOpenStudentAnalysis={handleOpenStudentAnalysis}
+            onOpenStudentResults={handleOpenStudentResults}
           />
         ) : lockedModuleKey ? (
           hasModuleAccess(currentUser, lockedModuleKey) ? (
@@ -1148,6 +1325,39 @@ export default function App() {
             onStartSession={handleStartSession}
             onStartTestSession={handleStartTestSession}
           />
+        ) : teacherView === 'results' ? (
+          <TestResultsView
+            currentUserId={currentUser.id}
+            isAdmin={isAdmin}
+            teachers={filterableTeachers}
+            teacherStudentCounts={teacherStudentCounts}
+            selectedTeacherId={effectiveSelectedTeacherId}
+            onSelectTeacherId={handleSelectTeacherId}
+            students={visibleStudents}
+            sessions={testResultSessions}
+            selectedStudentId={resultsStudentId}
+            onSelectStudentId={setResultsStudentId}
+            selectedModuleFilter={resultsModuleFilter}
+            onChangeModuleFilter={setResultsModuleFilter}
+            selectedSetFilter={resultsSetFilter}
+            onChangeSetFilter={setResultsSetFilter}
+            selectedSessionId={resultsSessionId}
+            onSelectSessionId={setResultsSessionId}
+            onDeleteSession={handleDeleteSession}
+            onNavigateToTest={(moduleKey) =>
+              setTeacherView(
+                moduleKey === 'green_test'
+                  ? 'test_green'
+                  : moduleKey === 'red_test'
+                    ? 'test_red'
+                    : 'test_blue'
+              )
+            }
+            onNavigateToLive={() => setTeacherView('live')}
+            canAccessModule={(moduleKey) =>
+              hasModuleAccess(currentUser, moduleKey)
+            }
+          />
         ) : (
           <AnalysisView
             currentUserId={currentUser.id}
@@ -1157,7 +1367,7 @@ export default function App() {
             selectedTeacherId={effectiveSelectedTeacherId}
             onSelectTeacherId={handleSelectTeacherId}
             students={visibleStudents}
-            sessions={visibleSessions}
+            sessions={observeSessions}
             selectedStudentId={analysisStudentId}
             onSelectStudentId={setAnalysisStudentId}
             timeScope={analysisTimeScope}

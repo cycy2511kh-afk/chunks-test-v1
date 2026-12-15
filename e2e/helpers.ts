@@ -36,7 +36,11 @@ export async function gotoLogin(page: Page): Promise<void> {
   await expect(
     page
       .locator('#login-username')
-      .or(page.getByRole('heading', { name: /staff accounts|my students|live session launcher|analysis/i }))
+      .or(
+        page.getByRole('heading', {
+          name: /staff accounts|my students|live session launcher|test results|analysis/i,
+        }),
+      )
       .first(),
   ).toBeVisible({ timeout: 25_000 });
 }
@@ -92,7 +96,7 @@ export async function signOutMobile(page: Page): Promise<void> {
 
 export async function switchMobileSection(
   page: Page,
-  sectionName: 'Accounts' | 'My Students' | 'Live Session' | 'Analysis',
+  sectionName: 'Accounts' | 'My Students' | 'Live Session' | 'Test Results' | 'Analysis',
 ): Promise<void> {
   const sectionNav = page.getByRole('navigation', { name: 'Mobile section navigation' });
   await expect(sectionNav).toBeVisible({ timeout: 10_000 });
@@ -431,6 +435,15 @@ export async function saveSessionViaSummary(page: Page): Promise<void> {
   await expect(dialog.getByRole('heading', { name: 'Session Summary' })).toBeVisible();
   await dialog.getByRole('button', { name: 'Finish & Save' }).click();
   await expect(page.getByRole('heading', { name: /^Analysis\s*·/i })).toBeVisible({ timeout: 25_000 });
+}
+
+export async function saveTestSessionViaSummary(page: Page): Promise<void> {
+  await page.getByRole('button', { name: 'Finish & Save' }).first().click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible({ timeout: 10_000 });
+  await expect(dialog.getByRole('heading', { name: 'Session Summary' })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Finish & Save' }).click();
+  await expect(page.getByRole('heading', { name: /^Test Results\s*·/i })).toBeVisible({ timeout: 25_000 });
 }
 
 export async function discardSessionViaSummary(page: Page): Promise<void> {

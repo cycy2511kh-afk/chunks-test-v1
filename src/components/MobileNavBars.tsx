@@ -1,5 +1,12 @@
 import React from 'react';
-import { Activity, BarChart3, Shield, Users, Volume2 } from 'lucide-react';
+import {
+  Activity,
+  BarChart3,
+  ClipboardCheck,
+  Shield,
+  Users,
+  Volume2,
+} from 'lucide-react';
 import {
   AdminNavView,
   TeacherNavView,
@@ -45,6 +52,7 @@ interface MobileSubNavProps {
   accountCount: number;
   studentCount: number;
   sessionCount: number;
+  resultSessionCount?: number;
 }
 
 export const MobileSubNavBar: React.FC<MobileSubNavProps> = ({
@@ -57,6 +65,7 @@ export const MobileSubNavBar: React.FC<MobileSubNavProps> = ({
   accountCount,
   studentCount,
   sessionCount,
+  resultSessionCount = 0,
 }) => {
   return (
     <nav
@@ -139,6 +148,26 @@ export const MobileSubNavBar: React.FC<MobileSubNavProps> = ({
               }`}
             />
             <span>Live Session</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onSelectTeacherView('results')}
+            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs transition-colors whitespace-nowrap shrink-0 ${
+              teacherView === 'results'
+                ? 'bg-red-50 font-semibold text-red-800'
+                : 'font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-900'
+            }`}
+          >
+            <ClipboardCheck
+              className={`w-3.5 h-3.5 ${
+                teacherView === 'results' ? 'text-red-700' : 'text-slate-400'
+              }`}
+            />
+            <span>Test Results</span>
+            <span className="font-mono text-[10px] opacity-75 tabular-nums">
+              {resultSessionCount}
+            </span>
           </button>
 
           <button

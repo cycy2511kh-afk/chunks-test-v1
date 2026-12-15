@@ -11,14 +11,17 @@ import {
   Copy,
   ExternalLink,
   Flag,
+  Gauge,
   Keyboard,
   LayoutGrid,
   Loader2,
+  Lock,
   Map as MapIcon,
   PanelLeftClose,
   PanelLeftOpen,
   Play,
   SlidersHorizontal,
+  Square,
   Volume2,
   VolumeX,
   X,
@@ -55,11 +58,18 @@ import { playColorClick } from '../lib/color-audio';
 import { playColorFeedbackCue } from '../lib/test-audio-runner';
 import { dataStore } from '../lib/data-store';
 import {
-  BLUE_SPEED_DEFAULT,
   buildPreviewPackageId,
   clampAudioRate,
+  getDefaultPlaybackSpeed,
+  isTestSetLocked,
   TEST_LEVELS_24,
 } from '../lib/test-catalog-preview';
+import {
+  DimensionIntroPlaybackMode,
+  getDimensionIntroSpec,
+  playDimensionIntroMockup,
+  stopDimensionIntroMockup,
+} from '../lib/dimension-intro-audio';
 import { createRedScreenShareUrl } from '../lib/red-sync';
 import { ConfettiBurst, ConfettiVariant } from './ConfettiBurst';
 import {
@@ -71,6 +81,7 @@ import {
 import {
   ManualNarrationTrigger,
   TestRunnerPanel,
+  TestRunnerPhase,
 } from './TestRunnerPanel';
 
 export interface ActiveLiveSession {
@@ -281,6 +292,22 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
   }>({ playing: null, text: null });
   const [shareCopied, setShareCopied] = useState(false);
 
+  // R2: 0D–7D dimension audio intro mockup mode & active speaker state
+  const [dimensionIntroMode, setDimensionIntroMode] =
+    useState<DimensionIntroPlaybackMode>('auto');
+  const [playingDimIntro, setPlayingDimIntro] = useState<string | null>(null);
+  const [activeDimCaption, setActiveDimCaption] = useState<string | null>(null);
+  const [externalAbortSeq, setExternalAbortSeq] = useState(0);
+
+  // R3: Track TestRunnerPhase cleanly (reset only when session.id changes)
+  const [testPhase, setTestPhase] = useState<TestRunnerPhase>('ready');
+  const testPhaseRef = useRef<TestRunnerPhase>('ready');
+
+  const handlePhaseChange = useCallback((nextPhase: TestRunnerPhase) => {
+    testPhaseRef.current = nextPhase;
+    setTestPhase(nextPhase);
+  }, []);
+
   // Synchronous session & feedback refs so rapid clicks/keystrokes never read stale closures
   const sessionRef = useRef<ActiveLiveSession>(session);
   const prevSessionIdRef = useRef<string>(session.id);
@@ -326,6 +353,7 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      stopDimensionIntroMockup();
       for (const timer of Object.values(flashTimersRef.current)) {
         window.clearTimeout(timer);
       }
@@ -339,9 +367,24 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
   }, []);
 
   useEffect(() => {
+    if (dimensionIntroMode === 'off' || audioMuted) {
+      stopDimensionIntroMockup();
+      setPlayingDimIntro(null);
+      if (dimensionIntroMode === 'off') {
+        setActiveDimCaption(null);
+      }
+    }
+  }, [audioMuted, dimensionIntroMode]);
+
+  useEffect(() => {
     sessionRef.current = session;
     if (prevSessionIdRef.current !== session.id) {
       prevSessionIdRef.current = session.id;
+      stopDimensionIntroMockup();
+      setPlayingDimIntro(null);
+      setActiveDimCaption(null);
+      testPhaseRef.current = 'ready';
+      setTestPhase('ready');
       const freshFeedback: Record<string, StudentSaveFeedback> = {};
       for (const id of session.studentIds) {
         freshFeedback[id] = createInitialSaveFeedback();
@@ -402,6 +445,7 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
   );
 
   const isTestMode = Boolean(session.moduleKey);
+  const hasTestStarted = testPhase !== 'ready' || session.attempts.length > 0;
   const totalTestItems = session.testItems?.length ?? 0;
   const isSplit = selectedStudents.length === 2;
   const activeStudent =
@@ -784,8 +828,9 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
 
   const handlePlaybackSpeedChange = useCallback(
     (speed: number) => {
-      const clamped = clampAudioRate(speed);
       const current = sessionRef.current;
+      const fallback = getDefaultPlaybackSpeed(current.moduleKey);
+      const clamped = clampAudioRate(speed, fallback);
       const nextSession: ActiveLiveSession = {
         ...current,
         playbackSpeed: clamped,
@@ -804,8 +849,9 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
 
   const handleUpdateRunnerOptions = useCallback(
     (opts: TestRunnerOptions) => {
-      const clamped = clampAudioRate(opts.playbackSpeed);
       const current = sessionRef.current;
+      const fallback = getDefaultPlaybackSpeed(current.moduleKey);
+      const clamped = clampAudioRate(opts.playbackSpeed, fallback);
       const nextSession: ActiveLiveSession = {
         ...current,
         playbackSpeed: clamped,
@@ -823,6 +869,7 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
   const handleToggleRunnerOption = useCallback(
     (key: keyof Omit<TestRunnerOptions, 'playbackSpeed'>) => {
       const current = sessionRef.current;
+      const fallback = getDefaultPlaybackSpeed(current.moduleKey);
       const base: TestRunnerOptions = {
         includeNumberPrefix: current.runnerOptions?.includeNumberPrefix ?? true,
         playColorFeedback: current.runnerOptions?.playColorFeedback ?? true,
@@ -830,7 +877,8 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
         playbackSpeed: clampAudioRate(
           current.playbackSpeed ??
             current.runnerOptions?.playbackSpeed ??
-            BLUE_SPEED_DEFAULT
+            fallback,
+          fallback
         ),
       };
       handleUpdateRunnerOptions({
@@ -846,7 +894,20 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
       const current = sessionRef.current;
       if (!current.moduleKey) return;
 
-      const sameSet = (current.setId ?? 'Set 1') === nextSetId;
+      const activeSetId = current.setId ?? 'Set 1';
+      const sameSet = activeSetId === nextSetId;
+      const running =
+        testPhaseRef.current !== 'ready' || current.attempts.length > 0;
+      if (
+        !sameSet &&
+        (running ||
+          isTestSetLocked(nextSetId, {
+            activeSetId,
+            isTestRunning: running,
+          }))
+      ) {
+        return;
+      }
       const existingItems = current.testItems ?? [];
 
       // Fast-path: within the same Set, jump directly to nextLevel's first item in the continuous 24-level run (stays 'active', never resets to 'ready')
@@ -938,12 +999,53 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
 
   const handleTriggerManualCue = useCallback(
     (targetType: NarrationTargetType) => {
+      stopDimensionIntroMockup();
+      setPlayingDimIntro(null);
       setManualCueTrigger((prev) => ({
         targetType,
         seq: (prev?.seq ?? 0) + 1,
       }));
     },
     []
+  );
+
+  const handlePlayDimensionIntroAuto = useCallback(
+    async (dimension: string, signal: AbortSignal) => {
+      if (signal.aborted) return;
+      const spec = getDimensionIntroSpec(dimension);
+      if (isMountedRef.current) {
+        setPlayingDimIntro(dimension);
+        setActiveDimCaption(spec.script);
+      }
+      await playDimensionIntroMockup(dimension, { audioMuted, signal });
+      if (isMountedRef.current) {
+        setPlayingDimIntro((curr) => (curr === dimension ? null : curr));
+      }
+    },
+    [audioMuted]
+  );
+
+  const handleManualDimSpeakerClick = useCallback(
+    async (dimension: string) => {
+      if (dimensionIntroMode === 'off') return;
+      if (playingDimIntro === dimension) {
+        stopDimensionIntroMockup();
+        setPlayingDimIntro(null);
+        setActiveDimCaption(null);
+        return;
+      }
+
+      // Abort any active TestRunner item/cue audio before playing manual dimension intro
+      setExternalAbortSeq((seq) => seq + 1);
+      const spec = getDimensionIntroSpec(dimension);
+      setPlayingDimIntro(dimension);
+      setActiveDimCaption(spec.script);
+      const outcome = await playDimensionIntroMockup(dimension, { audioMuted });
+      if (isMountedRef.current && outcome) {
+        setPlayingDimIntro((curr) => (curr === dimension ? null : curr));
+      }
+    },
+    [audioMuted, dimensionIntroMode, playingDimIntro]
   );
 
   const redShareUrl = useMemo(() => {
@@ -1287,17 +1389,19 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
         </div>
       )}
 
-      {/* 1-1 Test Setup Controls (Blue Speed Slider, Audio & Narration Setup, Red Companion) */}
+      {/* 1-1 Test Setup Controls (Speed Slider, Audio & Narration Setup, Red Companion) */}
       {isTestMode && (() => {
         const includeNumberPrefix =
           session.runnerOptions?.includeNumberPrefix ?? true;
         const playColorFeedback =
           session.runnerOptions?.playColorFeedback ?? true;
         const autoAdvance = session.runnerOptions?.autoAdvance ?? true;
+        const defaultSpeed = getDefaultPlaybackSpeed(session.moduleKey);
         const activeSpeed = clampAudioRate(
           session.playbackSpeed ??
             session.runnerOptions?.playbackSpeed ??
-            BLUE_SPEED_DEFAULT
+            defaultSpeed,
+          defaultSpeed
         );
 
         return (
@@ -1306,7 +1410,7 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
             className="space-y-2.5 pb-2.5 border-b border-white/10"
             onClick={(e) => e.stopPropagation()}
           >
-            {/* Blue Test Playback Speed Slider (Blue Test only) */}
+            {/* Blue Test Playback Speed Slider */}
             {session.moduleKey === 'blue_test' && (
               <div
                 data-testid="rail-blue-speed"
@@ -1344,6 +1448,52 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                   <span>0.5x</span>
                   <span>1.5x</span>
                   <span>3.0x</span>
+                </div>
+              </div>
+            )}
+
+            {/* Green / Red Test Playback Speed Slider (default 1.0x) */}
+            {(session.moduleKey === 'green_test' ||
+              session.moduleKey === 'red_test') && (
+              <div
+                data-testid="rail-green-red-speed"
+                className="rounded-2xl border border-emerald-400/30 bg-emerald-500/10 p-2.5 space-y-1.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="rail-green-red-speed-slider"
+                    className="inline-flex items-center gap-1 font-display text-[10px] font-semibold uppercase tracking-wider text-emerald-200"
+                  >
+                    <Gauge className="w-3 h-3 text-emerald-300" />
+                    <span>Playback Speed</span>
+                  </label>
+                  <span
+                    data-testid="green-red-speed-value"
+                    className="font-mono text-xs font-bold text-white tabular-nums"
+                  >
+                    {Number.isInteger(activeSpeed * 10)
+                      ? `${activeSpeed.toFixed(1)}x`
+                      : `${activeSpeed}x`}
+                  </span>
+                </div>
+                <input
+                  id="rail-green-red-speed-slider"
+                  type="range"
+                  data-testid="green-red-speed-slider"
+                  aria-label="Playback Speed"
+                  min={0.5}
+                  max={2.0}
+                  step={0.05}
+                  value={Math.min(2.0, activeSpeed)}
+                  onChange={(e) =>
+                    handlePlaybackSpeedChange(Number(e.target.value))
+                  }
+                  className="w-full accent-emerald-400 cursor-pointer"
+                />
+                <div className="flex items-center justify-between font-mono text-[9px] text-emerald-200/70">
+                  <span>0.5x</span>
+                  <span>1.0x</span>
+                  <span>2.0x</span>
                 </div>
               </div>
             )}
@@ -1512,6 +1662,55 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
         );
       })()}
 
+      {/* R2: 0D–7D Dimension Intro Playback Mode Selector directly above the student/dimension card area */}
+      {isTestMode && (
+        <div
+          data-testid="dimension-intro-mode-selector"
+          onClick={(e) => e.stopPropagation()}
+          className="rounded-2xl border border-white/10 bg-white/[0.03] p-2 space-y-1.5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-display text-[10px] font-semibold uppercase tracking-wider text-slate-300">
+              0D–7D Intro Audio
+            </span>
+            <span className="font-mono text-[9px] text-slate-400 uppercase">
+              {dimensionIntroMode}
+            </span>
+          </div>
+          <div
+            role="group"
+            aria-label="Dimension intro playback mode"
+            className="grid grid-cols-3 gap-1"
+          >
+            {(
+              [
+                { value: 'auto', label: 'Auto' },
+                { value: 'manual', label: 'Manual' },
+                { value: 'off', label: 'Off' },
+              ] as const
+            ).map((opt) => {
+              const selected = dimensionIntroMode === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  data-testid={`dim-intro-mode-${opt.value}`}
+                  aria-pressed={selected}
+                  onClick={() => setDimensionIntroMode(opt.value)}
+                  className={`rounded-lg border px-1.5 py-1 text-[10px] font-semibold transition-colors whitespace-nowrap ${
+                    selected
+                      ? 'border-indigo-400/60 bg-indigo-500/25 text-white'
+                      : 'border-white/10 bg-white/[0.03] text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {selectedStudents.map((student, idx) => {
         const isActive = idx === session.activeStudentIndex;
         const rawCurrentQ = session.currentQuestionByStudent[student.id] ?? 1;
@@ -1659,25 +1858,35 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                     >
                       {TEST_SETS.map((setOption) => {
                         const selected = activeSetId === setOption;
+                        const locked = isTestSetLocked(setOption, {
+                          activeSetId,
+                          isTestRunning: hasTestStarted,
+                        });
                         return (
                           <button
                             key={setOption}
                             type="button"
-                            disabled={isSwitchingLevel}
+                            disabled={isSwitchingLevel || locked}
+                            aria-disabled={locked}
                             aria-pressed={selected}
-                            onClick={() =>
+                            data-set-locked={locked ? 'true' : 'false'}
+                            onClick={() => {
+                              if (locked) return;
                               void handleSwitchTestTarget(
                                 setOption,
                                 activeTestLevel
-                              )
-                            }
-                            className={`rounded-md border px-1 py-0.5 text-[10px] font-semibold transition-colors whitespace-nowrap ${
-                              selected
-                                ? 'border-indigo-400/60 bg-indigo-500/25 text-white'
-                                : 'border-white/10 bg-white/[0.03] text-slate-400 hover:text-white'
+                              );
+                            }}
+                            className={`inline-flex items-center justify-center gap-1 rounded-md border px-1 py-0.5 text-[10px] font-semibold transition-colors whitespace-nowrap ${
+                              locked
+                                ? 'border-white/10 bg-white/[0.02] text-slate-500 cursor-not-allowed opacity-60'
+                                : selected
+                                  ? 'border-indigo-400/60 bg-indigo-500/25 text-white'
+                                  : 'border-white/10 bg-white/[0.03] text-slate-400 hover:text-white'
                             }`}
                           >
-                            {setOption}
+                            {locked && <Lock className="w-2.5 h-2.5 shrink-0" />}
+                            <span>{setOption}</span>
                           </button>
                         );
                       })}
@@ -1696,17 +1905,59 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                     </div>
                   )}
 
+                  {activeDimCaption && (
+                    <div
+                      data-testid="dim-intro-caption"
+                      className="rounded-lg border border-indigo-400/30 bg-indigo-500/10 px-2 py-1 text-[10px] text-indigo-100 leading-snug"
+                    >
+                      {activeDimCaption}
+                    </div>
+                  )}
+
                   <div className="space-y-1">
-                    {TEST_LEVEL_GROUPS.map((group) => (
-                      <div
-                        key={group.mode}
-                        data-testid={`rail-dim-group-${group.dimension}`}
-                        className="flex items-center gap-1.5"
-                      >
-                        <span className="w-7 font-mono text-[10px] font-semibold text-slate-400 shrink-0">
-                          {group.dimension}
-                        </span>
-                        <div className="grid grid-cols-3 gap-1 flex-1">
+                    {TEST_LEVEL_GROUPS.map((group) => {
+                      const isDimPlaying = playingDimIntro === group.dimension;
+                      const speakerDisabled = dimensionIntroMode === 'off';
+                      return (
+                        <div
+                          key={group.mode}
+                          data-testid={`rail-dim-group-${group.dimension}`}
+                          className="flex items-center gap-1"
+                        >
+                          <span className="w-7 font-mono text-[10px] font-semibold text-slate-400 shrink-0">
+                            {group.dimension}
+                          </span>
+                          <button
+                            type="button"
+                            data-testid={`dim-intro-speaker-${group.dimension}`}
+                            aria-label={`Play ${group.dimension} intro`}
+                            aria-pressed={isDimPlaying}
+                            disabled={speakerDisabled}
+                            onClick={() =>
+                              void handleManualDimSpeakerClick(group.dimension)
+                            }
+                            title={
+                              speakerDisabled
+                                ? `${group.dimension} intro off`
+                                : getDimensionIntroSpec(group.dimension).script
+                            }
+                            className={`h-5 w-5 rounded border flex items-center justify-center shrink-0 transition-colors ${
+                              speakerDisabled
+                                ? 'border-white/5 bg-white/[0.02] text-slate-600 cursor-not-allowed'
+                                : isDimPlaying
+                                  ? 'border-emerald-400/60 bg-emerald-500/25 text-emerald-200'
+                                  : 'border-white/10 bg-white/[0.04] text-slate-300 hover:text-white hover:bg-white/10'
+                            }`}
+                          >
+                            {speakerDisabled ? (
+                              <VolumeX className="w-2.5 h-2.5" />
+                            ) : isDimPlaying ? (
+                              <Square className="w-2.5 h-2.5 fill-current" />
+                            ) : (
+                              <Volume2 className="w-2.5 h-2.5" />
+                            )}
+                          </button>
+                          <div className="grid grid-cols-3 gap-1 flex-1">
                           {group.levels.map((spec) => {
                             const matchedIdx =
                               session.testItems?.findIndex(
@@ -1772,9 +2023,10 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                               </button>
                             );
                           })}
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               );
@@ -2429,6 +2681,10 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                             onPlaybackSpeedChange={handlePlaybackSpeedChange}
                             onFinishAndSave={() => setShowSummary(true)}
                             onUpdateRunnerOptions={handleUpdateRunnerOptions}
+                            onPhaseChange={handlePhaseChange}
+                            dimensionIntroMode={dimensionIntroMode}
+                            onPlayDimensionIntro={handlePlayDimensionIntroAuto}
+                            externalAbortSeq={externalAbortSeq}
                             manualCueTrigger={manualCueTrigger}
                             onManualCueStatusChange={setManualCueStatus}
                           />
