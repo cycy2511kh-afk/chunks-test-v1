@@ -50,15 +50,15 @@ export const RED_PLACEMENT_MATRIX_24: readonly (readonly RedHintPlacement[])[] =
   expandPlacementCounts(1, 0, 1), // L5: ['start', 'end']
   expandPlacementCounts(0, 1, 1), // L6: ['middle', 'end']
 
-  // M3 (2D, 3 hints): L7..L9
+  // M3 (2D, 3 hints): L7..L9 — max 1 start, max 1 end, extras in middle
   expandPlacementCounts(1, 1, 1), // L7: ['start', 'middle', 'end']
-  expandPlacementCounts(2, 1, 0), // L8: ['start', 'start', 'middle']
-  expandPlacementCounts(1, 2, 0), // L9: ['start', 'middle', 'middle']
+  expandPlacementCounts(1, 2, 0), // L8: ['start', 'middle', 'middle']
+  expandPlacementCounts(0, 2, 1), // L9: ['middle', 'middle', 'end']
 
-  // M4 (3D, 4 hints): L10..L12
+  // M4 (3D, 4 hints): L10..L12 — max 1 start, max 1 end, extras in middle
   expandPlacementCounts(1, 2, 1), // L10: ['start', 'middle', 'middle', 'end']
-  expandPlacementCounts(2, 1, 1), // L11: ['start', 'start', 'middle', 'end']
-  expandPlacementCounts(1, 1, 2), // L12: ['start', 'middle', 'end', 'end']
+  expandPlacementCounts(1, 3, 0), // L11: ['start', 'middle', 'middle', 'middle']
+  expandPlacementCounts(0, 3, 1), // L12: ['middle', 'middle', 'middle', 'end']
 
   // M5 (4D, 1 hint): L13..L15
   expandPlacementCounts(0, 1, 0), // L13: ['middle']
@@ -70,15 +70,15 @@ export const RED_PLACEMENT_MATRIX_24: readonly (readonly RedHintPlacement[])[] =
   expandPlacementCounts(0, 1, 1), // L17: ['middle', 'end']
   expandPlacementCounts(1, 1, 0), // L18: ['start', 'middle']
 
-  // M7 (6D, 3 hints): L19..L21
-  expandPlacementCounts(1, 0, 2), // L19: ['start', 'end', 'end']
+  // M7 (6D, 3 hints): L19..L21 — max 1 start, max 1 end, extras in middle
+  expandPlacementCounts(0, 2, 1), // L19: ['middle', 'middle', 'end']
   expandPlacementCounts(1, 1, 1), // L20: ['start', 'middle', 'end']
-  expandPlacementCounts(0, 2, 1), // L21: ['middle', 'middle', 'end']
+  expandPlacementCounts(1, 2, 0), // L21: ['start', 'middle', 'middle']
 
-  // M8 (7D, 4 hints): L22..L24
-  expandPlacementCounts(2, 1, 1), // L22: ['start', 'start', 'middle', 'end']
+  // M8 (7D, 4 hints): L22..L24 — max 1 start, max 1 end, extras in middle
+  expandPlacementCounts(1, 3, 0), // L22: ['start', 'middle', 'middle', 'middle']
   expandPlacementCounts(1, 2, 1), // L23: ['start', 'middle', 'middle', 'end']
-  expandPlacementCounts(1, 1, 2), // L24: ['start', 'middle', 'end', 'end']
+  expandPlacementCounts(0, 3, 1), // L24: ['middle', 'middle', 'middle', 'end']
 ];
 
 export function getRedHintPlacements(

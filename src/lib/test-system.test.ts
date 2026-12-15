@@ -1664,6 +1664,10 @@ describe('R5: Red 24Q placement matrix, single-language payloads & RPC fallback'
         );
 
         expect(placements).toHaveLength(spec.redHintCount);
+        const startCount = placements.filter((p) => p === 'start').length;
+        const endCount = placements.filter((p) => p === 'end').length;
+        expect(startCount).toBeLessThanOrEqual(1);
+        expect(endCount).toBeLessThanOrEqual(1);
 
         for (let i = 1; i < placements.length; i += 1) {
           expect(rankMap[placements[i - 1]]).toBeLessThanOrEqual(
@@ -1819,9 +1823,9 @@ describe('R5: Red 24Q placement matrix, single-language payloads & RPC fallback'
     expect(received[0].promptLanguage).toBe('vi');
     expect(received[0].activeHints.map((h) => h.placement)).toEqual([
       'start',
-      'start',
       'middle',
-      'end',
+      'middle',
+      'middle',
     ]);
   });
 });
