@@ -61,6 +61,7 @@ import {
   saveFeedbackReducer,
   StudentSaveFeedback,
 } from '../lib/live-save';
+import { stopAllAudio } from '../lib/audio-playback-controller';
 import { playColorClick } from '../lib/color-audio';
 import { playColorFeedbackCue } from '../lib/test-audio-runner';
 import { dataStore } from '../lib/data-store';
@@ -93,6 +94,7 @@ import {
   TestRunnerPanel,
   TestRunnerPhase,
 } from './TestRunnerPanel';
+import { RedTeacherSplitLayout } from './RedTeacherSplitLayout';
 
 export interface ActiveLiveSession {
   id: string;
@@ -366,7 +368,7 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
-      stopDimensionIntroMockup();
+      stopAllAudio();
       for (const timer of Object.values(flashTimersRef.current)) {
         window.clearTimeout(timer);
       }
@@ -381,7 +383,7 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
 
   useEffect(() => {
     if (dimensionIntroMode === 'off' || audioMuted) {
-      stopDimensionIntroMockup();
+      stopAllAudio();
       setPlayingDimIntro(null);
       setPlayingPartIntro(null);
       if (dimensionIntroMode === 'off') {
@@ -1052,9 +1054,36 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
         setPlayingDimIntro(dimension);
         setActiveDimCaption(spec.script);
       }
-      await playDimensionIntroMockup(dimension, { audioMuted, signal });
+      await playDimensionIntroMockup(dimension, {
+        audioMuted,
+        signal,
+        allowBrowserSpeechFallback: false,
+      });
       if (isMountedRef.current) {
         setPlayingDimIntro((curr) => (curr === dimension ? null : curr));
+      }
+    },
+    [audioMuted]
+  );
+
+  const handlePlayPartIntroAuto = useCallback(
+    async (part: AudioIntroPartKey, signal: AbortSignal) => {
+      if (signal.aborted) return;
+      const spec = getPartIntroSpec(part);
+      if (isMountedRef.current) {
+        setPlayingDimIntro(null);
+        setPlayingPartIntro(part);
+        setActiveDimCaption(
+          `${spec.title} (${spec.language.toUpperCase()} · ${spec.levelRange[0]}–${spec.levelRange[1]}) — ${spec.script}`
+        );
+      }
+      await playPartIntroAudio(part, {
+        audioMuted,
+        signal,
+        allowBrowserSpeechFallback: false,
+      });
+      if (isMountedRef.current) {
+        setPlayingPartIntro((curr) => (curr === part ? null : curr));
       }
     },
     [audioMuted]
@@ -1679,7 +1708,7 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                     <button
                       type="button"
                       aria-label="Auto-Advance"
-                      title="Auto-Advance"
+                      title="Auto-play audio on Next (Auto-Advance)"
                       aria-pressed={autoAdvance}
                       onClick={() => handleToggleRunnerOption('autoAdvance')}
                       className={`inline-flex items-center justify-center rounded-lg border p-1.5 transition-colors ${
@@ -2363,15 +2392,22 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
           {/* Primary Scoring Grid:
               - 2 students on mobile portrait (<768px): grid-cols-1 grid-rows-2 fitting 100dvh with ZERO scroll
               - 2 students on landscape/desktop (>=768px): ALWAYS grid-cols-2 grid-rows-1
-              - 1 student: centered single column */}
+              - Red Test (1 student): widened container for 2-column split (Red content + Scoring Dock)
+              - Other 1-student sessions: centered single column */}
           <main className="flex-1 min-h-0 overflow-hidden p-1.5 sm:p-4 bg-slate-950">
+            {(() => {
+              const isRedTeacherSplit =
+                isTestMode && session.moduleKey === 'red_test' && !isSplit;
+              return (
             <div
               className={`h-full min-h-0 grid gap-1.5 sm:gap-4 ${
                 isSplit
                   ? 'grid-cols-1 grid-rows-2 md:grid-cols-2 md:grid-rows-1'
-                  : isTestMode
-                    ? 'grid-cols-1 grid-rows-1 max-w-2xl mx-auto'
-                    : 'grid-cols-1 grid-rows-1 max-w-xl mx-auto'
+                  : isRedTeacherSplit
+                    ? 'grid-cols-1 grid-rows-1 max-w-6xl mx-auto'
+                    : isTestMode
+                      ? 'grid-cols-1 grid-rows-1 max-w-2xl mx-auto'
+                      : 'grid-cols-1 grid-rows-1 max-w-xl mx-auto'
               }`}
             >
               {selectedStudents.map((student, idx) => {
@@ -2422,9 +2458,11 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
 
                 const circleSizeClass = isSplit
                   ? 'h-[clamp(3.75rem,7.6dvh,4.35rem)] w-[clamp(3.75rem,7.6dvh,4.35rem)] md:h-[clamp(5.25rem,13.5dvh,7.5rem)] md:w-[clamp(5.25rem,13.5dvh,7.5rem)]'
-                  : isTestMode
-                    ? 'h-[clamp(3.6rem,9.2dvh,4.75rem)] w-[clamp(3.6rem,9.2dvh,4.75rem)] md:h-[clamp(4.25rem,10.2dvh,5.5rem)] md:w-[clamp(4.25rem,10.2dvh,5.5rem)]'
-                    : 'h-[clamp(6.75rem,15.5dvh,9rem)] w-[clamp(6.75rem,15.5dvh,9rem)]';
+                  : isRedTeacherSplit
+                    ? 'h-[clamp(3.25rem,7.6dvh,4.25rem)] w-[clamp(3.25rem,7.6dvh,4.25rem)] md:h-[clamp(4.25rem,10.5dvh,5.5rem)] md:w-[clamp(4.25rem,10.5dvh,5.5rem)]'
+                    : isTestMode
+                      ? 'h-[clamp(3.6rem,9.2dvh,4.75rem)] w-[clamp(3.6rem,9.2dvh,4.75rem)] md:h-[clamp(4.25rem,10.2dvh,5.5rem)] md:w-[clamp(4.25rem,10.2dvh,5.5rem)]'
+                      : 'h-[clamp(6.75rem,15.5dvh,9rem)] w-[clamp(6.75rem,15.5dvh,9rem)]';
 
                 const primaryTextClass = isSplit
                   ? 'text-xs md:text-sm lg:text-base'
@@ -2606,262 +2644,287 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                       </div>
                     </div>
 
-                    {/* 2 & 4. Center Stage: Single Centered Vertical Stack — Observe Dock ON TOP, TestRunnerPanel BELOW */}
-                    <div
-                      className={`relative z-10 flex-1 min-h-0 flex flex-col items-center justify-center ${
-                        isTestMode && idx === 0
-                          ? 'gap-3 sm:gap-4 w-full max-w-2xl mx-auto'
-                          : 'gap-1 sm:gap-2'
-                      }`}
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <div className="flex flex-col items-center justify-center gap-1 sm:gap-2 shrink-0">
-                      {isProbeOpen && currentAttempt && (
-                        <div className="flex items-center gap-2 shrink-0">
-                          <div className="flex items-baseline gap-1.5">
-                            <span className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-widest text-slate-400">
-                              CHUNKS NUMBER
-                            </span>
-                            <motion.span
-                              key={currentAttempt.probeEventCount + 1}
-                              initial={{ y: 6, opacity: 0.4, scale: 1.2 }}
-                              animate={{ y: 0, opacity: 1, scale: 1 }}
-                              transition={{
-                                type: 'spring',
-                                stiffness: 520,
-                                damping: 26,
-                              }}
-                              className="inline-block font-mono text-base sm:text-lg font-bold text-white tabular-nums"
+                    {/* 2 & 4. Center Stage: Red Test uses 2-Column Split (Content + Scoring Dock); others keep Centered Vertical Stack */}
+                    {(() => {
+                      const scoringDockNode = (
+                        <div className="flex flex-col items-center justify-center gap-1 sm:gap-2 shrink-0">
+                          {isProbeOpen && currentAttempt && (
+                            <div className="flex items-center gap-2 shrink-0">
+                              <div className="flex items-baseline gap-1.5">
+                                <span className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-widest text-slate-400">
+                                  CHUNKS NUMBER
+                                </span>
+                                <motion.span
+                                  key={currentAttempt.probeEventCount + 1}
+                                  initial={{ y: 6, opacity: 0.4, scale: 1.2 }}
+                                  animate={{ y: 0, opacity: 1, scale: 1 }}
+                                  transition={{
+                                    type: 'spring',
+                                    stiffness: 520,
+                                    damping: 26,
+                                  }}
+                                  className="inline-block font-mono text-base sm:text-lg font-bold text-white tabular-nums"
+                                >
+                                  {currentAttempt.probeEventCount + 1}
+                                </motion.span>
+                              </div>
+
+                              <div
+                                aria-hidden="true"
+                                data-testid={`probe-trail-${student.id}`}
+                                data-step-count={probeSteps.length}
+                                title={probeSteps
+                                  .map((s) => SPECTRUM_META[s].label)
+                                  .join(' → ')}
+                                className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/5 px-1.5 py-0.5 max-w-[110px] overflow-hidden"
+                              >
+                                {probeSteps.slice(-8).map((stepColor, stepIdx) => (
+                                  <span
+                                    key={`${stepIdx}-${stepColor}`}
+                                    data-step-color={stepColor}
+                                    className="h-2 w-2 rounded-full shrink-0"
+                                    style={{
+                                      backgroundColor: SPECTRUM_META[stepColor].hex,
+                                    }}
+                                  />
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Vertical Pill Housing (no AnimatePresence mode="wait" so swap is synchronous) */}
+                          {isProbeOpen && currentAttempt ? (
+                            <motion.div
+                              key="probe"
+                              initial={{ opacity: 0, scale: 0.94, y: 4 }}
+                              animate={{ opacity: 1, scale: 1, y: 0 }}
+                              transition={{ duration: 0.14 }}
+                              aria-label={`${student.name} probe scoring dock`}
+                              data-dock-lit={activeAura?.color ?? ''}
+                              data-dock-color={lastHit?.color ?? ''}
+                              data-dock-save-state={feedback.phase}
+                              style={dockStyle}
+                              className={`observe-dock-probe relative flex flex-col items-center rounded-[3.2rem] border-4 ${dockBorderClass} bg-gradient-to-b from-slate-950 via-slate-800 to-slate-950 p-1.5 md:p-2 gap-1 md:gap-2 shadow-2xl ring-1 ring-black transition-[border-color,box-shadow] duration-300 ${
+                                isShaking ? 'dock-error-shake' : ''
+                              }`}
                             >
-                              {currentAttempt.probeEventCount + 1}
-                            </motion.span>
-                          </div>
-
-                          <div
-                            aria-hidden="true"
-                            data-testid={`probe-trail-${student.id}`}
-                            data-step-count={probeSteps.length}
-                            title={probeSteps
-                              .map((s) => SPECTRUM_META[s].label)
-                              .join(' → ')}
-                            className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/5 px-1.5 py-0.5 max-w-[110px] overflow-hidden"
-                          >
-                            {probeSteps.slice(-8).map((stepColor, stepIdx) => (
-                              <span
-                                key={`${stepIdx}-${stepColor}`}
-                                data-step-color={stepColor}
-                                className="h-2 w-2 rounded-full shrink-0"
-                                style={{
-                                  backgroundColor: SPECTRUM_META[stepColor].hex,
-                                }}
-                              />
-                            ))}
-                          </div>
+                              {activeAura && (
+                                <span
+                                  key={activeAura.seq}
+                                  aria-hidden="true"
+                                  className="dock-housing-glow pointer-events-none absolute -inset-[4px] rounded-[3.2rem]"
+                                  style={
+                                    {
+                                      '--dock-glow-color':
+                                        SPECTRUM_META[activeAura.color].hex,
+                                    } as React.CSSProperties
+                                  }
+                                />
+                              )}
+                              {PROBE_LIGHTS.map((light) => {
+                                const isFlashing = flashByStudent[student.id]?.startsWith(
+                                  `${light.action}:`
+                                );
+                                return (
+                                  <motion.button
+                                    key={light.action}
+                                    type="button"
+                                    whileHover={{ scale: 1.04, y: -1 }}
+                                    whileTap={{ scale: 0.91 }}
+                                    animate={
+                                      isFlashing
+                                        ? {
+                                            scale: [1, 1.09, 1],
+                                            filter: [
+                                              'brightness(1)',
+                                              'brightness(1.22)',
+                                              'brightness(1)',
+                                            ],
+                                          }
+                                        : { scale: 1, filter: 'brightness(1)' }
+                                    }
+                                    transition={
+                                      isFlashing
+                                        ? { duration: 0.28, ease: 'easeOut' }
+                                        : {
+                                            type: 'spring',
+                                            stiffness: 520,
+                                            damping: 24,
+                                          }
+                                    }
+                                    onClick={() =>
+                                      handleProbeAction(student.id, light.action)
+                                    }
+                                    aria-label={`${light.label} ${light.subtext} (${light.shortcut})`}
+                                    title={`${light.label} — ${light.subtext} (${light.shortcut})`}
+                                    className={`relative ${circleSizeClass} ${light.buttonClass} flex flex-col items-center justify-center leading-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white`}
+                                  >
+                                    {isFlashing && (
+                                      <span
+                                        aria-hidden="true"
+                                        className="dock-ripple-ring pointer-events-none absolute inset-0 rounded-full border-2"
+                                        style={
+                                          {
+                                            '--ripple-color':
+                                              SPECTRUM_META[light.spectrumColor].hex,
+                                          } as React.CSSProperties
+                                        }
+                                      />
+                                    )}
+                                    <span
+                                      className={`font-display font-bold ${probeLabelClass}`}
+                                    >
+                                      {light.label}
+                                    </span>
+                                    <span
+                                      className={`font-medium opacity-80 ${probeSubClass}`}
+                                    >
+                                      {light.subtext}
+                                    </span>
+                                  </motion.button>
+                                );
+                              })}
+                            </motion.div>
+                          ) : (
+                            <motion.div
+                              key="primary"
+                              initial={{ opacity: 0, scale: 0.94, y: 4 }}
+                              animate={{ opacity: 1, scale: 1, y: 0 }}
+                              transition={{ duration: 0.14 }}
+                              aria-label={`${student.name} primary scoring dock`}
+                              data-dock-lit={activeAura?.color ?? ''}
+                              data-dock-color={lastHit?.color ?? ''}
+                              data-dock-save-state={feedback.phase}
+                              style={dockStyle}
+                              className={`observe-dock-colors relative flex flex-col items-center rounded-[3.2rem] border-4 ${dockBorderClass} bg-gradient-to-b from-slate-950 via-slate-800 to-slate-950 p-1.5 md:p-2 gap-1 md:gap-2 shadow-2xl ring-1 ring-black transition-[border-color,box-shadow] duration-300 ${
+                                isShaking ? 'dock-error-shake' : ''
+                              }`}
+                            >
+                              {activeAura && (
+                                <span
+                                  key={activeAura.seq}
+                                  aria-hidden="true"
+                                  className="dock-housing-glow pointer-events-none absolute -inset-[4px] rounded-[3.2rem]"
+                                  style={
+                                    {
+                                      '--dock-glow-color':
+                                        SPECTRUM_META[activeAura.color].hex,
+                                    } as React.CSSProperties
+                                  }
+                                />
+                              )}
+                              {PRIMARY_LIGHTS.map((light) => {
+                                const isFlashing = flashByStudent[student.id]?.startsWith(
+                                  `${light.color}:`
+                                );
+                                return (
+                                  <motion.button
+                                    key={light.color}
+                                    type="button"
+                                    whileHover={{ scale: 1.04, y: -1 }}
+                                    whileTap={{ scale: 0.91 }}
+                                    animate={
+                                      isFlashing
+                                        ? {
+                                            scale: [1, 1.09, 1],
+                                            filter: [
+                                              'brightness(1)',
+                                              'brightness(1.22)',
+                                              'brightness(1)',
+                                            ],
+                                          }
+                                        : { scale: 1, filter: 'brightness(1)' }
+                                    }
+                                    transition={
+                                      isFlashing
+                                        ? { duration: 0.28, ease: 'easeOut' }
+                                        : {
+                                            type: 'spring',
+                                            stiffness: 520,
+                                            damping: 24,
+                                          }
+                                    }
+                                    onClick={() =>
+                                      handlePrimaryScore(student.id, light.color)
+                                    }
+                                    aria-label={`${light.label} (${light.shortcut})`}
+                                    title={`${light.label} (${light.shortcut})`}
+                                    className={`observe-dock-color ${light.shadowClass} relative ${circleSizeClass} rounded-full border-4 border-slate-950 ${light.gradientClass} text-white flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white`}
+                                  >
+                                    {isFlashing && (
+                                      <span
+                                        aria-hidden="true"
+                                        className="dock-ripple-ring pointer-events-none absolute inset-0 rounded-full border-2"
+                                        style={
+                                          {
+                                            '--ripple-color':
+                                              SPECTRUM_META[light.color].hex,
+                                          } as React.CSSProperties
+                                        }
+                                      />
+                                    )}
+                                    <span
+                                      className={`font-display font-bold tracking-tight drop-shadow-xs ${primaryTextClass}`}
+                                    >
+                                      {light.label}
+                                    </span>
+                                  </motion.button>
+                                );
+                              })}
+                            </motion.div>
+                          )}
                         </div>
-                      )}
+                      );
 
-                      {/* Vertical Pill Housing (no AnimatePresence mode="wait" so swap is synchronous) */}
-                      {isProbeOpen && currentAttempt ? (
-                        <motion.div
-                          key="probe"
-                          initial={{ opacity: 0, scale: 0.94, y: 4 }}
-                          animate={{ opacity: 1, scale: 1, y: 0 }}
-                          transition={{ duration: 0.14 }}
-                          aria-label={`${student.name} probe scoring dock`}
-                          data-dock-lit={activeAura?.color ?? ''}
-                          data-dock-color={lastHit?.color ?? ''}
-                          data-dock-save-state={feedback.phase}
-                          style={dockStyle}
-                          className={`observe-dock-probe relative flex flex-col items-center rounded-[3.2rem] border-4 ${dockBorderClass} bg-gradient-to-b from-slate-950 via-slate-800 to-slate-950 p-1.5 md:p-2 gap-1 md:gap-2 shadow-2xl ring-1 ring-black transition-[border-color,box-shadow] duration-300 ${
-                            isShaking ? 'dock-error-shake' : ''
-                          }`}
-                        >
-                          {activeAura && (
-                            <span
-                              key={activeAura.seq}
-                              aria-hidden="true"
-                              className="dock-housing-glow pointer-events-none absolute -inset-[4px] rounded-[3.2rem]"
-                              style={
-                                {
-                                  '--dock-glow-color':
-                                    SPECTRUM_META[activeAura.color].hex,
-                                } as React.CSSProperties
-                              }
-                            />
-                          )}
-                          {PROBE_LIGHTS.map((light) => {
-                            const isFlashing = flashByStudent[student.id]?.startsWith(
-                              `${light.action}:`
-                            );
-                            return (
-                              <motion.button
-                                key={light.action}
-                                type="button"
-                                whileHover={{ scale: 1.04, y: -1 }}
-                                whileTap={{ scale: 0.91 }}
-                                animate={
-                                  isFlashing
-                                    ? {
-                                        scale: [1, 1.09, 1],
-                                        filter: [
-                                          'brightness(1)',
-                                          'brightness(1.22)',
-                                          'brightness(1)',
-                                        ],
-                                      }
-                                    : { scale: 1, filter: 'brightness(1)' }
-                                }
-                                transition={
-                                  isFlashing
-                                    ? { duration: 0.28, ease: 'easeOut' }
-                                    : {
-                                        type: 'spring',
-                                        stiffness: 520,
-                                        damping: 24,
-                                      }
-                                }
-                                onClick={() =>
-                                  handleProbeAction(student.id, light.action)
-                                }
-                                aria-label={`${light.label} ${light.subtext} (${light.shortcut})`}
-                                title={`${light.label} — ${light.subtext} (${light.shortcut})`}
-                                className={`relative ${circleSizeClass} ${light.buttonClass} flex flex-col items-center justify-center leading-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white`}
-                              >
-                                {isFlashing && (
-                                  <span
-                                    aria-hidden="true"
-                                    className="dock-ripple-ring pointer-events-none absolute inset-0 rounded-full border-2"
-                                    style={
-                                      {
-                                        '--ripple-color':
-                                          SPECTRUM_META[light.spectrumColor].hex,
-                                      } as React.CSSProperties
-                                    }
-                                  />
-                                )}
-                                <span
-                                  className={`font-display font-bold ${probeLabelClass}`}
-                                >
-                                  {light.label}
-                                </span>
-                                <span
-                                  className={`font-medium opacity-80 ${probeSubClass}`}
-                                >
-                                  {light.subtext}
-                                </span>
-                              </motion.button>
-                            );
-                          })}
-                        </motion.div>
-                      ) : (
-                        <motion.div
-                          key="primary"
-                          initial={{ opacity: 0, scale: 0.94, y: 4 }}
-                          animate={{ opacity: 1, scale: 1, y: 0 }}
-                          transition={{ duration: 0.14 }}
-                          aria-label={`${student.name} primary scoring dock`}
-                          data-dock-lit={activeAura?.color ?? ''}
-                          data-dock-color={lastHit?.color ?? ''}
-                          data-dock-save-state={feedback.phase}
-                          style={dockStyle}
-                          className={`observe-dock-colors relative flex flex-col items-center rounded-[3.2rem] border-4 ${dockBorderClass} bg-gradient-to-b from-slate-950 via-slate-800 to-slate-950 p-1.5 md:p-2 gap-1 md:gap-2 shadow-2xl ring-1 ring-black transition-[border-color,box-shadow] duration-300 ${
-                            isShaking ? 'dock-error-shake' : ''
-                          }`}
-                        >
-                          {activeAura && (
-                            <span
-                              key={activeAura.seq}
-                              aria-hidden="true"
-                              className="dock-housing-glow pointer-events-none absolute -inset-[4px] rounded-[3.2rem]"
-                              style={
-                                {
-                                  '--dock-glow-color':
-                                    SPECTRUM_META[activeAura.color].hex,
-                                } as React.CSSProperties
-                              }
-                            />
-                          )}
-                          {PRIMARY_LIGHTS.map((light) => {
-                            const isFlashing = flashByStudent[student.id]?.startsWith(
-                              `${light.color}:`
-                            );
-                            return (
-                              <motion.button
-                                key={light.color}
-                                type="button"
-                                whileHover={{ scale: 1.04, y: -1 }}
-                                whileTap={{ scale: 0.91 }}
-                                animate={
-                                  isFlashing
-                                    ? {
-                                        scale: [1, 1.09, 1],
-                                        filter: [
-                                          'brightness(1)',
-                                          'brightness(1.22)',
-                                          'brightness(1)',
-                                        ],
-                                      }
-                                    : { scale: 1, filter: 'brightness(1)' }
-                                }
-                                transition={
-                                  isFlashing
-                                    ? { duration: 0.28, ease: 'easeOut' }
-                                    : {
-                                        type: 'spring',
-                                        stiffness: 520,
-                                        damping: 24,
-                                      }
-                                }
-                                onClick={() =>
-                                  handlePrimaryScore(student.id, light.color)
-                                }
-                                aria-label={`${light.label} (${light.shortcut})`}
-                                title={`${light.label} (${light.shortcut})`}
-                                className={`observe-dock-color ${light.shadowClass} relative ${circleSizeClass} rounded-full border-4 border-slate-950 ${light.gradientClass} text-white flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white`}
-                              >
-                                {isFlashing && (
-                                  <span
-                                    aria-hidden="true"
-                                    className="dock-ripple-ring pointer-events-none absolute inset-0 rounded-full border-2"
-                                    style={
-                                      {
-                                        '--ripple-color':
-                                          SPECTRUM_META[light.color].hex,
-                                      } as React.CSSProperties
-                                    }
-                                  />
-                                )}
-                                <span
-                                  className={`font-display font-bold tracking-tight drop-shadow-xs ${primaryTextClass}`}
-                                >
-                                  {light.label}
-                                </span>
-                              </motion.button>
-                            );
-                          })}
-                        </motion.div>
-                      )}
-                      </div>
-
-                      {isTestMode && idx === 0 && (
-                        <div className="w-full max-w-xl shrink-0">
+                      const testRunnerNode =
+                        isTestMode && idx === 0 ? (
                           <TestRunnerPanel
                             session={session}
                             currentQuestion={rawCurrentQ}
                             audioMuted={audioMuted}
+                            onToggleAudioMuted={onToggleAudioMuted}
                             onPlaybackSpeedChange={handlePlaybackSpeedChange}
                             onFinishAndSave={() => setShowSummary(true)}
                             onUpdateRunnerOptions={handleUpdateRunnerOptions}
                             onPhaseChange={handlePhaseChange}
                             dimensionIntroMode={dimensionIntroMode}
                             onPlayDimensionIntro={handlePlayDimensionIntroAuto}
+                            onPlayPartIntro={handlePlayPartIntroAuto}
                             externalAbortSeq={externalAbortSeq}
                             manualCueTrigger={manualCueTrigger}
                             onManualCueStatusChange={handleManualCueStatusChange}
+                            layoutMode={isRedTeacherSplit ? 'split' : 'stacked'}
                           />
+                        ) : null;
+
+                      if (isRedTeacherSplit && idx === 0 && testRunnerNode) {
+                        return (
+                          <RedTeacherSplitLayout
+                            dock={scoringDockNode}
+                            content={testRunnerNode}
+                          />
+                        );
+                      }
+
+                      return (
+                        <div
+                          className={`relative z-10 flex-1 min-h-0 flex flex-col items-center justify-center ${
+                            isTestMode && idx === 0
+                              ? 'gap-3 sm:gap-4 w-full max-w-2xl mx-auto'
+                              : 'gap-1 sm:gap-2'
+                          }`}
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {scoringDockNode}
+
+                          {testRunnerNode && (
+                            <div className="w-full max-w-xl shrink-0">
+                              {testRunnerNode}
+                            </div>
+                          )}
                         </div>
-                      )}
-                    </div>
+                      );
+                    })()}
 
                     {/* 5. Bottom of Dock: Tiny Q1/1 Counter (+ subtle < > in single-student mode) */}
                     <div
@@ -2911,6 +2974,8 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                 );
               })}
             </div>
+              );
+            })()}
           </main>
         </div>
 

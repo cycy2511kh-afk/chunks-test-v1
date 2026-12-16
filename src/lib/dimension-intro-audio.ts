@@ -1,4 +1,10 @@
 import { TEST_LEVELS_24 } from './test-catalog-preview';
+import {
+  AudioPlaybackChannel,
+  audioPlaybackController,
+  cancelBrowserSpeechSynthesis,
+  stopAllAudio,
+} from './audio-playback-controller';
 import { playAudioUrl } from './test-audio-runner';
 
 export type DimensionIntroPlaybackMode = 'auto' | 'manual' | 'off';
@@ -128,60 +134,66 @@ export function getPartIntroForLevel(level: number): AudioIntroPartKey {
   return level <= 12 ? 'part_1' : 'part_2';
 }
 
-let activeGenerationId = 0;
-let activeStopCallback: (() => void) | null = null;
-
-function cancelBrowserSpeechSynthesis(): void {
-  try {
-    if (
-      typeof window !== 'undefined' &&
-      typeof window.speechSynthesis !== 'undefined' &&
-      typeof window.speechSynthesis.cancel === 'function'
-    ) {
-      window.speechSynthesis.cancel();
-    }
-  } catch {
-    // Ignore SpeechSynthesis cancellation errors in headless/restricted contexts
-  }
-}
-
 export function stopDimensionIntroMockup(): void {
-  activeGenerationId += 1;
-  if (activeStopCallback) {
-    const cb = activeStopCallback;
-    activeStopCallback = null;
-    cb();
-  }
-  cancelBrowserSpeechSynthesis();
+  stopAllAudio();
 }
 
 async function playChimeAndSpeech(spec: {
+  channel: AudioPlaybackChannel;
   language: 'en' | 'vi';
   script: string;
   chimeFrequenciesHz: [number, number];
   audioMuted: boolean;
   signal?: AbortSignal;
   customAudioUrl?: string;
+  allowBrowserSpeechFallback?: boolean;
 }): Promise<'played' | 'aborted'> {
-  stopDimensionIntroMockup();
-
-  const myGen = ++activeGenerationId;
-
   if (spec.signal?.aborted) {
     return 'aborted';
   }
 
   if (spec.audioMuted) {
+    stopAllAudio();
     return 'played';
   }
 
-  const localController = new AbortController();
+  // 1. Prefer real generated/uploaded audio URL if available.
+  // playAudioUrl claims the exclusive audio channel and cancels speechSynthesis immediately.
+  const customUrl = spec.customAudioUrl?.trim();
+  if (customUrl) {
+    const customOutcome = await playAudioUrl(customUrl, {
+      playbackRate: 1.0,
+      audioMuted: false,
+      signal: spec.signal,
+      channel: spec.channel,
+    });
+    if (customOutcome === 'aborted' || spec.signal?.aborted) {
+      return 'aborted';
+    }
+    if (customOutcome === 'played') {
+      return 'played';
+    }
+    // If customAudioUrl failed ('missing') and browser speech fallback is disabled, do not invoke robotic TTS.
+    if (spec.allowBrowserSpeechFallback === false) {
+      return 'played';
+    }
+  }
+
+  // 2. Acquire exclusive channel for chime + optional browser SpeechSynthesis fallback
+  const lease = audioPlaybackController.claimChannel(spec.channel, {
+    externalSignal: spec.signal,
+  });
+
+  if (!lease.isCurrent()) {
+    lease.release();
+    return 'aborted';
+  }
+
   let ctx: AudioContext | null = null;
   const oscillators: OscillatorNode[] = [];
-  let earlyAborted = false;
+  let utterance: SpeechSynthesisUtterance | null = null;
 
-  const cleanupResources = () => {
-    spec.signal?.removeEventListener('abort', onEarlyAbort);
+  const stopOscillatorsAndContext = () => {
     for (const osc of oscillators) {
       try {
         osc.stop();
@@ -189,52 +201,35 @@ async function playChimeAndSpeech(spec: {
         // ignore
       }
     }
+    oscillators.length = 0;
     if (ctx) {
-      void ctx.close().catch(() => undefined);
+      try {
+        const res = ctx.close();
+        if (res && typeof res.catch === 'function') {
+          void res.catch(() => undefined);
+        }
+      } catch {
+        // ignore
+      }
       ctx = null;
     }
-    if (activeStopCallback === stopEarly) {
-      activeStopCallback = null;
-    }
   };
 
-  const stopEarly = () => {
-    earlyAborted = true;
-    localController.abort();
+  lease.registerStopHandler(() => {
+    if (utterance) {
+      try {
+        utterance.onend = null;
+        utterance.onerror = null;
+      } catch {
+        // ignore
+      }
+      utterance = null;
+    }
     cancelBrowserSpeechSynthesis();
-    cleanupResources();
-  };
+    stopOscillatorsAndContext();
+  });
 
-  const onEarlyAbort = () => {
-    stopEarly();
-  };
-
-  // Register cancellation BEFORE awaiting ctx.resume() or customAudioUrl so rapid switching or stop cancels cleanly
-  activeStopCallback = stopEarly;
-  spec.signal?.addEventListener('abort', onEarlyAbort, { once: true });
-
-  const customUrl = spec.customAudioUrl?.trim();
-  if (customUrl) {
-    const customOutcome = await playAudioUrl(customUrl, {
-      playbackRate: 1.0,
-      audioMuted: false,
-      signal: localController.signal,
-    });
-    if (
-      earlyAborted ||
-      myGen !== activeGenerationId ||
-      spec.signal?.aborted ||
-      localController.signal.aborted ||
-      customOutcome === 'aborted'
-    ) {
-      cleanupResources();
-      return 'aborted';
-    }
-    if (customOutcome === 'played') {
-      cleanupResources();
-      return 'played';
-    }
-  }
+  let synthActivelySpeaking = false;
 
   if (typeof window !== 'undefined') {
     const AudioContextCtor =
@@ -245,16 +240,13 @@ async function playChimeAndSpeech(spec: {
     if (AudioContextCtor) {
       try {
         ctx = new AudioContextCtor();
+        lease.registerAudioContext(ctx);
         if (ctx.state === 'suspended') {
           await ctx.resume().catch(() => undefined);
         }
-        if (
-          earlyAborted ||
-          myGen !== activeGenerationId ||
-          spec.signal?.aborted ||
-          localController.signal.aborted
-        ) {
-          cleanupResources();
+        if (!lease.isCurrent()) {
+          stopOscillatorsAndContext();
+          lease.release();
           return 'aborted';
         }
         const now = ctx.currentTime;
@@ -290,39 +282,40 @@ async function playChimeAndSpeech(spec: {
       }
     }
 
-    if (
-      earlyAborted ||
-      myGen !== activeGenerationId ||
-      spec.signal?.aborted ||
-      localController.signal.aborted
-    ) {
-      cleanupResources();
+    if (!lease.isCurrent()) {
+      stopOscillatorsAndContext();
+      lease.release();
       return 'aborted';
     }
 
-    try {
-      if (
-        typeof window.speechSynthesis !== 'undefined' &&
-        typeof SpeechSynthesisUtterance !== 'undefined'
-      ) {
-        const utter = new SpeechSynthesisUtterance(spec.script);
-        utter.lang = spec.language === 'vi' ? 'vi-VN' : 'en-US';
-        utter.rate = 1.05;
-        utter.volume = 0.6;
-        window.speechSynthesis.speak(utter);
+    if (spec.allowBrowserSpeechFallback !== false) {
+      try {
+        if (
+          typeof window.speechSynthesis !== 'undefined' &&
+          typeof SpeechSynthesisUtterance !== 'undefined'
+        ) {
+          cancelBrowserSpeechSynthesis();
+          const utter = new SpeechSynthesisUtterance(spec.script);
+          utter.lang = spec.language === 'vi' ? 'vi-VN' : 'en-US';
+          utter.rate = 1.05;
+          utter.volume = 0.6;
+          utterance = utter;
+          window.speechSynthesis.speak(utter);
+          // Only treat as actively speaking when speechSynthesis.speaking is true
+          // (headless browsers can leave pending=true indefinitely without firing onend)
+          synthActivelySpeaking = Boolean(window.speechSynthesis.speaking);
+        }
+      } catch {
+        utterance = null;
+        synthActivelySpeaking = false;
       }
-    } catch {
-      // SpeechSynthesis optional in headless/Node environments
     }
   }
 
-  if (
-    earlyAborted ||
-    myGen !== activeGenerationId ||
-    spec.signal?.aborted ||
-    localController.signal.aborted
-  ) {
-    cleanupResources();
+  if (!lease.isCurrent()) {
+    cancelBrowserSpeechSynthesis();
+    stopOscillatorsAndContext();
+    lease.release();
     return 'aborted';
   }
 
@@ -335,77 +328,99 @@ async function playChimeAndSpeech(spec: {
         globalThis.clearTimeout(timerId);
         timerId = null;
       }
-      spec.signal?.removeEventListener('abort', onExternalAbort);
-      cleanupResources();
-      if (activeStopCallback === stopLocally) {
-        activeStopCallback = null;
+      if (utterance) {
+        try {
+          utterance.onend = null;
+          utterance.onerror = null;
+        } catch {
+          // ignore
+        }
+        utterance = null;
       }
+      lease.signal.removeEventListener('abort', onLeaseAbort);
+      stopOscillatorsAndContext();
+      lease.release();
     };
 
-    const finish = (outcome: 'played' | 'aborted') => {
+    const finish = (outcome: 'played' | 'aborted', cancelSynth = false) => {
       if (settled) return;
       settled = true;
-      if (outcome === 'aborted') {
+      if (outcome === 'aborted' || cancelSynth) {
         cancelBrowserSpeechSynthesis();
       }
       cleanup();
       resolve(outcome);
     };
 
-    const stopLocally = () => {
-      localController.abort();
-      finish('aborted');
+    const onLeaseAbort = () => {
+      finish('aborted', true);
     };
 
-    const onExternalAbort = () => {
-      stopLocally();
-    };
+    lease.signal.addEventListener('abort', onLeaseAbort, { once: true });
 
-    spec.signal?.removeEventListener('abort', onEarlyAbort);
-    activeStopCallback = stopLocally;
-    spec.signal?.addEventListener('abort', onExternalAbort, { once: true });
-
-    if (
-      earlyAborted ||
-      myGen !== activeGenerationId ||
-      spec.signal?.aborted ||
-      localController.signal.aborted
-    ) {
-      finish('aborted');
+    if (!lease.isCurrent()) {
+      finish('aborted', true);
       return;
     }
 
-    timerId = globalThis.setTimeout(() => {
-      finish(myGen !== activeGenerationId ? 'aborted' : 'played');
-    }, 360);
+    if (utterance && synthActivelySpeaking) {
+      const onSpeechDone = () => {
+        finish(lease.isCurrent() ? 'played' : 'aborted', false);
+      };
+      utterance.onend = onSpeechDone;
+      utterance.onerror = onSpeechDone;
+      // Safety cap so a stuck browser SpeechSynthesis utterance never blocks or bleeds into next audio
+      timerId = globalThis.setTimeout(() => {
+        finish(lease.isCurrent() ? 'played' : 'aborted', true);
+      }, 12_000);
+    } else {
+      timerId = globalThis.setTimeout(() => {
+        finish(lease.isCurrent() ? 'played' : 'aborted', false);
+      }, 360);
+    }
   });
 }
 
 export async function playDimensionIntroMockup(
   dimension: string,
-  opts: { audioMuted: boolean; signal?: AbortSignal }
+  opts: {
+    audioMuted: boolean;
+    signal?: AbortSignal;
+    customAudioUrl?: string;
+    allowBrowserSpeechFallback?: boolean;
+  }
 ): Promise<'played' | 'aborted'> {
   const spec = getDimensionIntroSpec(dimension);
   return playChimeAndSpeech({
-    language: spec.language,
-    script: spec.script,
-    chimeFrequenciesHz: spec.chimeFrequenciesHz,
-    audioMuted: opts.audioMuted,
-    signal: opts.signal,
-  });
-}
-
-export async function playPartIntroAudio(
-  part: AudioIntroPartKey,
-  opts: { audioMuted: boolean; signal?: AbortSignal; customAudioUrl?: string }
-): Promise<'played' | 'aborted'> {
-  const spec = getPartIntroSpec(part);
-  return playChimeAndSpeech({
+    channel: 'dimension_intro',
     language: spec.language,
     script: spec.script,
     chimeFrequenciesHz: spec.chimeFrequenciesHz,
     audioMuted: opts.audioMuted,
     signal: opts.signal,
     customAudioUrl: opts.customAudioUrl,
+    allowBrowserSpeechFallback: opts.allowBrowserSpeechFallback,
+  });
+}
+
+export async function playPartIntroAudio(
+  part: AudioIntroPartKey,
+  opts: {
+    audioMuted: boolean;
+    signal?: AbortSignal;
+    customAudioUrl?: string;
+    allowBrowserSpeechFallback?: boolean;
+  }
+): Promise<'played' | 'aborted'> {
+  const spec = getPartIntroSpec(part);
+  return playChimeAndSpeech({
+    channel: 'part_intro',
+    language: spec.language,
+    script: spec.script,
+    chimeFrequenciesHz: spec.chimeFrequenciesHz,
+    audioMuted: opts.audioMuted,
+    signal: opts.signal,
+    customAudioUrl: opts.customAudioUrl,
+    allowBrowserSpeechFallback: opts.allowBrowserSpeechFallback,
   });
 }

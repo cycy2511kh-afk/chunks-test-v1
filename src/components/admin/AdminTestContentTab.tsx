@@ -22,6 +22,11 @@ import {
   TestModuleKey,
   TestSetId,
 } from '../../types/scoring';
+import {
+  audioPlaybackController,
+  cancelBrowserSpeechSynthesis,
+  stopAllAudio,
+} from '../../lib/audio-playback-controller';
 import { UpdateTestItemContentInput } from '../../lib/data-store';
 import {
   TEST_LEVELS_24,
@@ -165,26 +170,8 @@ export const AdminTestContentTab: React.FC<AdminTestContentTabProps> = ({
   const [playingItemId, setPlayingItemId] = useState<string | null>(null);
 
   const stopAudio = useCallback(() => {
-    if (audioRef.current) {
-      try {
-        audioRef.current.pause();
-        audioRef.current.currentTime = 0;
-      } catch {
-        // Ignore cleanup errors
-      }
-      audioRef.current = null;
-    }
-    try {
-      if (
-        typeof window !== 'undefined' &&
-        typeof window.speechSynthesis !== 'undefined' &&
-        typeof window.speechSynthesis.cancel === 'function'
-      ) {
-        window.speechSynthesis.cancel();
-      }
-    } catch {
-      // Ignore SpeechSynthesis cleanup errors
-    }
+    stopAllAudio();
+    audioRef.current = null;
     setPlayingItemId(null);
   }, []);
 
@@ -215,15 +202,28 @@ export const AdminTestContentTab: React.FC<AdminTestContentTabProps> = ({
     setItemActionError(null);
 
     if (item.audioUrl) {
+      const lease = audioPlaybackController.claimChannel('admin_preview');
+      if (!lease.isCurrent()) {
+        lease.release();
+        return;
+      }
       const audio = new Audio(item.audioUrl);
       audioRef.current = audio;
+      lease.registerAudioElement(audio);
       setPlayingItemId(item.id);
       const cleanup = () => {
+        lease.release();
         if (audioRef.current === audio) {
           audioRef.current = null;
           setPlayingItemId(null);
         }
       };
+      lease.registerStopHandler(() => {
+        if (audioRef.current === audio) {
+          audioRef.current = null;
+          setPlayingItemId(null);
+        }
+      });
       audio.addEventListener('ended', cleanup, { once: true });
       audio.addEventListener('error', cleanup, { once: true });
       audio.play().catch(cleanup);
@@ -235,15 +235,26 @@ export const AdminTestContentTab: React.FC<AdminTestContentTabProps> = ({
       (item.promptLanguage === 'vi' ? item.sentenceVi : item.sentenceEn) ||
       '';
     if (!fallbackText.trim()) return;
+    const lease = audioPlaybackController.claimChannel('admin_preview');
+    if (!lease.isCurrent()) {
+      lease.release();
+      return;
+    }
     setPlayingItemId(item.id);
+    lease.registerStopHandler(() => {
+      cancelBrowserSpeechSynthesis();
+      setPlayingItemId((prev) => (prev === item.id ? null : prev));
+    });
     const started = speakFallbackText(
       fallbackText,
       item.promptLanguage,
       () => {
+        lease.release();
         setPlayingItemId((prev) => (prev === item.id ? null : prev));
       }
     );
     if (!started) {
+      lease.release();
       setPlayingItemId(null);
     }
   };

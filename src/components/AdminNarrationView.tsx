@@ -31,6 +31,11 @@ import {
   isNarrationStale,
   sha256Hex,
 } from '../lib/narration-resolver';
+import {
+  audioPlaybackController,
+  cancelBrowserSpeechSynthesis,
+  stopAllAudio,
+} from '../lib/audio-playback-controller';
 import { TEST_LEVELS_24 } from '../lib/test-catalog-preview';
 import { AdminTestContentTab } from './admin/AdminTestContentTab';
 import { AdminTestRulesTab } from './admin/AdminTestRulesTab';
@@ -186,26 +191,8 @@ export const AdminNarrationView: React.FC<AdminNarrationViewProps> = ({
   const [playingRuleKey, setPlayingRuleKey] = useState<string | null>(null);
 
   const stopPreviewAudio = useCallback(() => {
-    if (audioElRef.current) {
-      try {
-        audioElRef.current.pause();
-        audioElRef.current.currentTime = 0;
-      } catch {
-        // Ignore cleanup errors
-      }
-      audioElRef.current = null;
-    }
-    try {
-      if (
-        typeof window !== 'undefined' &&
-        typeof window.speechSynthesis !== 'undefined' &&
-        typeof window.speechSynthesis.cancel === 'function'
-      ) {
-        window.speechSynthesis.cancel();
-      }
-    } catch {
-      // Ignore SpeechSynthesis cleanup errors
-    }
+    stopAllAudio();
+    audioElRef.current = null;
     setPlayingLang(null);
     setSpeakingLang(null);
     setPlayingRuleKey(null);
@@ -775,20 +762,36 @@ export const AdminNarrationView: React.FC<AdminNarrationViewProps> = ({
       return;
     }
     stopPreviewAudio();
+    const lease = audioPlaybackController.claimChannel('admin_preview');
+    if (!lease.isCurrent()) {
+      lease.release();
+      return;
+    }
     const audio = new Audio(url);
     audioElRef.current = audio;
+    lease.registerAudioElement(audio);
     setPlayingLang(lang);
     const onDone = () => {
+      lease.release();
       if (audioElRef.current === audio) {
         audioElRef.current = null;
         setPlayingLang(null);
       }
     };
+    lease.registerStopHandler(() => {
+      if (audioElRef.current === audio) {
+        audioElRef.current = null;
+        setPlayingLang(null);
+      }
+    });
     audio.addEventListener('ended', onDone, { once: true });
     audio.addEventListener('error', onDone, { once: true });
     audio.play().catch(() => {
+      const wasAborted = lease.signal.aborted;
       onDone();
-      setErrorMsg(`Unable to play ${lang.toUpperCase()} preview audio.`);
+      if (!wasAborted) {
+        setErrorMsg(`Unable to play ${lang.toUpperCase()} preview audio.`);
+      }
     });
   };
 
@@ -800,26 +803,40 @@ export const AdminNarrationView: React.FC<AdminNarrationViewProps> = ({
     const trimmed = text.trim();
     if (!trimmed) return;
     stopPreviewAudio();
+    const lease = audioPlaybackController.claimChannel('admin_preview');
+    if (!lease.isCurrent()) {
+      lease.release();
+      return;
+    }
     try {
       if (
         typeof window === 'undefined' ||
         typeof window.speechSynthesis === 'undefined' ||
         typeof SpeechSynthesisUtterance === 'undefined'
       ) {
+        lease.release();
         setErrorMsg('Browser speech synthesis is unavailable.');
         return;
       }
+      cancelBrowserSpeechSynthesis();
       const utter = new SpeechSynthesisUtterance(trimmed);
       utter.lang = lang === 'vi' ? 'vi-VN' : 'en-US';
       utter.rate = 1.0;
       const done = () => {
+        lease.release();
         setSpeakingLang((prev) => (prev === lang ? null : prev));
       };
+      lease.registerStopHandler(() => {
+        utter.onend = null;
+        utter.onerror = null;
+        setSpeakingLang((prev) => (prev === lang ? null : prev));
+      });
       utter.onend = done;
       utter.onerror = done;
       setSpeakingLang(lang);
       window.speechSynthesis.speak(utter);
     } catch {
+      lease.release();
       setSpeakingLang(null);
     }
   };
@@ -834,20 +851,36 @@ export const AdminNarrationView: React.FC<AdminNarrationViewProps> = ({
       return;
     }
     stopPreviewAudio();
+    const lease = audioPlaybackController.claimChannel('admin_preview');
+    if (!lease.isCurrent()) {
+      lease.release();
+      return;
+    }
     const audio = new Audio(url);
     audioElRef.current = audio;
+    lease.registerAudioElement(audio);
     setPlayingRuleKey(ruleKey);
     const onDone = () => {
+      lease.release();
       if (audioElRef.current === audio) {
         audioElRef.current = null;
         setPlayingRuleKey(null);
       }
     };
+    lease.registerStopHandler(() => {
+      if (audioElRef.current === audio) {
+        audioElRef.current = null;
+        setPlayingRuleKey(null);
+      }
+    });
     audio.addEventListener('ended', onDone, { once: true });
     audio.addEventListener('error', onDone, { once: true });
     audio.play().catch(() => {
+      const wasAborted = lease.signal.aborted;
       onDone();
-      setErrorMsg('Unable to play saved rule audio.');
+      if (!wasAborted) {
+        setErrorMsg('Unable to play saved rule audio.');
+      }
     });
   };
 

@@ -5,9 +5,11 @@ import {
   CheckCircle2,
   Copy,
   ExternalLink,
+  FastForward,
   Gauge,
   Loader2,
   Play,
+  SkipForward,
   Square,
   Volume2,
   VolumeX,
@@ -19,9 +21,15 @@ import {
   TestModuleKey,
   TestRunnerOptions,
 } from '../types/scoring';
+import { stopAllAudio } from '../lib/audio-playback-controller';
 import { dataStore } from '../lib/data-store';
 import {
+  AudioIntroPartKey,
   DimensionIntroPlaybackMode,
+  getDimensionIntroSpec,
+  getPartIntroForLevel,
+  getPartIntroSpec,
+  playPartIntroAudio,
   stopDimensionIntroMockup,
 } from '../lib/dimension-intro-audio';
 import { resolveNarrationCue } from '../lib/narration-resolver';
@@ -57,6 +65,7 @@ export interface TestRunnerPanelProps {
   session: ActiveLiveSession;
   currentQuestion: number;
   audioMuted: boolean;
+  onToggleAudioMuted?: () => void;
   onPlaybackSpeedChange?: (speed: number) => void;
   onFinishAndSave: () => void;
   onUpdateRunnerOptions?: (opts: TestRunnerOptions) => void;
@@ -66,12 +75,17 @@ export interface TestRunnerPanelProps {
     dimension: string,
     signal: AbortSignal
   ) => Promise<void>;
+  onPlayPartIntro?: (
+    part: AudioIntroPartKey,
+    signal: AbortSignal
+  ) => Promise<void>;
   externalAbortSeq?: number;
   manualCueTrigger?: ManualNarrationTrigger | null;
   onManualCueStatusChange?: (status: {
     playing: NarrationTargetType | null;
     text: string | null;
   }) => void;
+  layoutMode?: 'stacked' | 'split';
 }
 
 const DEFAULT_RUNNER_OPTIONS: TestRunnerOptions = {
@@ -101,15 +115,20 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
   session,
   currentQuestion,
   audioMuted,
+  onToggleAudioMuted,
   onPlaybackSpeedChange,
   onFinishAndSave,
+  onUpdateRunnerOptions,
   onPhaseChange,
   dimensionIntroMode = 'auto',
   onPlayDimensionIntro,
+  onPlayPartIntro,
   externalAbortSeq = 0,
   manualCueTrigger = null,
   onManualCueStatusChange,
+  layoutMode = 'stacked',
 }) => {
+  const isSplitLayout = layoutMode === 'split';
   const moduleKey: TestModuleKey = session.moduleKey ?? 'green_test';
   const items: TestItem[] = session.testItems ?? [];
   const totalItems = items.length;
@@ -147,9 +166,10 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
   );
 
   const [phase, setPhase] = useState<TestRunnerPhase>('ready');
+  const [introStepLabel, setIntroStepLabel] = useState<string | null>(null);
   const [introCueLabel, setIntroCueLabel] = useState<string | null>(null);
   const [audioStatus, setAudioStatus] = useState<
-    'idle' | 'prefix' | 'item' | 'manual-read-direct'
+    'idle' | 'session-intro' | 'prefix' | 'item' | 'manual-read-direct'
   >('idle');
   const [shareCopied, setShareCopied] = useState(false);
   const [speedMenuOpen, setSpeedMenuOpen] = useState(false);
@@ -165,6 +185,7 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
   const isMountedRef = useRef(true);
   const hasStartedRef = useRef(false);
   const introPlayedRef = useRef(false);
+  const playedPartsRef = useRef<Set<AudioIntroPartKey>>(new Set());
   const endtroPlayedRef = useRef(false);
   const prevQuestionRef = useRef<number>(currentQuestion);
   const prevLevelRef = useRef<number>(level);
@@ -183,6 +204,7 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
       abortRef.current.abort();
       abortRef.current = null;
     }
+    stopAllAudio();
   }, []);
 
   const createAbortSignal = useCallback((): AbortSignal => {
@@ -197,10 +219,12 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
     isMountedRef.current = true;
     hasStartedRef.current = false;
     introPlayedRef.current = false;
+    playedPartsRef.current = new Set();
     endtroPlayedRef.current = false;
     prevQuestionRef.current = currentQuestion;
     prevLevelRef.current = level;
     setPhase('ready');
+    setIntroStepLabel(null);
     setIntroCueLabel(null);
     setAudioStatus('idle');
     setSpeedMenuOpen(false);
@@ -217,13 +241,17 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
   useEffect(() => {
     if (externalAbortSeq === lastExternalAbortSeqRef.current) return;
     lastExternalAbortSeqRef.current = externalAbortSeq;
-    abortActiveAudio();
+    if (abortRef.current) {
+      abortRef.current.abort();
+      abortRef.current = null;
+    }
     setAudioStatus('idle');
+    setIntroStepLabel(null);
     if (phase === 'intro') {
       setIntroCueLabel(null);
       setPhase('active');
     }
-  }, [abortActiveAudio, externalAbortSeq, phase]);
+  }, [externalAbortSeq, phase]);
 
   // Notify parent on phase changes
   useEffect(() => {
@@ -266,7 +294,12 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
   useEffect(() => {
     if (audioMuted) {
       abortActiveAudio();
-      if (audioStatus === 'prefix' || audioStatus === 'item') {
+      setIntroStepLabel(null);
+      if (
+        audioStatus === 'session-intro' ||
+        audioStatus === 'prefix' ||
+        audioStatus === 'item'
+      ) {
         setAudioStatus('idle');
       }
     }
@@ -316,6 +349,7 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
           playbackRate: 1.0,
           audioMuted,
           signal,
+          channel: 'manual_cue',
         });
       }
 
@@ -377,7 +411,7 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
     const signal = createAbortSignal();
     hasStartedRef.current = true;
     prevQuestionRef.current = currentQuestion;
-    setPhase('intro');
+    prevLevelRef.current = level;
 
     let pkg = packageConfigs;
     let sess = sessionOverrides;
@@ -388,9 +422,13 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
       sess = loaded.sess;
     }
 
-    if (!introPlayedRef.current) {
-      introPlayedRef.current = true;
+    const introEnabled = !audioMuted && dimensionIntroMode !== 'off';
 
+    if (introEnabled && !introPlayedRef.current) {
+      introPlayedRef.current = true;
+      setPhase('intro');
+
+      // Step 1: Test Intro
       const testIntroCue = resolveNarrationCue({
         targetType: 'test_intro',
         mode: levelSpec.mode,
@@ -399,23 +437,38 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
         sessionOverrides: sess,
       });
 
-      if (testIntroCue.shouldPlay) {
+      if (testIntroCue.shouldPlay && testIntroCue.audioUrl) {
+        setIntroStepLabel('Test Intro');
         setIntroCueLabel(testIntroCue.text);
-        if (testIntroCue.audioUrl) {
-          const res = await playAudioUrl(testIntroCue.audioUrl, {
-            playbackRate: 1.0,
-            audioMuted,
-            signal,
-          });
-          if (res === 'aborted' || signal.aborted || !isMountedRef.current) return;
-        }
+        const res = await playAudioUrl(testIntroCue.audioUrl, {
+          playbackRate: 1.0,
+          audioMuted,
+          signal,
+          channel: 'test_intro',
+        });
+        if (res === 'aborted' || signal.aborted || !isMountedRef.current) return;
       }
 
-      if (dimensionIntroMode === 'auto' && onPlayDimensionIntro) {
-        await onPlayDimensionIntro(levelSpec.dimension, signal);
+      // Step 2: Part I (levels 1–12) or Part II (levels 13–24)
+      const partKey = getPartIntroForLevel(level);
+      if (dimensionIntroMode === 'auto' && !playedPartsRef.current.has(partKey)) {
+        playedPartsRef.current.add(partKey);
+        const partSpec = getPartIntroSpec(partKey);
+        setIntroStepLabel(partKey === 'part_1' ? 'Part I (EN)' : 'Part II (VI)');
+        setIntroCueLabel(partSpec.script);
+        if (onPlayPartIntro) {
+          await onPlayPartIntro(partKey, signal);
+        } else {
+          await playPartIntroAudio(partKey, {
+            audioMuted,
+            signal,
+            allowBrowserSpeechFallback: false,
+          });
+        }
         if (signal.aborted || !isMountedRef.current) return;
       }
 
+      // Step 3: Session Intro (or Dimension Intro mockup only if no generated session TTS exists)
       const sessionIntroCue = resolveNarrationCue({
         targetType: 'session_intro',
         mode: levelSpec.mode,
@@ -424,20 +477,29 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
         sessionOverrides: sess,
       });
 
-      if (sessionIntroCue.shouldPlay) {
+      if (sessionIntroCue.shouldPlay && sessionIntroCue.audioUrl) {
+        setIntroStepLabel(`Session ${level}`);
         setIntroCueLabel(sessionIntroCue.text);
-        if (sessionIntroCue.audioUrl) {
-          const res = await playAudioUrl(sessionIntroCue.audioUrl, {
-            playbackRate: 1.0,
-            audioMuted,
-            signal,
-          });
-          if (res === 'aborted' || signal.aborted || !isMountedRef.current) return;
-        }
+        const res = await playAudioUrl(sessionIntroCue.audioUrl, {
+          playbackRate: 1.0,
+          audioMuted,
+          signal,
+          channel: 'session_intro',
+        });
+        if (res === 'aborted' || signal.aborted || !isMountedRef.current) return;
+      } else if (dimensionIntroMode === 'auto' && onPlayDimensionIntro) {
+        setIntroStepLabel(`${levelSpec.dimension} Intro`);
+        setIntroCueLabel(getDimensionIntroSpec(levelSpec.dimension).script);
+        await onPlayDimensionIntro(levelSpec.dimension, signal);
+        if (signal.aborted || !isMountedRef.current) return;
       }
+    } else {
+      introPlayedRef.current = true;
     }
 
+    // Step 4: ONLY AFTER all intro/part/session audio finishes, proceed to the question item audio
     if (signal.aborted || !isMountedRef.current) return;
+    setIntroStepLabel(null);
     setIntroCueLabel(null);
     setPhase('active');
 
@@ -459,12 +521,34 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
     levelSpec.mode,
     narrationLoaded,
     onPlayDimensionIntro,
+    onPlayPartIntro,
     packageConfigs,
     phase,
     playItemByIndex,
     sessionOverrides,
     totalInLevel,
     totalItems,
+  ]);
+
+  const handleSkipIntroToQuestion = useCallback(() => {
+    abortActiveAudio();
+    setIntroStepLabel(null);
+    setIntroCueLabel(null);
+    setAudioStatus('idle');
+    setPhase('active');
+    if (currentItem && !audioMuted && runnerOptions.autoAdvance) {
+      const spokenOrder = totalInLevel <= 1 ? currentQuestion : itemOrderInLevel;
+      void playItemByIndex(currentItem, spokenOrder);
+    }
+  }, [
+    abortActiveAudio,
+    audioMuted,
+    currentItem,
+    currentQuestion,
+    itemOrderInLevel,
+    playItemByIndex,
+    runnerOptions.autoAdvance,
+    totalInLevel,
   ]);
 
   // Handle transitions between active items, seamless level transitions, & endtro (never replays test_intro on back-nav or level jump)
@@ -508,6 +592,7 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
                 playbackRate: 1.0,
                 audioMuted,
                 signal,
+                channel: 'test_endtro',
               });
             }
           }
@@ -532,6 +617,8 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
 
       if (currentQuestion !== prevQ) {
         abortActiveAudio();
+        setIntroStepLabel(null);
+        setIntroCueLabel(null);
         const nextItem = items[currentQuestion - 1];
         if (!nextItem) return;
 
@@ -543,11 +630,14 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
 
         const crossedIntoNewLevel = nextItem.level !== prevLvl;
         const prevDim = getTestLevelSpec(prevLvl).dimension;
+        const prevPart = getPartIntroForLevel(prevLvl);
 
-        // Auto-advance when moving forward (or seamlessly crossing Q_k -> Q_{k+1}) and autoAdvance === true
+        // Auto-play on Next when moving forward (or seamlessly crossing Q_k -> Q_{k+1}) and autoAdvance === true
         if (currentQuestion > prevQ && runnerOptions.autoAdvance) {
           const nextLevelSpec = getTestLevelSpec(nextItem.level);
           const crossedIntoNewDimension = nextLevelSpec.dimension !== prevDim;
+          const nextPart = getPartIntroForLevel(nextItem.level);
+          const crossedIntoNewPart = nextPart !== prevPart;
           const nextLevelItems = items.filter((it) => it.level === nextItem.level);
           const nextOrderInLevel =
             nextLevelItems.length <= 1
@@ -559,18 +649,41 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
           const timer = window.setTimeout(() => {
             if (!isMountedRef.current) return;
             const runNext = async () => {
-              if (crossedIntoNewLevel) {
+              if (
+                crossedIntoNewLevel &&
+                !audioMuted &&
+                dimensionIntroMode !== 'off'
+              ) {
                 const signal = createAbortSignal();
+
+                // Step A: Play Part II (or Part I) when crossing into a new Part (e.g. Level 12 -> 13)
                 if (
-                  crossedIntoNewDimension &&
+                  crossedIntoNewPart &&
                   dimensionIntroMode === 'auto' &&
-                  onPlayDimensionIntro
+                  !playedPartsRef.current.has(nextPart)
                 ) {
-                  await onPlayDimensionIntro(nextLevelSpec.dimension, signal);
+                  playedPartsRef.current.add(nextPart);
+                  const partSpec = getPartIntroSpec(nextPart);
+                  setAudioStatus('session-intro');
+                  setIntroStepLabel(
+                    nextPart === 'part_1' ? 'Part I (EN)' : 'Part II (VI)'
+                  );
+                  setIntroCueLabel(partSpec.script);
+                  if (onPlayPartIntro) {
+                    await onPlayPartIntro(nextPart, signal);
+                  } else {
+                    await playPartIntroAudio(nextPart, {
+                      audioMuted,
+                      signal,
+                      allowBrowserSpeechFallback: false,
+                    });
+                  }
                   if (signal.aborted || !isMountedRef.current) {
                     return;
                   }
                 }
+
+                // Step B: Play Session Intro (or Dimension Intro mockup only if no generated session TTS exists)
                 const sessionIntroCue = resolveNarrationCue({
                   targetType: 'session_intro',
                   mode: nextLevelSpec.mode,
@@ -579,15 +692,36 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
                   sessionOverrides,
                 });
                 if (sessionIntroCue.shouldPlay && sessionIntroCue.audioUrl) {
+                  setAudioStatus('session-intro');
+                  setIntroStepLabel(`Session ${nextItem.level}`);
+                  setIntroCueLabel(sessionIntroCue.text);
                   const res = await playAudioUrl(sessionIntroCue.audioUrl, {
                     playbackRate: 1.0,
                     audioMuted,
                     signal,
+                    channel: 'session_intro',
                   });
                   if (res === 'aborted' || signal.aborted || !isMountedRef.current) {
                     return;
                   }
+                } else if (
+                  crossedIntoNewDimension &&
+                  dimensionIntroMode === 'auto' &&
+                  onPlayDimensionIntro
+                ) {
+                  setAudioStatus('session-intro');
+                  setIntroStepLabel(`${nextLevelSpec.dimension} Intro`);
+                  setIntroCueLabel(
+                    getDimensionIntroSpec(nextLevelSpec.dimension).script
+                  );
+                  await onPlayDimensionIntro(nextLevelSpec.dimension, signal);
+                  if (signal.aborted || !isMountedRef.current) {
+                    return;
+                  }
                 }
+
+                setIntroStepLabel(null);
+                setIntroCueLabel(null);
               }
               await playItemByIndex(nextItem, nextOrderInLevel);
             };
@@ -608,6 +742,7 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
     levelSpec.mode,
     narrationLoaded,
     onPlayDimensionIntro,
+    onPlayPartIntro,
     packageConfigs,
     phase,
     playItemByIndex,
@@ -712,11 +847,22 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
       data-test-phase={phase}
       data-module-key={moduleKey}
       data-font-scale={fontSizeScale}
+      data-layout-mode={layoutMode}
       onClick={(e) => e.stopPropagation()}
-      className="relative z-10 w-full rounded-2xl border border-white/10 bg-slate-900/80 px-2.5 py-2 sm:px-3.5 sm:py-2.5 flex flex-col justify-between gap-1.5 min-h-0 max-h-[34dvh] md:max-h-[32dvh] overflow-y-auto shrink-0 rail-scrollbar"
+      className={
+        isSplitLayout
+          ? 'relative z-10 w-full h-full max-h-full rounded-2xl border border-white/10 bg-slate-900/80 px-2.5 py-2 sm:px-3.5 sm:py-3 md:px-4 md:py-3.5 flex flex-col justify-between gap-2 min-h-0 overflow-hidden'
+          : 'relative z-10 w-full rounded-2xl border border-white/10 bg-slate-900/80 px-2.5 py-2 sm:px-3.5 sm:py-2.5 flex flex-col justify-between gap-1.5 min-h-0 max-h-[34dvh] md:max-h-[32dvh] overflow-y-auto shrink-0 rail-scrollbar'
+      }
     >
       {/* Main Centered Prompt Body (no cluttered top header badges) */}
-      <div className="flex-1 min-h-0 flex flex-col justify-center">
+      <div
+        className={
+          isSplitLayout
+            ? 'flex-1 min-h-0 flex flex-col justify-center overflow-y-auto rail-scrollbar pr-0.5'
+            : 'flex-1 min-h-0 flex flex-col justify-center'
+        }
+      >
         {/* Phase: READY */}
         {phase === 'ready' && (
           <div className="rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 flex flex-wrap items-center justify-between gap-2">
@@ -743,29 +889,34 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
 
         {/* Phase: INTRO */}
         {phase === 'intro' && (
-          <div className="rounded-xl border border-indigo-400/30 bg-indigo-500/10 px-3 py-2 flex items-center justify-between gap-2">
+          <div
+            data-testid="test-intro-banner"
+            className="rounded-xl border border-indigo-400/30 bg-indigo-500/10 px-3 py-2 flex items-center justify-between gap-2"
+          >
             <div className="flex items-center gap-2 min-w-0">
               <Loader2 className="w-4 h-4 animate-spin text-indigo-300 shrink-0" />
               <div className="min-w-0">
                 <div className="text-xs font-semibold text-indigo-100">
-                  Playing Intro Narration...
+                  {introStepLabel
+                    ? `Playing ${introStepLabel}...`
+                    : 'Playing Intro Narration...'}
                 </div>
                 {introCueLabel && (
                   <p className="text-[11px] text-slate-300 truncate">{introCueLabel}</p>
                 )}
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                abortActiveAudio();
-                setIntroCueLabel(null);
-                setPhase('active');
-              }}
-              className="rounded-lg border border-white/15 bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-white/15 whitespace-nowrap shrink-0"
-            >
-              Skip Intro
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                data-testid="skip-intro-btn"
+                onClick={handleSkipIntroToQuestion}
+                className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-white/15 whitespace-nowrap shrink-0"
+              >
+                <SkipForward className="w-3 h-3 shrink-0" />
+                <span>Skip Intro</span>
+              </button>
+            </div>
           </div>
         )}
 
@@ -822,6 +973,7 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
                 lang={currentItem.promptLanguage}
                 hintCount={currentItem.hintCount}
                 fontSizeScale={fontSizeScale}
+                splitLayout={isSplitLayout}
                 headerSlot={
                   <div className="flex items-center justify-between gap-1.5 text-[10px] font-mono text-slate-400">
                     <span className="truncate">
@@ -893,6 +1045,14 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
               {totalInLevel <= 1
                 ? `Q${currentQuestion}/${totalItems}`
                 : `Item ${itemOrderInLevel}/${totalInLevel}`}
+            </span>
+          )}
+          {audioStatus === 'session-intro' && (
+            <span
+              data-testid="session-intro-status"
+              className="font-mono text-[10px] text-indigo-300 whitespace-nowrap"
+            >
+              Playing {introStepLabel ?? 'Session Intro'}...
             </span>
           )}
           {audioStatus === 'prefix' && (
@@ -1003,10 +1163,108 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
             </div>
           )}
 
+          {onUpdateRunnerOptions && (
+            <button
+              type="button"
+              role="switch"
+              data-testid="auto-play-next-toggle"
+              aria-checked={runnerOptions.autoAdvance}
+              aria-label="Auto-play audio on Next"
+              title={
+                runnerOptions.autoAdvance
+                  ? 'Auto-play audio on Next: ON (click to switch to manual)'
+                  : 'Auto-play audio on Next: OFF (click to enable auto-play)'
+              }
+              onClick={() =>
+                onUpdateRunnerOptions({
+                  ...runnerOptions,
+                  autoAdvance: !runnerOptions.autoAdvance,
+                })
+              }
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                runnerOptions.autoAdvance
+                  ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-100 hover:bg-emerald-500/30'
+                  : 'border-white/15 bg-white/5 text-slate-400 hover:text-white hover:bg-white/10'
+              }`}
+            >
+              <FastForward className="w-3 h-3 shrink-0" aria-hidden="true" />
+              <span>Auto-Play</span>
+              <span className="font-mono text-[9px] uppercase opacity-80">
+                {runnerOptions.autoAdvance ? 'ON' : 'OFF'}
+              </span>
+            </button>
+          )}
+
+          {onToggleAudioMuted && (
+            <button
+              type="button"
+              data-testid="runner-audio-mute-toggle"
+              aria-pressed={!audioMuted}
+              aria-label={audioMuted ? 'Turn audio on' : 'Mute audio'}
+              title={audioMuted ? 'Audio is Off — click to turn On' : 'Audio is On — click to Mute'}
+              onClick={() => {
+                if (!audioMuted) {
+                  abortActiveAudio();
+                  setAudioStatus('idle');
+                  setIntroStepLabel(null);
+                }
+                onToggleAudioMuted();
+              }}
+              className={`inline-flex items-center justify-center rounded-lg border p-1 transition-colors shrink-0 ${
+                audioMuted
+                  ? 'border-rose-400/40 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25'
+                  : 'border-white/15 bg-white/5 text-slate-300 hover:text-white hover:bg-white/10'
+              }`}
+            >
+              {audioMuted ? (
+                <VolumeX className="w-3.5 h-3.5" aria-hidden="true" />
+              ) : (
+                <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+            </button>
+          )}
+
           {phase === 'active' && currentItem && (
-            audioStatus === 'prefix' || audioStatus === 'item' ? (
+            audioStatus === 'session-intro' ? (
+              <div className="inline-flex items-center gap-1">
+                <button
+                  type="button"
+                  data-testid="skip-session-audio-btn"
+                  aria-label="Skip session intro to question"
+                  title="Skip intro and play question now"
+                  onClick={() => {
+                    abortActiveAudio();
+                    setIntroStepLabel(null);
+                    setIntroCueLabel(null);
+                    void playItemByIndex(
+                      currentItem,
+                      totalInLevel <= 1 ? currentQuestion : itemOrderInLevel
+                    );
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-indigo-400/40 bg-indigo-500/20 px-2 py-1 text-[10px] font-semibold text-indigo-100 hover:bg-indigo-500/30 whitespace-nowrap"
+                >
+                  <SkipForward className="w-3 h-3 shrink-0" />
+                  <span>Skip</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="stop-item-audio-btn"
+                  onClick={() => {
+                    abortActiveAudio();
+                    setIntroStepLabel(null);
+                    setIntroCueLabel(null);
+                    setAudioStatus('idle');
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/10 px-2 py-1 text-[10px] font-semibold text-white hover:bg-white/15 whitespace-nowrap"
+                >
+                  <Square className="w-3 h-3 fill-current" />
+                  <span>Stop</span>
+                </button>
+              </div>
+            ) : audioStatus === 'prefix' || audioStatus === 'item' ? (
               <button
                 type="button"
+                data-testid="stop-item-audio-btn"
                 onClick={() => {
                   abortActiveAudio();
                   setAudioStatus('idle');
@@ -1019,6 +1277,7 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
             ) : (
               <button
                 type="button"
+                data-testid="play-item-audio-btn"
                 onClick={() =>
                   void playItemByIndex(
                     currentItem,

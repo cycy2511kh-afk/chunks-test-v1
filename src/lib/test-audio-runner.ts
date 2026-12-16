@@ -1,5 +1,10 @@
 import { SpectrumColor, TestItem, TestRunnerOptions } from '../types/scoring';
 import {
+  AudioPlaybackChannel,
+  audioPlaybackController,
+  cancelBrowserSpeechSynthesis,
+} from './audio-playback-controller';
+import {
   playColorClick,
   playPrefixChime,
   unlockColorAudioContext,
@@ -10,6 +15,7 @@ export interface PlayAudioUrlOptions {
   playbackRate?: number;
   audioMuted?: boolean;
   signal?: AbortSignal;
+  channel?: AudioPlaybackChannel;
 }
 
 export type PlayAudioResult = 'played' | 'missing' | 'aborted';
@@ -22,7 +28,12 @@ export async function playAudioUrl(
   url: string,
   opts: PlayAudioUrlOptions = {}
 ): Promise<PlayAudioResult> {
-  const { playbackRate = 1.0, audioMuted = false, signal } = opts;
+  const {
+    playbackRate = 1.0,
+    audioMuted = false,
+    signal,
+    channel = 'item_audio',
+  } = opts;
 
   if (signal?.aborted) {
     return 'aborted';
@@ -34,6 +45,7 @@ export async function playAudioUrl(
   }
 
   if (audioMuted) {
+    cancelBrowserSpeechSynthesis();
     return 'played';
   }
 
@@ -41,27 +53,41 @@ export async function playAudioUrl(
     return 'missing';
   }
 
+  // Strictly claim the single exclusive audio channel BEFORE creating/playing Audio.
+  // This immediately aborts any prior HTMLAudioElement, Web Audio context, in-flight load,
+  // and calls window.speechSynthesis.cancel().
+  const lease = audioPlaybackController.claimChannel(channel, {
+    externalSignal: signal,
+  });
+
+  if (!lease.isCurrent()) {
+    lease.release();
+    return 'aborted';
+  }
+
   return await new Promise<PlayAudioResult>((resolve) => {
     const audio = new Audio(trimmedUrl);
     audio.playbackRate = clampAudioRate(playbackRate);
+    lease.registerAudioElement(audio);
 
     let settled = false;
 
     const cleanup = () => {
       audio.removeEventListener('ended', onEnded);
       audio.removeEventListener('error', onError);
-      signal?.removeEventListener('abort', onAbort);
+      lease.signal.removeEventListener('abort', onAbort);
     };
 
     const finish = (result: PlayAudioResult) => {
       if (settled) return;
       settled = true;
       cleanup();
+      lease.release();
       resolve(result);
     };
 
-    const onEnded = () => finish('played');
-    const onError = () => finish('missing');
+    const onEnded = () => finish(lease.signal.aborted ? 'aborted' : 'played');
+    const onError = () => finish(lease.signal.aborted ? 'aborted' : 'missing');
     const onAbort = () => {
       try {
         audio.pause();
@@ -74,13 +100,13 @@ export async function playAudioUrl(
 
     audio.addEventListener('ended', onEnded, { once: true });
     audio.addEventListener('error', onError, { once: true });
-    signal?.addEventListener('abort', onAbort, { once: true });
+    lease.signal.addEventListener('abort', onAbort, { once: true });
 
     try {
       const playPromise = audio.play();
       if (playPromise && typeof playPromise.then === 'function') {
         playPromise.catch(() => {
-          if (signal?.aborted) {
+          if (signal?.aborted || lease.signal.aborted || !lease.isCurrent()) {
             finish('aborted');
           } else {
             finish('missing');
@@ -88,7 +114,11 @@ export async function playAudioUrl(
         });
       }
     } catch {
-      finish(signal?.aborted ? 'aborted' : 'missing');
+      finish(
+        signal?.aborted || lease.signal.aborted || !lease.isCurrent()
+          ? 'aborted'
+          : 'missing'
+      );
     }
   });
 }
@@ -120,13 +150,25 @@ export async function playTestItemSequence(args: {
       playbackRate: 1.0,
       audioMuted,
       signal,
+      channel: 'item_prefix',
     });
     if (prefixResult === 'aborted' || signal?.aborted) {
       return { mode: 'aborted' };
     }
     if (prefixResult === 'missing' && !audioMuted) {
-      await playPrefixChime(signal);
-      if (signal?.aborted) {
+      const chimeLease = audioPlaybackController.claimChannel('item_prefix', {
+        externalSignal: signal,
+      });
+      if (!chimeLease.isCurrent()) {
+        chimeLease.release();
+        return { mode: 'aborted' };
+      }
+      try {
+        await playPrefixChime(chimeLease.signal);
+      } finally {
+        chimeLease.release();
+      }
+      if (chimeLease.signal.aborted || signal?.aborted) {
         return { mode: 'aborted' };
       }
     }
@@ -142,6 +184,7 @@ export async function playTestItemSequence(args: {
     playbackRate,
     audioMuted,
     signal,
+    channel: 'item_audio',
   });
 
   if (itemResult === 'aborted' || signal?.aborted) {

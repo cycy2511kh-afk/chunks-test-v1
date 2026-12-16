@@ -25,6 +25,7 @@ export interface RedSentenceLineProps {
   hintCount?: number;
   fontSizeScale?: PromptFontSizeScale;
   headerSlot?: React.ReactNode;
+  splitLayout?: boolean;
 }
 
 export function localizeHintCategory(category: string, lang: 'en' | 'vi'): string {
@@ -105,6 +106,18 @@ const TEACHER_TRANSLATION_SIZE_CLASS: Record<PromptFontSizeScale, string> = {
   lg: 'text-[11px] sm:text-xs',
 };
 
+const TEACHER_SPLIT_TEXT_SIZE_CLASS: Record<PromptFontSizeScale, string> = {
+  sm: 'text-xs md:text-sm',
+  md: 'text-xs sm:text-sm md:text-base',
+  lg: 'text-sm sm:text-base md:text-lg',
+};
+
+const TEACHER_SPLIT_TRANSLATION_SIZE_CLASS: Record<PromptFontSizeScale, string> = {
+  sm: 'text-[10px] md:text-xs',
+  md: 'text-[10px] sm:text-xs md:text-[13px]',
+  lg: 'text-xs md:text-sm',
+};
+
 export const RedSentenceLine: React.FC<RedSentenceLineProps> = ({
   variant,
   hints,
@@ -114,8 +127,10 @@ export const RedSentenceLine: React.FC<RedSentenceLineProps> = ({
   hintCount,
   fontSizeScale = 'md',
   headerSlot,
+  splitLayout = false,
 }) => {
   const isTeacher = variant === 'teacher';
+  const isTeacherSplit = isTeacher && splitLayout;
   const clampedHintCount = Math.min(
     4,
     Math.max(1, hintCount || hints.length || 1)
@@ -175,9 +190,11 @@ export const RedSentenceLine: React.FC<RedSentenceLineProps> = ({
       data-testid="red-sentence-line"
       data-variant={variant}
       className={
-        isTeacher
-          ? 'rounded-xl border border-white/10 bg-slate-950/60 px-2 py-1.5 sm:px-2.5 sm:py-2 space-y-1.5 min-w-0'
-          : 'rounded-3xl border border-white/10 bg-slate-900/60 p-4 sm:p-6 space-y-5 shadow-2xl'
+        isTeacherSplit
+          ? 'rounded-2xl border border-white/10 bg-slate-950/60 px-2.5 py-2 md:px-4 md:py-3 space-y-2 md:space-y-3 min-w-0'
+          : isTeacher
+            ? 'rounded-xl border border-white/10 bg-slate-950/60 px-2 py-1.5 sm:px-2.5 sm:py-2 space-y-1.5 min-w-0'
+            : 'rounded-3xl border border-white/10 bg-slate-900/60 p-4 sm:p-6 space-y-5 shadow-2xl'
       }
     >
       {headerSlot && <div className="min-w-0">{headerSlot}</div>}
@@ -243,9 +260,11 @@ export const RedSentenceLine: React.FC<RedSentenceLineProps> = ({
       {/* 3-Zone Spatial Sentence Track */}
       <div
         className={
-          isTeacher
-            ? 'relative grid grid-cols-3 gap-1 sm:gap-1.5 items-stretch min-w-0'
-            : 'relative grid grid-cols-1 md:grid-cols-3 gap-3 sm:gap-4 items-stretch'
+          isTeacherSplit
+            ? 'relative grid grid-cols-3 gap-1.5 md:gap-2.5 items-stretch min-w-0'
+            : isTeacher
+              ? 'relative grid grid-cols-3 gap-1 sm:gap-1.5 items-stretch min-w-0'
+              : 'relative grid grid-cols-1 md:grid-cols-3 gap-3 sm:gap-4 items-stretch'
         }
       >
         <div
@@ -276,9 +295,11 @@ export const RedSentenceLine: React.FC<RedSentenceLineProps> = ({
               key={zone.key}
               data-testid={`red-zone-${zone.key}`}
               className={
-                isTeacher
-                  ? 'relative z-10 flex flex-col justify-center gap-1 min-w-0'
-                  : 'relative z-10 flex flex-col justify-center gap-2.5 min-h-[120px]'
+                isTeacherSplit
+                  ? 'relative z-10 flex flex-col justify-center gap-1.5 md:gap-2 min-w-0'
+                  : isTeacher
+                    ? 'relative z-10 flex flex-col justify-center gap-1 min-w-0'
+                    : 'relative z-10 flex flex-col justify-center gap-2.5 min-h-[120px]'
               }
             >
               {zone.items.length === 0 ? (
@@ -318,9 +339,11 @@ export const RedSentenceLine: React.FC<RedSentenceLineProps> = ({
                       data-testid={`${hintTestIdPrefix}-${hint.slot}`}
                       data-placement={placement}
                       className={
-                        isTeacher
-                          ? `rounded-xl border ${zoneAccent} bg-slate-950/90 px-2 py-1 space-y-0.5 shadow-md min-w-0`
-                          : `rounded-2xl border ${zoneAccent} bg-slate-950/90 p-4 space-y-2.5 shadow-xl`
+                        isTeacherSplit
+                          ? `rounded-xl border ${zoneAccent} bg-slate-950/90 px-2 py-1.5 md:px-3 md:py-2 space-y-1 md:space-y-1.5 shadow-md min-w-0`
+                          : isTeacher
+                            ? `rounded-xl border ${zoneAccent} bg-slate-950/90 px-2 py-1 space-y-0.5 shadow-md min-w-0`
+                            : `rounded-2xl border ${zoneAccent} bg-slate-950/90 p-4 space-y-2.5 shadow-xl`
                       }
                     >
                       <div
@@ -367,16 +390,22 @@ export const RedSentenceLine: React.FC<RedSentenceLineProps> = ({
                       </div>
                       <div
                         className={
-                          isTeacher
-                            ? `font-display ${TEACHER_TEXT_SIZE_CLASS[fontSizeScale]} font-bold text-white leading-snug tracking-tight break-words`
-                            : `font-display ${STUDENT_TEXT_SIZE_CLASS[fontSizeScale]} font-bold text-white leading-snug tracking-tight`
+                          isTeacherSplit
+                            ? `font-display ${TEACHER_SPLIT_TEXT_SIZE_CLASS[fontSizeScale]} font-bold text-white leading-snug tracking-tight break-words`
+                            : isTeacher
+                              ? `font-display ${TEACHER_TEXT_SIZE_CLASS[fontSizeScale]} font-bold text-white leading-snug tracking-tight break-words`
+                              : `font-display ${STUDENT_TEXT_SIZE_CLASS[fontSizeScale]} font-bold text-white leading-snug tracking-tight`
                         }
                       >
                         {hint.text}
                       </div>
                       {variant === 'teacher' && hint.translation && (
                         <div
-                          className={`${TEACHER_TRANSLATION_SIZE_CLASS[fontSizeScale]} text-slate-400 leading-tight break-words`}
+                          className={`${
+                            isTeacherSplit
+                              ? TEACHER_SPLIT_TRANSLATION_SIZE_CLASS[fontSizeScale]
+                              : TEACHER_TRANSLATION_SIZE_CLASS[fontSizeScale]
+                          } text-slate-400 leading-tight break-words`}
                         >
                           {hint.translation}
                         </div>
