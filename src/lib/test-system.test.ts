@@ -22,6 +22,7 @@ import {
   getTestLevelSpec,
   GREEN_RED_SPEED_DEFAULT,
   GREEN_RED_SPEED_PRESETS,
+  hasAnyTestModuleAccess,
   hasModuleAccess,
   isTestSetLocked,
   TEST_LEVELS_24,
@@ -32,9 +33,13 @@ import {
   partitionSessionsByScope,
 } from './session-scope';
 import {
+  AUDIO_INTRO_PART_SPECS,
   DIMENSION_INTRO_SPECS,
   getDimensionIntroSpec,
+  getPartIntroForLevel,
+  getPartIntroSpec,
   playDimensionIntroMockup,
+  playPartIntroAudio,
   stopDimensionIntroMockup,
 } from './dimension-intro-audio';
 import {
@@ -1827,5 +1832,413 @@ describe('R5: Red 24Q placement matrix, single-language payloads & RPC fallback'
       'middle',
       'middle',
     ]);
+  });
+});
+
+describe('M5 R2: hasAnyTestModuleAccess permission gating helper', () => {
+  it('returns false for null/undefined, inactive users, and active teachers with 0 assigned modules', () => {
+    expect(hasAnyTestModuleAccess(null)).toBe(false);
+    expect(hasAnyTestModuleAccess(undefined)).toBe(false);
+
+    expect(
+      hasAnyTestModuleAccess(
+        makeAccount({
+          role: 'teacher',
+          status: 'inactive',
+          modulePermissions: { green_test: true, red_test: true, blue_test: true },
+        })
+      )
+    ).toBe(false);
+
+    expect(
+      hasAnyTestModuleAccess(
+        makeAccount({
+          role: 'admin',
+          status: 'inactive',
+          modulePermissions: { ...ADMIN_MODULE_PERMISSIONS },
+        })
+      )
+    ).toBe(false);
+
+    expect(
+      hasAnyTestModuleAccess(
+        makeAccount({
+          role: 'teacher',
+          status: 'active',
+          modulePermissions: { green_test: false, red_test: false, blue_test: false },
+        })
+      )
+    ).toBe(false);
+  });
+
+  it('returns true for active teachers with >=1 module and active admins regardless of modulePermissions flags', () => {
+    for (const key of ['green_test', 'red_test', 'blue_test'] as const) {
+      expect(
+        hasAnyTestModuleAccess(
+          makeAccount({
+            role: 'teacher',
+            status: 'active',
+            modulePermissions: {
+              ...DEFAULT_TEACHER_MODULE_PERMISSIONS,
+              [key]: true,
+            },
+          })
+        )
+      ).toBe(true);
+    }
+
+    expect(
+      hasAnyTestModuleAccess(
+        makeAccount({
+          role: 'admin',
+          status: 'active',
+          modulePermissions: { green_test: false, red_test: false, blue_test: false },
+        })
+      )
+    ).toBe(true);
+  });
+});
+
+describe('M5 R3: Part I (EN 1–12) & Part II (VI 13–24) Audio Intro specs & playback', () => {
+  afterEach(() => {
+    stopDimensionIntroMockup();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it('defines Part I (EN, levels 1–12, 0D–3D, 12 sentences) and Part II (VI, levels 13–24, 4D–7D, 12 sentences)', () => {
+    expect(AUDIO_INTRO_PART_SPECS.part_1).toMatchObject({
+      key: 'part_1',
+      title: 'Part I',
+      language: 'en',
+      levelRange: [1, 12],
+      sentenceCount: 12,
+      dimensions: ['0D', '1D', '2D', '3D'],
+    });
+    expect(AUDIO_INTRO_PART_SPECS.part_2).toMatchObject({
+      key: 'part_2',
+      title: 'Part II',
+      language: 'vi',
+      levelRange: [13, 24],
+      sentenceCount: 12,
+      dimensions: ['4D', '5D', '6D', '7D'],
+    });
+
+    expect(getPartIntroSpec('part_1')).toEqual(AUDIO_INTRO_PART_SPECS.part_1);
+    expect(getPartIntroSpec('part_2')).toEqual(AUDIO_INTRO_PART_SPECS.part_2);
+
+    for (let lvl = 1; lvl <= 12; lvl += 1) {
+      expect(getPartIntroForLevel(lvl)).toBe('part_1');
+    }
+    for (let lvl = 13; lvl <= 24; lvl += 1) {
+      expect(getPartIntroForLevel(lvl)).toBe('part_2');
+    }
+  });
+
+  it('plays Part I/II via SpeechSynthesis (en-US / vi-VN) and respects audioMuted & AbortSignal', async () => {
+    const spoken: Array<{ text: string; lang: string }> = [];
+    const cancelSpy = vi.fn();
+
+    class FakeUtterance {
+      text: string;
+      lang = '';
+      rate = 1;
+      volume = 1;
+      constructor(text: string) {
+        this.text = text;
+      }
+    }
+
+    vi.stubGlobal('SpeechSynthesisUtterance', FakeUtterance);
+    vi.stubGlobal('window', {
+      speechSynthesis: {
+        speak: (u: FakeUtterance) => spoken.push({ text: u.text, lang: u.lang }),
+        cancel: cancelSpy,
+      },
+    });
+
+    // Muted skips speech synthesis and resolves 'played'
+    await expect(
+      playPartIntroAudio('part_1', { audioMuted: true })
+    ).resolves.toBe('played');
+    expect(spoken).toHaveLength(0);
+
+    // Pre-aborted AbortSignal returns 'aborted' immediately
+    const preAborted = new AbortController();
+    preAborted.abort();
+    await expect(
+      playPartIntroAudio('part_2', { audioMuted: false, signal: preAborted.signal })
+    ).resolves.toBe('aborted');
+    expect(spoken).toHaveLength(0);
+
+    // Active playback speaks en-US for part_1 and vi-VN for part_2, and aborts mid-flight cleanly
+    vi.useFakeTimers();
+    const p1 = playPartIntroAudio('part_1', { audioMuted: false });
+    await vi.advanceTimersByTimeAsync(400);
+    await expect(p1).resolves.toBe('played');
+
+    const p2 = playPartIntroAudio('part_2', { audioMuted: false });
+    await vi.advanceTimersByTimeAsync(400);
+    await expect(p2).resolves.toBe('played');
+
+    expect(spoken).toHaveLength(2);
+    expect(spoken[0].lang).toBe('en-US');
+    expect(spoken[0].text).toContain('12 sentences in English');
+    expect(spoken[1].lang).toBe('vi-VN');
+    expect(spoken[1].text).toContain('12 câu tiếng Việt');
+
+    const controller = new AbortController();
+    const pAbort = playPartIntroAudio('part_1', {
+      audioMuted: false,
+      signal: controller.signal,
+    });
+    controller.abort();
+    await expect(pAbort).resolves.toBe('aborted');
+    expect(cancelSpy).toHaveBeenCalled();
+  });
+});
+
+describe('M5 R5: SupabaseDataStore TTS generation, item content editing & upload item audio', () => {
+  const originalNavigator = globalThis.navigator;
+  const originalFetch = globalThis.fetch;
+
+  beforeEach(() => {
+    const storeMap = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        storeMap.set(k, v);
+      },
+      removeItem: (k: string) => {
+        storeMap.delete(k);
+      },
+      clear: () => {
+        storeMap.clear();
+      },
+    });
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { onLine: true },
+      configurable: true,
+    });
+    mockSupabaseFrom.mockReset();
+    mockGetSession.mockReset();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    Object.defineProperty(globalThis, 'navigator', {
+      value: originalNavigator,
+      configurable: true,
+    });
+    globalThis.fetch = originalFetch;
+  });
+
+  it('generates preview TTS audio for cues (raw sha256) and Green items (mirroring audio onto Blue via listTestItems)', async () => {
+    const emptyChain = {
+      select: vi.fn(() => emptyChain),
+      eq: vi.fn(() => emptyChain),
+      order: vi.fn(() => emptyChain),
+      then: (resolve: (val: { data: unknown[]; error: null }) => void) =>
+        Promise.resolve({ data: [], error: null }).then(resolve),
+    };
+    mockSupabaseFrom.mockImplementation(() => emptyChain);
+
+    const store = new SupabaseDataStore();
+
+    // 1. Cue TTS in preview mode computes sha256Hex(text.trim()) so isNarrationStale clears
+    const cueAsset = await store.generateNarrationTtsAudio({
+      text: 'Welcome to Chunks',
+      language: 'en',
+      assetKey: 'narration-pkg-test-intro-en',
+      isPreviewFallback: true,
+    });
+    expect(cueAsset.sourceMode).toBe('tts');
+    expect(cueAsset.publicUrl.startsWith('data:audio/wav;base64,')).toBe(true);
+    expect(cueAsset.textSha256).toBe(await sha256Hex('Welcome to Chunks'));
+
+    // 2. Green item TTS in preview mode persists audioUrl onto S1-GRN-01 AND mirrors onto S1-BLU-01
+    const greenBefore = (await store.listTestItems('green_test', 'Set 1', 1)).items[0];
+    const itemAsset = await store.generateNarrationTtsAudio({
+      text: greenBefore.promptTextForTts,
+      language: 'en',
+      assetKey: 'item_set_1_s1-grn-01',
+      testItemId: greenBefore.id,
+      itemUid: greenBefore.itemUid,
+      moduleKey: 'green_test',
+      setId: 'Set 1',
+      level: 1,
+      isPreviewFallback: true,
+    });
+    expect(itemAsset.sourceMode).toBe('tts');
+    expect(itemAsset.publicUrl.startsWith('data:audio/wav;base64,')).toBe(true);
+
+    const greenAfter = (await store.listTestItems('green_test', 'Set 1', 1)).items[0];
+    const blueAfter = (await store.listTestItems('blue_test', 'Set 1', 1)).items[0];
+    expect(greenAfter.audioUrl).toBe(itemAsset.publicUrl);
+    expect(blueAfter.audioUrl).toBe(itemAsset.publicUrl);
+  });
+
+  it('updates Green & Red item content in preview mode (mirroring Green->Blue and sanitizing Red Hint 2 POS)', async () => {
+    const emptyChain = {
+      select: vi.fn(() => emptyChain),
+      eq: vi.fn(() => emptyChain),
+      order: vi.fn(() => emptyChain),
+      then: (resolve: (val: { data: unknown[]; error: null }) => void) =>
+        Promise.resolve({ data: [], error: null }).then(resolve),
+    };
+    mockSupabaseFrom.mockImplementation(() => emptyChain);
+
+    const store = new SupabaseDataStore();
+    const greenBase = (await store.listTestItems('green_test', 'Set 1', 1)).items[0];
+
+    const updatedGreen = await store.updateTestItemContent({
+      itemId: greenBase.id,
+      itemUid: greenBase.itemUid,
+      moduleKey: 'green_test',
+      setId: 'Set 1',
+      level: 1,
+      sentenceEn: 'Updated calm professional sentence.',
+      sentenceVi: 'Câu tiếng Việt đã cập nhật.',
+      isPreviewFallback: true,
+    });
+    expect(updatedGreen.sentenceEn).toBe('Updated calm professional sentence.');
+    expect(updatedGreen.promptTextForTts).toBe('Updated calm professional sentence.');
+
+    const blueMirrored = (await store.listTestItems('blue_test', 'Set 1', 1)).items[0];
+    expect(blueMirrored.sentenceEn).toBe('Updated calm professional sentence.');
+    expect(blueMirrored.sentenceVi).toBe('Câu tiếng Việt đã cập nhật.');
+    expect(blueMirrored.promptTextForTts).toBe('Updated calm professional sentence.');
+
+    // Red item edit strips POS prefix from Hint 2 and recomputes promptTextForTts + pauseBetweenHintsSec
+    const redBase = (await store.listTestItems('red_test', 'Set 1', 10)).items[0];
+    const updatedRed = await store.updateTestItemContent({
+      itemId: redBase.id,
+      itemUid: redBase.itemUid,
+      moduleKey: 'red_test',
+      setId: 'Set 1',
+      level: 10,
+      hints: [
+        { slot: 1, category: 'Chunks', text: 'New chunk', placement: 'start' },
+        { slot: 2, category: 'Word types', detail: 'Verb', text: 'Verb: build', placement: 'middle' },
+        { slot: 3, category: 'Logic word', text: 'because', placement: 'middle' },
+        { slot: 4, category: 'Fancy word', text: 'resilient', placement: 'end' },
+      ],
+      isPreviewFallback: true,
+    });
+    expect(updatedRed.hints?.[1].text).toBe('build');
+    expect(updatedRed.hintCount).toBe(4);
+    expect(updatedRed.pauseBetweenHintsSec).toBe(1.0);
+    expect(updatedRed.promptTextForTts).toBe('New chunk [PAUSE 1.0s] build [PAUSE 1.0s] because [PAUSE 1.0s] resilient');
+  });
+
+  it('calls admin-narration Edge Function for generateNarrationTtsAudio, updateTestItemContent, and uploadTestItemAudio when DB-backed', async () => {
+    mockGetSession.mockResolvedValue({
+      data: {
+        session: {
+          access_token: 'admin-jwt-token',
+          expires_at: Math.floor(Date.now() / 1000) + 3600,
+        },
+      },
+      error: null,
+    });
+
+    const fetchPayloads: Array<Record<string, unknown>> = [];
+    globalThis.fetch = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      fetchPayloads.push(body);
+      if (body.action === 'generateTtsAudio') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            asset: {
+              id: 'asset-tts-1',
+              assetKey: body.assetKey,
+              publicUrl: 'https://cdn.example/tts-1.wav',
+              language: body.language,
+              sourceMode: 'tts',
+              textSha256: 'abc123hash',
+              ttsModel: 'gemini-3.8-flash-tts',
+              ttsVoice: 'Iapetus',
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      if (body.action === 'updateTestItem') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            item: {
+              ...getPreviewTestItems('green_test', 'Set 1', 1)[0],
+              id: body.itemId,
+              sentenceEn: body.sentenceEn,
+              sentenceVi: body.sentenceVi,
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      if (body.action === 'uploadCustomAudio') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            asset: {
+              id: 'asset-upload-1',
+              assetKey: body.assetKey,
+              publicUrl: 'https://cdn.example/upload-1.wav',
+              language: body.language,
+              sourceMode: 'custom_upload',
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify({ ok: false }), { status: 400 });
+    }) as typeof fetch;
+
+    const store = new SupabaseDataStore();
+    const dbItemId = '11111111-1111-4111-8111-111111111199';
+
+    const ttsRes = await store.generateNarrationTtsAudio({
+      text: 'Server TTS check',
+      language: 'en',
+      assetKey: 'item_set_1_s1-grn-01',
+      testItemId: dbItemId,
+      isPreviewFallback: false,
+    });
+    expect(ttsRes.id).toBe('asset-tts-1');
+    expect(ttsRes.publicUrl).toBe('https://cdn.example/tts-1.wav');
+    expect(fetchPayloads[0]).toMatchObject({
+      action: 'generateTtsAudio',
+      testItemId: dbItemId,
+    });
+
+    const editRes = await store.updateTestItemContent({
+      itemId: dbItemId,
+      sentenceEn: 'DB updated sentence',
+      sentenceVi: 'Câu DB đã sửa',
+      isPreviewFallback: false,
+    });
+    expect(editRes.sentenceEn).toBe('DB updated sentence');
+    expect(fetchPayloads[1]).toMatchObject({
+      action: 'updateTestItem',
+      itemId: dbItemId,
+      sentenceEn: 'DB updated sentence',
+    });
+
+    const uploadRes = await store.uploadTestItemAudio({
+      testItemId: dbItemId,
+      fileName: 'item.wav',
+      mimeType: 'audio/wav',
+      base64Data: 'UklGRg==',
+      language: 'en',
+      assetKey: 'item_custom_s1-grn-01',
+      isPreviewFallback: false,
+    });
+    expect(uploadRes.id).toBe('asset-upload-1');
+    expect(fetchPayloads[2]).toMatchObject({
+      action: 'uploadCustomAudio',
+      testItemId: dbItemId,
+    });
   });
 });

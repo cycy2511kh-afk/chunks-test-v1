@@ -1,6 +1,20 @@
 import { TEST_LEVELS_24 } from './test-catalog-preview';
+import { playAudioUrl } from './test-audio-runner';
 
 export type DimensionIntroPlaybackMode = 'auto' | 'manual' | 'off';
+
+export type AudioIntroPartKey = 'part_1' | 'part_2';
+
+export interface AudioIntroPartSpec {
+  key: AudioIntroPartKey;
+  title: string;
+  language: 'en' | 'vi';
+  levelRange: [number, number];
+  sentenceCount: number;
+  dimensions: readonly DimensionCode[];
+  script: string;
+  chimeFrequenciesHz: [number, number];
+}
 
 export type DimensionCode =
   | '0D'
@@ -78,6 +92,42 @@ export function getDimensionIntroSpec(dimension: string): DimensionIntroSpec {
   );
 }
 
+export const AUDIO_INTRO_PART_SPECS: Record<
+  AudioIntroPartKey,
+  AudioIntroPartSpec
+> = {
+  part_1: {
+    key: 'part_1',
+    title: 'Part I',
+    language: 'en',
+    levelRange: [1, 12],
+    sentenceCount: 12,
+    dimensions: ['0D', '1D', '2D', '3D'],
+    script:
+      'Part 1: First 12 sentences in English, Modes 1 to 4 (0D to 3D). Listen carefully and respond naturally.',
+    chimeFrequenciesHz: [340, 510],
+  },
+  part_2: {
+    key: 'part_2',
+    title: 'Part II',
+    language: 'vi',
+    levelRange: [13, 24],
+    sentenceCount: 12,
+    dimensions: ['4D', '5D', '6D', '7D'],
+    script:
+      'Phần 2: 12 câu tiếng Việt tiếp theo, Chế độ 5 đến 8 (4D đến 7D). Hãy lắng nghe kỹ và phản hồi tự nhiên.',
+    chimeFrequenciesHz: [420, 620],
+  },
+};
+
+export function getPartIntroSpec(part: AudioIntroPartKey): AudioIntroPartSpec {
+  return AUDIO_INTRO_PART_SPECS[part] ?? AUDIO_INTRO_PART_SPECS.part_1;
+}
+
+export function getPartIntroForLevel(level: number): AudioIntroPartKey {
+  return level <= 12 ? 'part_1' : 'part_2';
+}
+
 let activeGenerationId = 0;
 let activeStopCallback: (() => void) | null = null;
 
@@ -105,21 +155,23 @@ export function stopDimensionIntroMockup(): void {
   cancelBrowserSpeechSynthesis();
 }
 
-export async function playDimensionIntroMockup(
-  dimension: string,
-  opts: { audioMuted: boolean; signal?: AbortSignal }
-): Promise<'played' | 'aborted'> {
+async function playChimeAndSpeech(spec: {
+  language: 'en' | 'vi';
+  script: string;
+  chimeFrequenciesHz: [number, number];
+  audioMuted: boolean;
+  signal?: AbortSignal;
+  customAudioUrl?: string;
+}): Promise<'played' | 'aborted'> {
   stopDimensionIntroMockup();
 
   const myGen = ++activeGenerationId;
 
-  if (opts.signal?.aborted) {
+  if (spec.signal?.aborted) {
     return 'aborted';
   }
 
-  const spec = getDimensionIntroSpec(dimension);
-
-  if (opts.audioMuted) {
+  if (spec.audioMuted) {
     return 'played';
   }
 
@@ -129,7 +181,7 @@ export async function playDimensionIntroMockup(
   let earlyAborted = false;
 
   const cleanupResources = () => {
-    opts.signal?.removeEventListener('abort', onEarlyAbort);
+    spec.signal?.removeEventListener('abort', onEarlyAbort);
     for (const osc of oscillators) {
       try {
         osc.stop();
@@ -157,9 +209,32 @@ export async function playDimensionIntroMockup(
     stopEarly();
   };
 
-  // Register cancellation BEFORE awaiting ctx.resume() so rapid switching or stop cancels cleanly
+  // Register cancellation BEFORE awaiting ctx.resume() or customAudioUrl so rapid switching or stop cancels cleanly
   activeStopCallback = stopEarly;
-  opts.signal?.addEventListener('abort', onEarlyAbort, { once: true });
+  spec.signal?.addEventListener('abort', onEarlyAbort, { once: true });
+
+  const customUrl = spec.customAudioUrl?.trim();
+  if (customUrl) {
+    const customOutcome = await playAudioUrl(customUrl, {
+      playbackRate: 1.0,
+      audioMuted: false,
+      signal: localController.signal,
+    });
+    if (
+      earlyAborted ||
+      myGen !== activeGenerationId ||
+      spec.signal?.aborted ||
+      localController.signal.aborted ||
+      customOutcome === 'aborted'
+    ) {
+      cleanupResources();
+      return 'aborted';
+    }
+    if (customOutcome === 'played') {
+      cleanupResources();
+      return 'played';
+    }
+  }
 
   if (typeof window !== 'undefined') {
     const AudioContextCtor =
@@ -176,7 +251,7 @@ export async function playDimensionIntroMockup(
         if (
           earlyAborted ||
           myGen !== activeGenerationId ||
-          opts.signal?.aborted ||
+          spec.signal?.aborted ||
           localController.signal.aborted
         ) {
           cleanupResources();
@@ -218,7 +293,7 @@ export async function playDimensionIntroMockup(
     if (
       earlyAborted ||
       myGen !== activeGenerationId ||
-      opts.signal?.aborted ||
+      spec.signal?.aborted ||
       localController.signal.aborted
     ) {
       cleanupResources();
@@ -244,7 +319,7 @@ export async function playDimensionIntroMockup(
   if (
     earlyAborted ||
     myGen !== activeGenerationId ||
-    opts.signal?.aborted ||
+    spec.signal?.aborted ||
     localController.signal.aborted
   ) {
     cleanupResources();
@@ -260,7 +335,7 @@ export async function playDimensionIntroMockup(
         globalThis.clearTimeout(timerId);
         timerId = null;
       }
-      opts.signal?.removeEventListener('abort', onExternalAbort);
+      spec.signal?.removeEventListener('abort', onExternalAbort);
       cleanupResources();
       if (activeStopCallback === stopLocally) {
         activeStopCallback = null;
@@ -286,14 +361,14 @@ export async function playDimensionIntroMockup(
       stopLocally();
     };
 
-    opts.signal?.removeEventListener('abort', onEarlyAbort);
+    spec.signal?.removeEventListener('abort', onEarlyAbort);
     activeStopCallback = stopLocally;
-    opts.signal?.addEventListener('abort', onExternalAbort, { once: true });
+    spec.signal?.addEventListener('abort', onExternalAbort, { once: true });
 
     if (
       earlyAborted ||
       myGen !== activeGenerationId ||
-      opts.signal?.aborted ||
+      spec.signal?.aborted ||
       localController.signal.aborted
     ) {
       finish('aborted');
@@ -303,5 +378,34 @@ export async function playDimensionIntroMockup(
     timerId = globalThis.setTimeout(() => {
       finish(myGen !== activeGenerationId ? 'aborted' : 'played');
     }, 360);
+  });
+}
+
+export async function playDimensionIntroMockup(
+  dimension: string,
+  opts: { audioMuted: boolean; signal?: AbortSignal }
+): Promise<'played' | 'aborted'> {
+  const spec = getDimensionIntroSpec(dimension);
+  return playChimeAndSpeech({
+    language: spec.language,
+    script: spec.script,
+    chimeFrequenciesHz: spec.chimeFrequenciesHz,
+    audioMuted: opts.audioMuted,
+    signal: opts.signal,
+  });
+}
+
+export async function playPartIntroAudio(
+  part: AudioIntroPartKey,
+  opts: { audioMuted: boolean; signal?: AbortSignal; customAudioUrl?: string }
+): Promise<'played' | 'aborted'> {
+  const spec = getPartIntroSpec(part);
+  return playChimeAndSpeech({
+    language: spec.language,
+    script: spec.script,
+    chimeFrequenciesHz: spec.chimeFrequenciesHz,
+    audioMuted: opts.audioMuted,
+    signal: opts.signal,
+    customAudioUrl: opts.customAudioUrl,
   });
 }

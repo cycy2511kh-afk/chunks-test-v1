@@ -21,8 +21,10 @@ import { sha256Hex } from './narration-resolver';
 import { supabase, supabaseAnonKey, supabaseUrl } from './supabase';
 import {
   buildPreviewTestPackage,
+  buildRedHintsSsml,
   getPreviewTestItems,
   isPreviewPackageId,
+  stripPosPrefix,
 } from './test-catalog-preview';
 
 export type SyncBackendMode = 'supabase';
@@ -94,6 +96,7 @@ export interface UploadCustomNarrationAudioInput {
   base64Data: string;
   language: 'en' | 'vi' | 'bilingual';
   assetKey: string;
+  testItemId?: string;
   isPreviewFallback?: boolean;
 }
 
@@ -103,6 +106,62 @@ export interface UploadedNarrationAsset {
   publicUrl: string;
   language: 'en' | 'vi' | 'bilingual';
   sourceMode: 'custom_upload';
+}
+
+export interface GenerateTtsAudioInput {
+  text: string;
+  language: 'en' | 'vi';
+  assetKey: string;
+  model?: string;
+  voice?: string;
+  isRedHints?: boolean;
+  hints?: RedHintItem[];
+  testItemId?: string;
+  itemUid?: string;
+  moduleKey?: TestModuleKey;
+  setId?: TestSetId;
+  level?: number;
+  isPreviewFallback?: boolean;
+}
+
+export interface GeneratedTtsAudioAsset {
+  id: string;
+  assetKey: string;
+  publicUrl: string;
+  language: 'en' | 'vi';
+  sourceMode: 'tts';
+  textSha256: string | null;
+  ttsModel: string;
+  ttsVoice: string;
+}
+
+export interface UpdateTestItemContentInput {
+  itemId: string;
+  itemUid?: string;
+  moduleKey?: TestModuleKey;
+  setId?: TestSetId;
+  level?: number;
+  sentenceEn?: string;
+  sentenceVi?: string;
+  promptTextForTts?: string;
+  hints?: RedHintItem[];
+  audioAssetId?: string | null;
+  audioUrl?: string | null;
+  isPreviewFallback?: boolean;
+}
+
+export interface UploadTestItemAudioInput {
+  testItemId: string;
+  itemUid?: string;
+  moduleKey?: TestModuleKey;
+  setId?: TestSetId;
+  level?: number;
+  fileName: string;
+  mimeType: string;
+  base64Data: string;
+  language: 'en' | 'vi' | 'bilingual';
+  assetKey: string;
+  isPreviewFallback?: boolean;
 }
 
 export interface DataStore {
@@ -158,12 +217,20 @@ export interface DataStore {
   uploadCustomNarrationAudio(
     input: UploadCustomNarrationAudioInput
   ): Promise<UploadedNarrationAsset>;
+  generateNarrationTtsAudio(
+    input: GenerateTtsAudioInput
+  ): Promise<GeneratedTtsAudioAsset>;
+  updateTestItemContent(input: UpdateTestItemContentInput): Promise<TestItem>;
+  uploadTestItemAudio(
+    input: UploadTestItemAudioInput
+  ): Promise<UploadedNarrationAsset>;
   getAudioMuted(): boolean;
   setAudioMuted(muted: boolean): void;
 }
 
 const AUDIO_MUTED_KEY = 'chunks_scoring_v2_audio_muted';
 const PREVIEW_NARRATION_KEY = 'chunks_preview_narration_v1';
+export const PREVIEW_TEST_ITEMS_KEY = 'chunks_preview_test_items_v1';
 export const PREVIEW_TEACHER_PERMS_KEY = 'chunks_preview_teacher_perms_v1';
 const ALL_TEST_SETS: TestSetId[] = ['Set 1', 'Set 2', 'Set 3'];
 const ALL_TEST_MODULES: TestModuleKey[] = [
@@ -171,6 +238,117 @@ const ALL_TEST_MODULES: TestModuleKey[] = [
   'red_test',
   'blue_test',
 ];
+
+const DEFAULT_TTS_MODEL = 'gemini-3.8-flash-tts';
+const DEFAULT_TTS_VOICE_EN = 'Iapetus';
+const DEFAULT_TTS_VOICE_VI = 'Callirrhoe';
+
+function buildSilentWavDataUrl(): string {
+  const numSamples = 160;
+  const dataSize = numSamples * 2;
+  const bytes = new Uint8Array(44 + dataSize);
+  const view = new DataView(bytes.buffer);
+  bytes.set([0x52, 0x49, 0x46, 0x46], 0); // RIFF
+  view.setUint32(4, 36 + dataSize, true);
+  bytes.set([0x57, 0x41, 0x56, 0x45], 8); // WAVE
+  bytes.set([0x66, 0x6d, 0x74, 0x20], 12); // fmt 
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, 8000, true);
+  view.setUint32(28, 16000, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  bytes.set([0x64, 0x61, 0x74, 0x61], 36); // data
+  view.setUint32(40, dataSize, true);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  if (typeof btoa === 'function') {
+    return `data:audio/wav;base64,${btoa(binary)}`;
+  }
+  return 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';
+}
+
+function buildRedHintsGeminiPromptClient(hints: RedHintItem[]): string {
+  const ordered = [...hints]
+    .sort((a, b) => Number(a.slot ?? 0) - Number(b.slot ?? 0))
+    .map((h) => stripPosPrefix(String(h.text ?? '').trim()))
+    .filter(Boolean);
+  if (ordered.length === 0) return '';
+  return ordered.length >= 2 ? ordered.join(' <short pause> ') : ordered[0];
+}
+
+function readPreviewTestItemOverrides(): Record<string, Partial<TestItem>> {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(PREVIEW_TEST_ITEMS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, Partial<TestItem>>;
+        if (parsed && typeof parsed === 'object') {
+          return parsed;
+        }
+      }
+    }
+  } catch {
+    // Ignore storage parse/access errors
+  }
+  return {};
+}
+
+function writePreviewTestItemOverrides(
+  overrides: Record<string, Partial<TestItem>>
+): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(PREVIEW_TEST_ITEMS_KEY, JSON.stringify(overrides));
+    }
+  } catch {
+    // Ignore storage write errors
+  }
+}
+
+function findPreviewBaseItem(
+  itemId: string,
+  hint?: {
+    itemUid?: string;
+    moduleKey?: TestModuleKey;
+    setId?: TestSetId;
+    level?: number;
+  }
+): TestItem | null {
+  if (hint?.moduleKey && hint?.setId && hint?.level) {
+    const candidates = getPreviewTestItems(
+      hint.moduleKey,
+      hint.setId,
+      hint.level
+    );
+    const match = candidates.find(
+      (it) =>
+        it.id === itemId ||
+        it.itemUid === itemId ||
+        (hint.itemUid && it.itemUid === hint.itemUid)
+    );
+    if (match) return match;
+  }
+
+  for (const setId of ALL_TEST_SETS) {
+    for (const moduleKey of ALL_TEST_MODULES) {
+      for (let level = 1; level <= 24; level += 1) {
+        const candidates = getPreviewTestItems(moduleKey, setId, level);
+        const match = candidates.find(
+          (it) =>
+            it.id === itemId ||
+            it.itemUid === itemId ||
+            (hint?.itemUid && it.itemUid === hint.itemUid)
+        );
+        if (match) return match;
+      }
+    }
+  }
+  return null;
+}
 
 class AuthInvalidError extends Error {
   readonly status?: number;
@@ -1514,8 +1692,16 @@ export class SupabaseDataStore implements DataStore {
       // Fall through cleanly to local preview fallback
     }
 
+    const overrides = readPreviewTestItemOverrides();
+    const previewItems = getPreviewTestItems(moduleKey, setId, level).map(
+      (item) => {
+        const patch = overrides[item.itemUid] ?? overrides[item.id];
+        return patch ? { ...item, ...patch } : item;
+      }
+    );
+
     return {
-      items: getPreviewTestItems(moduleKey, setId, level),
+      items: previewItems,
       isPreviewFallback: true,
     };
   }
@@ -1727,6 +1913,55 @@ export class SupabaseDataStore implements DataStore {
     return mapNarrationRecord(res.override, 'session');
   }
 
+  private applyPreviewItemOverride(
+    baseItem: TestItem,
+    patch: Partial<TestItem>
+  ): TestItem {
+    const overrides = readPreviewTestItemOverrides();
+    const existingPatch =
+      overrides[baseItem.itemUid] ?? overrides[baseItem.id] ?? {};
+    const nextItem: TestItem = {
+      ...baseItem,
+      ...existingPatch,
+      ...patch,
+    };
+    overrides[baseItem.itemUid] = {
+      ...(overrides[baseItem.itemUid] ?? {}),
+      ...patch,
+    };
+
+    if (baseItem.moduleKey === 'green_test') {
+      const blueBase = getPreviewTestItems(
+        'blue_test',
+        baseItem.setId,
+        baseItem.level
+      ).find((b) => b.sourceGreenItemUid === baseItem.itemUid);
+      if (blueBase) {
+        const blueMirrorPatch: Partial<TestItem> = {};
+        if ('sentenceEn' in patch) blueMirrorPatch.sentenceEn = patch.sentenceEn;
+        if ('sentenceVi' in patch) blueMirrorPatch.sentenceVi = patch.sentenceVi;
+        if ('promptTextForTts' in patch) {
+          blueMirrorPatch.promptTextForTts = patch.promptTextForTts;
+        }
+        if ('audioAssetId' in patch) {
+          blueMirrorPatch.audioAssetId = patch.audioAssetId;
+        }
+        if ('audioUrl' in patch) {
+          blueMirrorPatch.audioUrl = patch.audioUrl;
+        }
+        if (Object.keys(blueMirrorPatch).length > 0) {
+          overrides[blueBase.itemUid] = {
+            ...(overrides[blueBase.itemUid] ?? {}),
+            ...blueMirrorPatch,
+          };
+        }
+      }
+    }
+
+    writePreviewTestItemOverrides(overrides);
+    return nextItem;
+  }
+
   async uploadCustomNarrationAudio(
     input: UploadCustomNarrationAudioInput
   ): Promise<UploadedNarrationAsset> {
@@ -1751,6 +1986,7 @@ export class SupabaseDataStore implements DataStore {
       base64Data: input.base64Data,
       language: input.language,
       assetKey: input.assetKey,
+      ...(input.testItemId ? { testItemId: input.testItemId } : {}),
     });
 
     const asset = res.asset ?? {};
@@ -1761,6 +1997,247 @@ export class SupabaseDataStore implements DataStore {
       language: (asset.language ?? input.language) as 'en' | 'vi' | 'bilingual',
       sourceMode: 'custom_upload',
     };
+  }
+
+  async generateNarrationTtsAudio(
+    input: GenerateTtsAudioInput
+  ): Promise<GeneratedTtsAudioAsset> {
+    const model = input.model?.trim() || DEFAULT_TTS_MODEL;
+    const voice =
+      input.voice?.trim() ||
+      (input.language === 'vi' ? DEFAULT_TTS_VOICE_VI : DEFAULT_TTS_VOICE_EN);
+
+    if (
+      input.isPreviewFallback ||
+      input.testItemId?.startsWith('preview-')
+    ) {
+      const cleanKey = input.assetKey.replace(/[^a-zA-Z0-9._-]/g, '-');
+      const isGemini = model.toLowerCase().startsWith('gemini-');
+      const synthesizedPrompt =
+        input.isRedHints && input.hints && input.hints.length > 0
+          ? isGemini
+            ? buildRedHintsGeminiPromptClient(input.hints)
+            : buildRedHintsSsml(input.hints)
+          : input.text.trim();
+
+      const textSha256 = input.testItemId
+        ? await sha256Hex(`${model}:${voice}:${synthesizedPrompt}`)
+        : input.text.trim()
+          ? await sha256Hex(input.text.trim())
+          : null;
+
+      const asset: GeneratedTtsAudioAsset = {
+        id: `preview-tts-${Date.now()}-${cleanKey}`,
+        assetKey: cleanKey,
+        publicUrl: buildSilentWavDataUrl(),
+        language: input.language,
+        sourceMode: 'tts',
+        textSha256,
+        ttsModel: model,
+        ttsVoice: voice,
+      };
+
+      if (input.testItemId) {
+        const baseItem = findPreviewBaseItem(input.testItemId, {
+          itemUid: input.itemUid,
+          moduleKey: input.moduleKey,
+          setId: input.setId,
+          level: input.level,
+        });
+        if (baseItem) {
+          this.applyPreviewItemOverride(baseItem, {
+            audioAssetId: asset.id,
+            audioUrl: asset.publicUrl,
+          });
+        }
+      }
+
+      return asset;
+    }
+
+    const res = await this.callAdminNarration<{
+      asset: Record<string, unknown>;
+    }>({
+      action: 'generateTtsAudio',
+      text: input.text,
+      language: input.language,
+      assetKey: input.assetKey,
+      ...(input.model ? { model: input.model } : {}),
+      ...(input.voice ? { voice: input.voice } : {}),
+      ...(input.isRedHints !== undefined ? { isRedHints: input.isRedHints } : {}),
+      ...(input.hints ? { hints: input.hints } : {}),
+      ...(input.testItemId ? { testItemId: input.testItemId } : {}),
+    });
+
+    const asset = res.asset ?? {};
+    return {
+      id: String(asset.id ?? ''),
+      assetKey: String(asset.assetKey ?? asset.asset_key ?? input.assetKey),
+      publicUrl: String(asset.publicUrl ?? asset.public_url ?? ''),
+      language: (asset.language ?? input.language) as 'en' | 'vi',
+      sourceMode: 'tts',
+      textSha256:
+        typeof asset.textSha256 === 'string'
+          ? asset.textSha256
+          : typeof asset.text_sha256 === 'string'
+            ? asset.text_sha256
+            : null,
+      ttsModel: String(asset.ttsModel ?? asset.tts_model ?? model),
+      ttsVoice: String(asset.ttsVoice ?? asset.tts_voice ?? voice),
+    };
+  }
+
+  async updateTestItemContent(
+    input: UpdateTestItemContentInput
+  ): Promise<TestItem> {
+    if (input.isPreviewFallback || input.itemId.startsWith('preview-')) {
+      const baseItem = findPreviewBaseItem(input.itemId, {
+        itemUid: input.itemUid,
+        moduleKey: input.moduleKey,
+        setId: input.setId,
+        level: input.level,
+      });
+      if (!baseItem) {
+        throw new Error('Preview test item not found.');
+      }
+
+      const overrides = readPreviewTestItemOverrides();
+      const mergedBase: TestItem = {
+        ...baseItem,
+        ...(overrides[baseItem.itemUid] ?? overrides[baseItem.id] ?? {}),
+      };
+
+      const patch: Partial<TestItem> = {};
+      if (input.sentenceEn !== undefined) {
+        patch.sentenceEn = input.sentenceEn.trim();
+      }
+      if (input.sentenceVi !== undefined) {
+        patch.sentenceVi = input.sentenceVi.trim();
+      }
+      if (input.promptTextForTts !== undefined) {
+        const trimmedPrompt = input.promptTextForTts.trim();
+        if (!trimmedPrompt) {
+          throw new Error('promptTextForTts cannot be empty.');
+        }
+        patch.promptTextForTts = trimmedPrompt;
+      }
+      if (input.audioAssetId !== undefined) {
+        patch.audioAssetId = input.audioAssetId ?? undefined;
+      }
+      if (input.audioUrl !== undefined) {
+        patch.audioUrl = input.audioUrl ?? undefined;
+      }
+
+      if (mergedBase.moduleKey === 'red_test' && input.hints) {
+        const cleanedHints = input.hints
+          .map((h) => ({
+            ...h,
+            text:
+              h.slot === 2
+                ? stripPosPrefix(String(h.text ?? '').trim())
+                : String(h.text ?? '').trim(),
+            ...(h.translation !== undefined
+              ? { translation: h.translation.trim() || undefined }
+              : {}),
+            ...(h.detail !== undefined
+              ? { detail: h.detail.trim() || undefined }
+              : {}),
+          }))
+          .filter((h) => h.text.length > 0);
+
+        if (cleanedHints.length === 0) {
+          throw new Error('Red test items require at least one hint.');
+        }
+
+        const pauseSec = cleanedHints.length >= 2 ? 1.0 : 0.0;
+        patch.hints = cleanedHints;
+        patch.hintCount = Math.min(4, Math.max(1, cleanedHints.length)) as
+          | 1
+          | 2
+          | 3
+          | 4;
+        patch.pauseBetweenHintsSec = pauseSec;
+        patch.promptTextForTts = cleanedHints
+          .map((h) => h.text)
+          .join(pauseSec > 0 ? ' [PAUSE 1.0s] ' : ' ');
+      } else if (
+        mergedBase.moduleKey !== 'red_test' &&
+        input.promptTextForTts === undefined &&
+        (input.sentenceEn !== undefined || input.sentenceVi !== undefined)
+      ) {
+        const nextEn =
+          patch.sentenceEn ?? mergedBase.sentenceEn ?? '';
+        const nextVi =
+          patch.sentenceVi ?? mergedBase.sentenceVi ?? '';
+        const derived =
+          mergedBase.promptLanguage === 'vi'
+            ? nextVi || nextEn
+            : nextEn || nextVi;
+        if (!derived.trim()) {
+          throw new Error('Test item requires non-empty prompt text.');
+        }
+        patch.promptTextForTts = derived;
+      }
+
+      return this.applyPreviewItemOverride(baseItem, patch);
+    }
+
+    const res = await this.callAdminNarration<{
+      item: TestItem;
+    }>({
+      action: 'updateTestItem',
+      itemId: input.itemId,
+      ...(input.sentenceEn !== undefined
+        ? { sentenceEn: input.sentenceEn }
+        : {}),
+      ...(input.sentenceVi !== undefined
+        ? { sentenceVi: input.sentenceVi }
+        : {}),
+      ...(input.promptTextForTts !== undefined
+        ? { promptTextForTts: input.promptTextForTts }
+        : {}),
+      ...(input.hints !== undefined ? { hints: input.hints } : {}),
+      ...(input.audioAssetId !== undefined
+        ? { audioAssetId: input.audioAssetId }
+        : {}),
+    });
+
+    return res.item;
+  }
+
+  async uploadTestItemAudio(
+    input: UploadTestItemAudioInput
+  ): Promise<UploadedNarrationAsset> {
+    const isPreview =
+      input.isPreviewFallback === true ||
+      input.testItemId.startsWith('preview-');
+
+    const asset = await this.uploadCustomNarrationAudio({
+      fileName: input.fileName,
+      mimeType: input.mimeType,
+      base64Data: input.base64Data,
+      language: input.language,
+      assetKey: input.assetKey,
+      testItemId: isPreview ? undefined : input.testItemId,
+      isPreviewFallback: isPreview,
+    });
+
+    if (isPreview) {
+      const baseItem = findPreviewBaseItem(input.testItemId, {
+        itemUid: input.itemUid,
+        moduleKey: input.moduleKey,
+        setId: input.setId,
+        level: input.level,
+      });
+      if (baseItem) {
+        this.applyPreviewItemOverride(baseItem, {
+          audioAssetId: asset.id,
+          audioUrl: asset.publicUrl,
+        });
+      }
+    }
+
+    return asset;
   }
 
   getAudioMuted(): boolean {

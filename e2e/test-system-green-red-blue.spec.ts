@@ -6,6 +6,7 @@ import {
   discardSessionViaSummary,
   getAccountRow,
   getBySessionSummaryRow,
+  getStudentCard,
   launchLiveSession,
   loginAs,
   saveSessionViaSummary,
@@ -606,6 +607,52 @@ async function installMockSupabaseRoutes(
               publicUrl: asset.publicUrl,
               language: asset.language,
               sourceMode: 'custom_upload',
+            },
+          }),
+        });
+        return;
+      }
+
+      if (action === 'generateTtsAudio') {
+        const assetKey = String(body.assetKey ?? 'tts-audio').replace(
+          /[^a-zA-Z0-9._-]/g,
+          '-'
+        );
+        const text = String(body.text ?? '');
+        const language = (body.language === 'vi' ? 'vi' : 'en') as 'en' | 'vi';
+        const ttsModel = String(body.model ?? 'gemini-3.8-flash-tts');
+        const ttsVoice = String(
+          body.voice ?? (language === 'vi' ? 'Callirrhoe' : 'Iapetus')
+        );
+        const textSha256 = sha256(text);
+        const assetId = crypto.randomUUID();
+        const asset: MockAudioAsset = {
+          id: assetId,
+          assetKey,
+          publicUrl: `${SUPABASE_ORIGIN}/storage/v1/object/public/test-audio/${assetKey}-${Date.now()}.wav`,
+          language,
+          sourceMode: 'tts',
+          textSha256,
+          bytes: MINIMAL_WAV_BUFFER,
+          mimeType: 'audio/wav',
+        };
+        state.audioAssets.set(assetId, asset);
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            ok: true,
+            asset: {
+              id: asset.id,
+              assetKey: asset.assetKey,
+              storageBucket: 'test-audio',
+              storagePath: `tts/${assetKey}.wav`,
+              publicUrl: asset.publicUrl,
+              language: asset.language,
+              sourceMode: 'tts',
+              textSha256,
+              ttsModel,
+              ttsVoice,
             },
           }),
         });
@@ -1878,14 +1925,14 @@ test.describe('Chunks Test System (Green / Red / Blue), Permissions & Narration 
         await expect(secondaryRoot).not.toContainText(viLeak);
       }
 
-      // Jump to Q22 (VI, 4 hints: ['start', 'start', 'middle', 'end']) -> strict Vietnamese rendering
+      // Jump to Q22 (VI, 4 hints: ['start', 'middle', 'middle', 'middle'] per 449ff97 max-1-start/end matrix) -> strict Vietnamese rendering
       await page.getByRole('button', { name: 'Toggle learner map drawer' }).click();
       await page.getByTestId('rail-level-btn-22').click();
       await expect(page.getByTestId('footer-question-counter')).toHaveText('Q22/24');
       await expect(page.getByTestId('red-hint-placement-1')).toHaveText('Đầu câu');
-      await expect(page.getByTestId('red-hint-placement-2')).toHaveText('Đầu câu');
+      await expect(page.getByTestId('red-hint-placement-2')).toHaveText('Giữa câu');
       await expect(page.getByTestId('red-hint-placement-3')).toHaveText('Giữa câu');
-      await expect(page.getByTestId('red-hint-placement-4')).toHaveText('Cuối câu');
+      await expect(page.getByTestId('red-hint-placement-4')).toHaveText('Giữa câu');
 
       await expect(secondaryRoot).toHaveAttribute('data-prompt-language', 'vi', {
         timeout: 10_000,
@@ -1896,9 +1943,9 @@ test.describe('Chunks Test System (Green / Red / Blue), Permissions & Narration 
       await expect(secondaryRoot).toContainText('4 Gợi ý');
       await expect(studentPage.getByTestId('secondary-hint-detail-2')).toHaveText('Động từ');
       await expect(studentPage.getByTestId('secondary-hint-placement-1')).toHaveText('Đầu câu');
-      await expect(studentPage.getByTestId('secondary-hint-placement-2')).toHaveText('Đầu câu');
+      await expect(studentPage.getByTestId('secondary-hint-placement-2')).toHaveText('Giữa câu');
       await expect(studentPage.getByTestId('secondary-hint-placement-3')).toHaveText('Giữa câu');
-      await expect(studentPage.getByTestId('secondary-hint-placement-4')).toHaveText('Cuối câu');
+      await expect(studentPage.getByTestId('secondary-hint-placement-4')).toHaveText('Giữa câu');
 
       // Zero English UI labels or translations on Vietnamese student screen
       for (const enLeak of [
@@ -1932,5 +1979,400 @@ test.describe('Chunks Test System (Green / Red / Blue), Permissions & Narration 
     }
 
     await discardSessionViaSummary(page);
+  });
+
+  test('8. M5 R1 & R2: Card cleanup selectors intact, Test Results gated on 0 assigned modules (mobile & desktop), restored on >=1 module, and Admin retains access', async ({
+    page,
+  }) => {
+    const state = createMockDbState({
+      usePersistedPackages: false,
+      defaultTeacherPermissions: {
+        green_test: false,
+        red_test: false,
+        blue_test: false,
+      },
+    });
+    await installMockSupabaseRoutes(page, state);
+
+    // R1: LoginScreen shows Supabase pill
+    await page.goto('/');
+    await expect(page.locator('#login-username')).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByText('Supabase', { exact: true })).toBeVisible();
+
+    // Admin logs in -> R1 Staff Directory preserves Current session & cell.nth(4) student count at 390x844 and 1280x800
+    await loginAs(page, 'admin', 'AdminPass123!');
+    const adminRow = getAccountRow(page, 'admin');
+    await expect(adminRow).toBeVisible();
+    await expect(adminRow.getByText('Current session', { exact: true })).toBeVisible();
+    const seededTeacherRow = getAccountRow(page, 'teacher.seeded');
+    await expect(seededTeacherRow).toBeVisible();
+    await expect(seededTeacherRow.getByRole('cell').nth(4)).toHaveText('2');
+    await assertNoHorizontalOverflow(page);
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await expect(seededTeacherRow.getByRole('cell').nth(4)).toHaveText('2');
+    await assertNoHorizontalOverflow(page);
+
+    // R2: Admin retains Test Results access in Teacher workspace
+    await page.getByRole('banner').getByRole('button', { name: 'Teacher', exact: true }).click();
+    const desktopTeacherNav = page.getByRole('navigation', { name: 'Teacher navigation' });
+    await expect(desktopTeacherNav.getByRole('button', { name: /Test Results/i })).toBeVisible();
+    await desktopTeacherNav.getByRole('button', { name: /Test Results/i }).click();
+    await expect(page.getByRole('heading', { name: /^Test Results/i })).toBeVisible();
+    await expect(page.getByTestId('results-access-denied')).toHaveCount(0);
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await signOutCleanly(page);
+
+    // Teacher with 0 assigned modules: NO Test Results nav (mobile & desktop), NO Results button on student card, /teacher/results blocked
+    await loginAs(page, 'teacher.seeded', 'TeachPass123!');
+    const mobileNav = page.getByRole('navigation', { name: 'Mobile section navigation' });
+    await expect(mobileNav).toBeVisible();
+    await expect(mobileNav.getByRole('button', { name: /Test Results/i })).toHaveCount(0);
+
+    const aliceCard = getStudentCard(page, 'Alice Chen');
+    await expect(aliceCard).toBeVisible();
+    await expect(aliceCard.getByRole('button', { name: 'Results', exact: true })).toHaveCount(0);
+    await expect(aliceCard.getByRole('button', { name: 'Analysis', exact: true })).toBeVisible();
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await expect(desktopTeacherNav.getByRole('button', { name: /Test Results/i })).toHaveCount(0);
+    await assertNoHorizontalOverflow(page);
+
+    // Direct route /teacher/results renders results-access-denied and NEVER TestResultsView
+    await page.goto('/teacher/results');
+    const resultsDenied = page.getByTestId('results-access-denied');
+    await expect(resultsDenied).toBeVisible({ timeout: 15_000 });
+    await expect(resultsDenied).toContainText('Access Denied');
+    await expect(page.getByRole('heading', { name: /^Test Results/i })).toHaveCount(0);
+    await resultsDenied.getByRole('button', { name: 'Back to My Students' }).click();
+    await expect(page.getByRole('heading', { name: 'My Students' })).toBeVisible();
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await signOutCleanly(page);
+
+    // Admin enables 1 module (red_test) -> Teacher regains Test Results nav, student Results button, and /teacher/results access
+    await loginAs(page, 'admin', 'AdminPass123!');
+    const toggleRedBtn = getAccountRow(page, 'teacher.seeded').getByRole('button', {
+      name: 'Toggle Red for teacher.seeded',
+    });
+    await toggleRedBtn.click();
+    await expect(toggleRedBtn).toHaveAttribute('aria-pressed', 'true');
+
+    await signOutCleanly(page);
+    await loginAs(page, 'teacher.seeded', 'TeachPass123!');
+    await expect(mobileNav.getByRole('button', { name: /Test Results/i })).toBeVisible();
+    await expect(
+      getStudentCard(page, 'Alice Chen').getByRole('button', { name: 'Results', exact: true })
+    ).toBeVisible();
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await expect(desktopTeacherNav.getByRole('button', { name: /Test Results/i })).toBeVisible();
+    await page.goto('/teacher/results');
+    await expect(page.getByTestId('results-access-denied')).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: /^Test Results/i })).toBeVisible();
+
+    // R1: SessionLauncher compact spec strip preserves Level 10 '4 hints' text without overflow
+    await desktopTeacherNav.getByRole('button', { name: 'Live Session' }).click();
+    await page.getByRole('group', { name: 'Session mode selector' }).getByRole('button', { name: 'Red Test' }).click();
+    await page.locator('#test-level-select').selectOption('10');
+    await expect(page.getByText('4 hints')).toBeVisible();
+    await assertNoHorizontalOverflow(page);
+  });
+
+  test('9. M5 R3 & R4: SVG-first rail, Part I/II audio intros, resize handle, transparent scrollbar, compact dark panel font scaling & Teacher/Student Red sync', async ({
+    browser,
+    page,
+  }) => {
+    const state = createMockDbState({
+      usePersistedPackages: false,
+      defaultTeacherPermissions: {
+        green_test: true,
+        red_test: true,
+        blue_test: true,
+      },
+    });
+    await installMockSupabaseRoutes(page, state);
+
+    await loginAs(page, 'teacher.seeded', 'TeachPass123!');
+    await switchMobileNavSection(page, 'Red Test');
+    await page.locator('#test-level-select').selectOption('10');
+    await expect(page.getByText('4 hints')).toBeVisible();
+    await page.getByRole('button', { name: 'Start Red Test' }).click();
+
+    const runnerPanel = page.getByTestId('test-runner-panel');
+    await runnerPanel.getByRole('button', { name: 'Start Test' }).click();
+    await expect(runnerPanel).toHaveAttribute('data-test-phase', 'active', { timeout: 10_000 });
+
+    // R3 Mobile (390x844): Drawer SVG-first controls, transparent scrollbar, Part I & Part II Audio Intros
+    await page.getByRole('button', { name: 'Toggle learner map drawer' }).click();
+    const drawer = page.getByTestId('mobile-learner-drawer');
+    await expect(drawer).toBeVisible();
+
+    const drawerScrollbarColor = await drawer.locator('.rail-scrollbar').evaluate((el) => {
+      return window.getComputedStyle(el).scrollbarColor;
+    });
+    expect(['rgba(0, 0, 0, 0) rgba(0, 0, 0, 0)', 'transparent transparent']).toContain(
+      drawerScrollbarColor
+    );
+
+    const part1Btn = drawer.getByTestId('audio-intro-part-1');
+    const part2Btn = drawer.getByTestId('audio-intro-part-2');
+    await expect(part1Btn).toBeEnabled();
+    await expect(part2Btn).toBeEnabled();
+    await part1Btn.click();
+    await expect(part1Btn).toHaveAttribute('aria-pressed', 'true');
+    await expect(drawer.getByTestId('dim-intro-caption')).toContainText('Part I');
+    await expect(drawer.getByTestId('dim-intro-caption')).toContainText('1–12');
+
+    await part2Btn.click();
+    await expect(part2Btn).toHaveAttribute('aria-pressed', 'true');
+    await expect(part1Btn).toHaveAttribute('aria-pressed', 'false');
+    await expect(drawer.getByTestId('dim-intro-caption')).toContainText('Part II');
+    await expect(drawer.getByTestId('dim-intro-caption')).toContainText('13–24');
+
+    // Off mode disables Part I/II and clears caption
+    await drawer.getByTestId('dim-intro-mode-off').click();
+    await expect(part1Btn).toBeDisabled();
+    await expect(part2Btn).toBeDisabled();
+    await expect(drawer.getByTestId('dim-intro-caption')).toHaveCount(0);
+    await drawer.getByTestId('dim-intro-mode-manual').click();
+    await page.getByRole('button', { name: 'Close learner rail' }).click();
+
+    // R4 Mobile (390x844): Compact dark panel font-size toggle cycles sm/md/lg without clipping/overflow
+    await expect(runnerPanel).toHaveAttribute('data-font-scale', 'md');
+    const fontToggle = runnerPanel.getByTestId('prompt-font-size-toggle');
+    await expect(fontToggle).toBeVisible();
+    await fontToggle.click();
+    await expect(runnerPanel).toHaveAttribute('data-font-scale', 'lg');
+    await assertLiveBoardFitsViewport(page);
+    await assertNoHorizontalOverflow(page);
+    await fontToggle.click();
+    await expect(runnerPanel).toHaveAttribute('data-font-scale', 'sm');
+    await assertLiveBoardFitsViewport(page);
+    await fontToggle.click();
+    await expect(runnerPanel).toHaveAttribute('data-font-scale', 'md');
+
+    // R3 Desktop (1280x800): Resize handle w-1.5 cursor-col-resize drags & keyboard/dblclick resizes + transparent scrollbar
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const desktopRail = page.getByTestId('desktop-learner-rail');
+    await expect(desktopRail).toBeVisible();
+
+    const desktopScrollbarColor = await desktopRail.locator('.rail-scrollbar').evaluate((el) => {
+      return window.getComputedStyle(el).scrollbarColor;
+    });
+    expect(['rgba(0, 0, 0, 0) rgba(0, 0, 0, 0)', 'transparent transparent']).toContain(
+      desktopScrollbarColor
+    );
+
+    const resizeHandle = desktopRail.locator('[role="separator"][aria-label="Resize left rail"]');
+    await expect(resizeHandle).toBeVisible();
+    await expect(resizeHandle).toHaveClass(/w-1\.5/);
+    await expect(resizeHandle).toHaveClass(/cursor-col-resize/);
+
+    const initialRailBox = await desktopRail.boundingBox();
+    const handleBox = await resizeHandle.boundingBox();
+    expect(initialRailBox).not.toBeNull();
+    expect(handleBox).not.toBeNull();
+
+    await page.mouse.move(handleBox!.x + handleBox!.width / 2, handleBox!.y + handleBox!.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(handleBox!.x + 60, handleBox!.y + handleBox!.height / 2, { steps: 5 });
+    await page.mouse.up();
+
+    const resizedRailBox = await desktopRail.boundingBox();
+    expect(resizedRailBox).not.toBeNull();
+    expect(resizedRailBox!.width).toBeGreaterThan(initialRailBox!.width + 30);
+
+    // Double-click resets rail width to 248px; keyboard ArrowRight increases by 12px
+    await resizeHandle.dblclick();
+    const resetRailBox = await desktopRail.boundingBox();
+    expect(Math.round(resetRailBox!.width)).toBe(248);
+
+    await resizeHandle.focus();
+    await page.keyboard.press('ArrowRight');
+    const keyResizedBox = await desktopRail.boundingBox();
+    expect(Math.round(keyResizedBox!.width)).toBe(260);
+
+    await assertLiveBoardFitsViewport(page);
+    await assertNoHorizontalOverflow(page);
+
+    // R4 Side-by-side Teacher vs Student RedSentenceLine DOM parity check
+    const teacherLine = runnerPanel.getByTestId('red-sentence-line');
+    await expect(teacherLine).toHaveAttribute('data-variant', 'teacher');
+    for (const zone of ['start', 'middle', 'end']) {
+      await expect(teacherLine.getByTestId(`red-zone-${zone}`)).toBeVisible();
+    }
+    await expect(runnerPanel.getByTestId('red-pause-indicator')).toBeVisible();
+    await expect(runnerPanel.getByTestId('footer-red-share')).toBeVisible();
+    await expect(runnerPanel.getByTestId('test-speed-button')).toBeVisible();
+    await expect(runnerPanel.getByRole('button', { name: 'Play Item' })).toBeVisible();
+
+    const shareHref = await runnerPanel
+      .getByTestId('footer-red-share')
+      .getByRole('link', { name: 'Open Student Hint Screen' })
+      .getAttribute('href');
+    expect(shareHref).toMatch(/\/shared\/red\/.+\?token=.+/);
+
+    const studentContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    await installMockSupabaseRoutes(studentContext, state);
+    const studentPage = await studentContext.newPage();
+
+    try {
+      await studentPage.goto(shareHref!);
+      const secondaryRoot = studentPage.getByTestId('red-secondary-screen');
+      await expect(secondaryRoot).toHaveAttribute('data-sync-status', 'active', { timeout: 15_000 });
+
+      const studentLine = secondaryRoot.getByTestId('red-sentence-line');
+      await expect(studentLine).toHaveAttribute('data-variant', 'student');
+      for (const zone of ['start', 'middle', 'end']) {
+        await expect(studentLine.getByTestId(`red-zone-${zone}`)).toBeVisible();
+      }
+
+      // Verify all 4 slots match text, placement, and POS detail between Teacher and Student
+      for (const slot of [1, 2, 3, 4]) {
+        const teacherHint = teacherLine.getByTestId(`red-hint-${slot}`);
+        const studentHint = studentLine.getByTestId(`secondary-hint-${slot}`);
+        const tPlacement = await teacherHint.getAttribute('data-placement');
+        const sPlacement = await studentHint.getAttribute('data-placement');
+        expect(sPlacement).toBe(tPlacement);
+
+        const tLabel = await teacherLine.getByTestId(`red-hint-placement-${slot}`).innerText();
+        const sLabel = await studentLine.getByTestId(`secondary-hint-placement-${slot}`).innerText();
+        expect(sLabel).toBe(tLabel);
+      }
+
+      await expect(studentLine.getByTestId('secondary-hint-detail-2')).toHaveText(
+        await teacherLine.getByTestId('red-hint-detail-2').innerText()
+      );
+
+      // Student view never exposes translations, scores, or teacher controls
+      await expect(secondaryRoot).not.toContainText('Trải nghiệm');
+      await expect(secondaryRoot.getByTestId('red-pause-indicator')).toHaveCount(0);
+      await expect(secondaryRoot.getByTestId('test-speed-button')).toHaveCount(0);
+      await assertNoHorizontalOverflow(studentPage);
+    } finally {
+      await studentContext.close();
+    }
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await discardSessionViaSummary(page);
+  });
+
+  test('10. M5 R5: Narration & Tests tab overhaul — direct cue TTS generation, audio playback, item TTS/edit with Green->Blue mirroring, and clean tab layout at 390x844 & 1280x800', async ({
+    page,
+  }) => {
+    const state = createMockDbState({ usePersistedPackages: true });
+    await installMockSupabaseRoutes(page, state);
+
+    await loginAs(page, 'admin', 'AdminPass123!');
+    await switchMobileNavSection(page, 'Narration & Tests');
+    await expect(page.getByRole('heading', { name: 'Tests & Narration Manager' })).toBeVisible();
+
+    const sectionTabs = page.getByRole('tablist', { name: 'Test management sections' });
+
+    // 1. Switch tabs cleanly at 390x844 and 1280x800 with zero horizontal overflow & no overlapping tab buttons
+    for (const vp of [
+      { width: 390, height: 844 },
+      { width: 1280, height: 800 },
+    ]) {
+      await page.setViewportSize(vp);
+      const tabBoxes = await sectionTabs.getByRole('tab').evaluateAll((els) =>
+        els.map((el) => {
+          const r = el.getBoundingClientRect();
+          return { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+        })
+      );
+      for (let i = 0; i < tabBoxes.length; i += 1) {
+        for (let j = i + 1; j < tabBoxes.length; j += 1) {
+          const a = tabBoxes[i];
+          const b = tabBoxes[j];
+          const overlaps =
+            a.left < b.right - 1 &&
+            a.right > b.left + 1 &&
+            a.top < b.bottom - 1 &&
+            a.bottom > b.top + 1;
+          expect(overlaps).toBe(false);
+        }
+      }
+
+      for (const tabName of ['Content', 'Audio', 'Rules', 'Permissions'] as const) {
+        await sectionTabs.getByRole('tab', { name: new RegExp(`^${tabName}`, 'i') }).click();
+        await assertNoHorizontalOverflow(page);
+      }
+    }
+
+    // 2. Audio tab: direct TTS generation clears STALE and enables Preview Audio (EN/VI)
+    await sectionTabs.getByRole('tab', { name: /^Audio/i }).click();
+    await expect(page.getByTestId('admin-audio-tab')).toBeVisible();
+
+    await page.locator('#narration-text-en').fill('Fresh English intro via TTS.');
+    await page.locator('#narration-text-vi').fill('Lời chào tiếng Việt mới qua TTS.');
+    await expect(page.getByText('STALE', { exact: true }).first()).toBeVisible();
+
+    await page.getByTestId('generate-tts-en').click();
+    const previewEnBtn = page.getByRole('button', { name: 'Preview Audio (EN)' });
+    await expect(previewEnBtn).toBeVisible({ timeout: 15_000 });
+
+    await page.getByTestId('generate-tts-vi').click();
+    const previewViBtn = page.getByRole('button', { name: 'Preview Audio (VI)' });
+    await expect(previewViBtn).toBeVisible({ timeout: 15_000 });
+
+    // Both EN and VI generated -> STALE cleared completely
+    await expect(page.getByText('STALE', { exact: true })).toHaveCount(0);
+    await previewEnBtn.click();
+    await previewViBtn.click();
+    await expect(page.getByRole('alert')).toHaveCount(0);
+
+    // Inline Play EN/VI buttons appear in Configured Package Rules
+    const rulesSection = page.locator('section', {
+      has: page.getByRole('heading', { name: 'Configured Package Rules' }),
+    });
+    await expect(rulesSection.getByRole('button', { name: /Play EN audio for Test Intro/i })).toBeVisible();
+    await expect(rulesSection.getByRole('button', { name: /Play VI audio for Test Intro/i })).toBeVisible();
+
+    // 3. Content tab: direct item Speak/Play, Generate TTS, inline Edit -> Save, and Green->Blue mirroring
+    await sectionTabs.getByRole('tab', { name: /^Content/i }).click();
+    const contentTab = page.getByTestId('admin-content-tab');
+    await expect(contentTab).toBeVisible();
+
+    // Expand Level 1 in grouped view (if collapsed)
+    const expandAllBtn = contentTab.getByRole('button', { name: 'Expand all' });
+    if (await expandAllBtn.isVisible().catch(() => false)) {
+      await expandAllBtn.click();
+    }
+
+    const playGreenBtn = contentTab.getByTestId('play-item-S1-GRN-01');
+    await expect(playGreenBtn).toBeVisible({ timeout: 15_000 });
+    await expect(playGreenBtn).toContainText('Speak');
+
+    // Generate TTS for S1-GRN-01 -> switches play button to Play
+    await contentTab.getByTestId('generate-item-tts-S1-GRN-01').click();
+    await expect(playGreenBtn).toContainText('Play', { timeout: 15_000 });
+
+    // Inline Edit S1-GRN-01 -> Save
+    await contentTab.getByTestId('edit-item-S1-GRN-01').click();
+    const editForm = contentTab.getByTestId('edit-form-S1-GRN-01');
+    await expect(editForm).toBeVisible();
+    await editForm.getByLabel('English Sentence (EN)').fill('She remained calm and focused at work.');
+    await editForm.getByLabel('Vietnamese Sentence (VI)').fill('Cô ấy vẫn bình tĩnh và tập trung.');
+    await contentTab.getByTestId('save-item-S1-GRN-01').click();
+    await expect(editForm).toHaveCount(0, { timeout: 15_000 });
+    await expect(contentTab).toContainText('She remained calm and focused at work.');
+
+    // Switch to Blue Test -> S1-BLU-01 mirrors both audio (Play) and edited sentence, and Generate TTS is disabled
+    await contentTab
+      .getByRole('group', { name: 'Content filter test module' })
+      .getByRole('button', { name: 'Blue Test' })
+      .click();
+    if (await expandAllBtn.isVisible().catch(() => false)) {
+      await expandAllBtn.click();
+    }
+    const blueGenBtn = contentTab.getByTestId('generate-item-tts-S1-BLU-01');
+    await expect(blueGenBtn).toBeDisabled();
+    await expect(blueGenBtn).toContainText('Mirrors S1-GRN-01');
+    await expect(contentTab.getByTestId('play-item-S1-BLU-01')).toContainText('Play');
+    await expect(contentTab).toContainText('She remained calm and focused at work.');
+    await assertNoHorizontalOverflow(page);
   });
 });

@@ -959,9 +959,6 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                       <h2 className="font-display text-sm font-semibold text-slate-900">
                         Spectrum Donut
                       </h2>
-                      <span className="text-[11px] text-slate-400">
-                        Step share
-                      </span>
                     </div>
 
                     <div className="relative h-52 w-full p-2 min-w-0">

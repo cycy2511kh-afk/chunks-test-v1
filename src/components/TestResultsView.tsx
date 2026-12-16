@@ -612,16 +612,11 @@ export const TestResultsView: React.FC<TestResultsViewProps> = ({
                               {spec.handFlowName}
                             </div>
 
-                            <div className="flex items-center justify-between gap-1 font-mono text-[10px] text-slate-500">
-                              <span>
-                                {spec.cvrOhm}Ω · {spec.cciA}A
-                              </span>
-                              {depth !== null && (
-                                <span className="font-semibold text-slate-700">
-                                  n={depth}
-                                </span>
-                              )}
-                            </div>
+                            {depth !== null && (
+                              <div className="font-mono text-[10px] font-semibold text-slate-700">
+                                n={depth}
+                              </div>
+                            )}
 
                             {steps.length > 0 && (
                               <div className="flex flex-wrap items-center gap-1 pt-0.5">

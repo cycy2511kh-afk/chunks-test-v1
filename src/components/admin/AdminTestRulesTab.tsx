@@ -7,7 +7,6 @@ import {
   BLUE_SPEED_PRESETS,
   TEST_LEVELS_24,
 } from '../../lib/test-catalog-preview';
-import { DEFAULT_NARRATION_TEMPLATES } from '../../lib/narration-resolver';
 
 const RED_HINT_MAPPING: Array<{
   cvr: 1 | 3 | 5 | 7;
@@ -56,17 +55,10 @@ export const AdminTestRulesTab: React.FC = () => {
     <div className="space-y-4" data-testid="admin-rules-tab">
       {/* 24-Level Matrix Table */}
       <section className="rounded-xl border border-slate-200/80 bg-white shadow-sm overflow-hidden">
-        <div className="min-h-10 px-4 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="font-display text-sm font-semibold text-slate-900">
-              24-Level Test Matrix (Modes 1–8 · 0D–7D)
-            </h2>
-            <p className="text-[11px] text-slate-500">
-              Canonical level parameters: Mode, Level, CCI (A), CVR (Ω),
-              Dimension, Hand Flow Name, Flow Type, Prompt Language, Red Hints,
-              and Blue Speed bounds
-            </p>
-          </div>
+        <div className="min-h-10 px-4 py-2.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-display text-sm font-semibold text-slate-900">
+            24-Level Test Matrix (Modes 1–8 · 0D–7D)
+          </h2>
           <span className="font-mono text-xs text-slate-500 tabular-nums">
             {filteredLevels.length} / {TEST_LEVELS_24.length} levels
           </span>
@@ -268,10 +260,6 @@ export const AdminTestRulesTab: React.FC = () => {
             </h3>
           </div>
           <div className="p-4 space-y-3 text-xs text-slate-600 flex-1">
-            <p>
-              Red Test hint count scales directly with level{' '}
-              <strong className="text-slate-900">CVR (Ω)</strong>:
-            </p>
             <div className="space-y-1.5">
               {RED_HINT_MAPPING.map((row) => (
                 <div
@@ -348,12 +336,8 @@ export const AdminTestRulesTab: React.FC = () => {
               </div>
             </div>
 
-            <div className="space-y-1.5">
-              <div className="text-[11px] font-semibold text-slate-700">
-                6 Live Playback Presets
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {BLUE_SPEED_PRESETS.map((rate) => {
+            <div className="flex flex-wrap gap-1.5">
+              {BLUE_SPEED_PRESETS.map((rate) => {
                   const isDefault = rate === BLUE_SPEED_DEFAULT;
                   const isMax = rate === BLUE_SPEED_MAX;
                   return (
@@ -381,7 +365,6 @@ export const AdminTestRulesTab: React.FC = () => {
                     </span>
                   );
                 })}
-              </div>
             </div>
 
             <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 p-2.5 text-[11px] space-y-1">
@@ -454,12 +437,6 @@ export const AdminTestRulesTab: React.FC = () => {
                 <strong>Staleness check:</strong> <code>tts</code> compares text
                 SHA-256 against audio asset SHA-256;{' '}
                 <code>custom_upload</code> always bypasses staleness.
-              </li>
-              <li>
-                <strong>Default Intro (EN):</strong>{' '}
-                <span className="italic text-slate-500">
-                  &ldquo;{DEFAULT_NARRATION_TEMPLATES.test_intro.en}&rdquo;
-                </span>
               </li>
             </ul>
           </div>

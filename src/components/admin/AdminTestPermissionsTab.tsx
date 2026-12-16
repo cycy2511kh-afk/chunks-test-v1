@@ -196,19 +196,29 @@ export const AdminTestPermissionsTab: React.FC = () => {
         </div>
       )}
 
-      {/* Header + Summary Counters */}
+      {/* Header + Inline Counts */}
       <section className="rounded-xl border border-slate-200/80 bg-white shadow-sm overflow-hidden">
-        <div className="min-h-10 px-4 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <ShieldCheck className="w-4 h-4 text-red-700 shrink-0" />
-            <div>
+        <div className="min-h-10 px-4 py-2.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-red-700 shrink-0" />
               <h2 className="font-display text-sm font-semibold text-slate-900">
-                Teacher Test Permissions (Phân quyền Teacher)
+                Teacher Test Permissions
               </h2>
-              <p className="text-[11px] text-slate-500">
-                Grant or revoke access to Green, Red, and Blue tests per teacher
-                account
-              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] tabular-nums">
+              <span className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-slate-700">
+                Enabled {summary.anyEnabledCount}/{summary.totalTeachers}
+              </span>
+              <span className="rounded-md border border-emerald-200 bg-emerald-50/70 px-2 py-0.5 text-emerald-800">
+                Green {summary.greenCount}/{summary.totalTeachers}
+              </span>
+              <span className="rounded-md border border-red-200 bg-red-50/70 px-2 py-0.5 text-red-800">
+                Red {summary.redCount}/{summary.totalTeachers}
+              </span>
+              <span className="rounded-md border border-sky-200 bg-sky-50/70 px-2 py-0.5 text-sky-800">
+                Blue {summary.blueCount}/{summary.totalTeachers}
+              </span>
             </div>
           </div>
 
@@ -223,42 +233,6 @@ export const AdminTestPermissionsTab: React.FC = () => {
             />
             <span>Refresh</span>
           </button>
-        </div>
-
-        {/* KPI Counters */}
-        <div className="p-4 grid grid-cols-2 sm:grid-cols-4 gap-2.5 border-b border-slate-100 bg-slate-50/50">
-          <div className="rounded-lg border border-slate-200/80 bg-white px-3 py-2">
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-              Teachers Enabled
-            </div>
-            <div className="font-mono text-sm font-bold text-slate-900 tabular-nums mt-0.5">
-              {summary.anyEnabledCount} / {summary.totalTeachers}
-            </div>
-          </div>
-          <div className="rounded-lg border border-emerald-200/80 bg-emerald-50/40 px-3 py-2">
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-emerald-700">
-              Green Test
-            </div>
-            <div className="font-mono text-sm font-bold text-emerald-900 tabular-nums mt-0.5">
-              {summary.greenCount} / {summary.totalTeachers}
-            </div>
-          </div>
-          <div className="rounded-lg border border-red-200/80 bg-red-50/40 px-3 py-2">
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-red-700">
-              Red Test
-            </div>
-            <div className="font-mono text-sm font-bold text-red-900 tabular-nums mt-0.5">
-              {summary.redCount} / {summary.totalTeachers}
-            </div>
-          </div>
-          <div className="rounded-lg border border-sky-200/80 bg-sky-50/40 px-3 py-2">
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-sky-700">
-              Blue Test
-            </div>
-            <div className="font-mono text-sm font-bold text-sky-900 tabular-nums mt-0.5">
-              {summary.blueCount} / {summary.totalTeachers}
-            </div>
-          </div>
         </div>
 
         {/* Search + Role Filter + Alerts */}
@@ -477,9 +451,8 @@ export const AdminTestPermissionsTab: React.FC = () => {
 
                       <td className="px-4 py-3 text-right whitespace-nowrap">
                         {isAdmin ? (
-                          <span className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-red-50 px-2 py-0.5 text-[11px] font-semibold text-red-800">
-                            <Shield className="w-3 h-3" />
-                            <span>Full Access (Locked)</span>
+                          <span className="font-mono text-[11px] text-slate-400">
+                            —
                           </span>
                         ) : (
                           <div className="inline-flex items-center justify-end gap-1.5">

@@ -962,9 +962,6 @@ export const AnalysisChartsPanel: React.FC<AnalysisChartsPanelProps> = ({
                   <h2 className="font-display text-sm font-semibold text-slate-900 truncate">
                     Question Record Tube Chart
                   </h2>
-                  <p className="text-[11px] text-slate-500 truncate">
-                    Primary step at bottom, probe steps stacked upwards
-                  </p>
                 </div>
               </div>
               {renderChartActions('tube')}
@@ -1049,9 +1046,6 @@ export const AnalysisChartsPanel: React.FC<AnalysisChartsPanelProps> = ({
                   <h2 className="font-display text-sm font-semibold text-slate-900 truncate">
                     7-Color Record Mix by Session
                   </h2>
-                  <p className="text-[11px] text-slate-500 truncate">
-                    Stacked N_total steps across the 7 spectrum colors
-                  </p>
                 </div>
               </div>
               {renderChartActions('mix')}
@@ -1169,9 +1163,6 @@ export const AnalysisChartsPanel: React.FC<AnalysisChartsPanelProps> = ({
                   <h2 className="font-display text-sm font-semibold text-slate-900 truncate">
                     %c by Session
                   </h2>
-                  <p className="text-[11px] text-slate-500 truncate">
-                    Track %c (Avg %x), RFC (%), Chunks &amp; Probe Depth across sessions or question groups
-                  </p>
                 </div>
               </div>
               {renderChartActions('sessionPercentC')}
@@ -1659,9 +1650,6 @@ export const AnalysisChartsPanel: React.FC<AnalysisChartsPanelProps> = ({
                   <h2 className="font-display text-sm font-semibold text-slate-900 truncate">
                     Result Color Distribution
                   </h2>
-                  <p className="text-[11px] text-slate-500 truncate">
-                    Distribution of filtered steps across the 7-color spectrum
-                  </p>
                 </div>
               </div>
               {renderChartActions('distribution')}

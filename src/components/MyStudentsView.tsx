@@ -219,11 +219,6 @@ export const MyStudentsView: React.FC<MyStudentsViewProps> = ({
             <h2 className="font-display text-sm font-semibold text-slate-900">
               Add Student
             </h2>
-            <span className="text-[11px] text-slate-400">
-              {isAdmin
-                ? 'Adds to your own account'
-                : 'Private to your teacher account'}
-            </span>
           </div>
           <form
             onSubmit={handleAdd}
@@ -267,9 +262,6 @@ export const MyStudentsView: React.FC<MyStudentsViewProps> = ({
             <h2 className="font-display text-sm font-semibold text-slate-900">
               Student Roster
             </h2>
-            <span className="text-[11px] text-slate-400">
-              Score Live or inspect full Analysis
-            </span>
           </div>
 
           {students.length === 0 ? (

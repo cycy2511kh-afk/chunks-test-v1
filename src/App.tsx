@@ -29,7 +29,11 @@ import {
   isTestResultSession,
   partitionSessionsByScope,
 } from './lib/session-scope';
-import { clampAudioRate, hasModuleAccess } from './lib/test-catalog-preview';
+import {
+  clampAudioRate,
+  hasAnyTestModuleAccess,
+  hasModuleAccess,
+} from './lib/test-catalog-preview';
 import { generateRedShareToken } from './lib/red-sync';
 import { LoginScreen } from './components/LoginScreen';
 import { Topbar } from './components/Topbar';
@@ -372,10 +376,17 @@ export default function App() {
     setTeacherView(initialRoute.teacherView);
     setSelectedTeacherId('all');
     if (initialRoute.teacherView === 'results') {
-      setResultsStudentId(validStudentId);
-      setResultsSessionId(validResultSessionId);
-      setResultsModuleFilter(initialRoute.moduleFilter ?? 'all');
-      setResultsSetFilter(initialRoute.setFilter ?? 'all');
+      if (hasAnyTestModuleAccess(user)) {
+        setResultsStudentId(validStudentId);
+        setResultsSessionId(validResultSessionId);
+        setResultsModuleFilter(initialRoute.moduleFilter ?? 'all');
+        setResultsSetFilter(initialRoute.setFilter ?? 'all');
+      } else {
+        setResultsStudentId('all');
+        setResultsSessionId('');
+        setResultsModuleFilter('all');
+        setResultsSetFilter('all');
+      }
       setAnalysisStudentId('all');
       setAnalysisTimeScope('all');
       setAnalysisSessionId('');
@@ -525,21 +536,28 @@ export default function App() {
         setActiveSession(null);
       }
       if (parsed.teacherView === 'results') {
-        const validStudent =
-          parsed.studentId && allStudents.some((s) => s.id === parsed.studentId)
-            ? parsed.studentId
-            : 'all';
-        const validSession =
-          parsed.sessionId &&
-          allSessions
-            .filter(isTestResultSession)
-            .some((s) => s.id === parsed.sessionId)
-            ? parsed.sessionId
-            : '';
-        setResultsStudentId(validStudent);
-        setResultsSessionId(validSession);
-        setResultsModuleFilter(parsed.moduleFilter ?? 'all');
-        setResultsSetFilter(parsed.setFilter ?? 'all');
+        if (hasAnyTestModuleAccess(currentUser)) {
+          const validStudent =
+            parsed.studentId && allStudents.some((s) => s.id === parsed.studentId)
+              ? parsed.studentId
+              : 'all';
+          const validSession =
+            parsed.sessionId &&
+            allSessions
+              .filter(isTestResultSession)
+              .some((s) => s.id === parsed.sessionId)
+              ? parsed.sessionId
+              : '';
+          setResultsStudentId(validStudent);
+          setResultsSessionId(validSession);
+          setResultsModuleFilter(parsed.moduleFilter ?? 'all');
+          setResultsSetFilter(parsed.setFilter ?? 'all');
+        } else {
+          setResultsStudentId('all');
+          setResultsSessionId('');
+          setResultsModuleFilter('all');
+          setResultsSetFilter('all');
+        }
       } else if (parsed.teacherView === 'analysis') {
         const validStudent =
           parsed.studentId && allStudents.some((s) => s.id === parsed.studentId)
@@ -991,6 +1009,7 @@ export default function App() {
 
   const handleOpenStudentResults = useCallback(
     (studentId: string) => {
+      if (!hasAnyTestModuleAccess(currentUser)) return;
       const student = allStudents.find((s) => s.id === studentId);
       if (currentUser?.role === 'admin' && student) {
         setSelectedTeacherId((prev) =>
@@ -1004,7 +1023,7 @@ export default function App() {
       setResultsSetFilter('all');
       setResultsSessionId('');
     },
-    [allStudents, currentUser?.role]
+    [allStudents, currentUser]
   );
 
   const handleUpdateActiveSession = useCallback(
@@ -1274,7 +1293,11 @@ export default function App() {
             onDeleteStudent={handleDeleteStudent}
             onScoreLiveStudent={handleScoreLiveSingleStudent}
             onOpenStudentAnalysis={handleOpenStudentAnalysis}
-            onOpenStudentResults={handleOpenStudentResults}
+            onOpenStudentResults={
+              hasAnyTestModuleAccess(currentUser)
+                ? handleOpenStudentResults
+                : undefined
+            }
           />
         ) : lockedModuleKey ? (
           hasModuleAccess(currentUser, lockedModuleKey) ? (
@@ -1326,38 +1349,67 @@ export default function App() {
             onStartTestSession={handleStartTestSession}
           />
         ) : teacherView === 'results' ? (
-          <TestResultsView
-            currentUserId={currentUser.id}
-            isAdmin={isAdmin}
-            teachers={filterableTeachers}
-            teacherStudentCounts={teacherStudentCounts}
-            selectedTeacherId={effectiveSelectedTeacherId}
-            onSelectTeacherId={handleSelectTeacherId}
-            students={visibleStudents}
-            sessions={testResultSessions}
-            selectedStudentId={resultsStudentId}
-            onSelectStudentId={setResultsStudentId}
-            selectedModuleFilter={resultsModuleFilter}
-            onChangeModuleFilter={setResultsModuleFilter}
-            selectedSetFilter={resultsSetFilter}
-            onChangeSetFilter={setResultsSetFilter}
-            selectedSessionId={resultsSessionId}
-            onSelectSessionId={setResultsSessionId}
-            onDeleteSession={handleDeleteSession}
-            onNavigateToTest={(moduleKey) =>
-              setTeacherView(
-                moduleKey === 'green_test'
-                  ? 'test_green'
-                  : moduleKey === 'red_test'
-                    ? 'test_red'
-                    : 'test_blue'
-              )
-            }
-            onNavigateToLive={() => setTeacherView('live')}
-            canAccessModule={(moduleKey) =>
-              hasModuleAccess(currentUser, moduleKey)
-            }
-          />
+          hasAnyTestModuleAccess(currentUser) ? (
+            <TestResultsView
+              currentUserId={currentUser.id}
+              isAdmin={isAdmin}
+              teachers={filterableTeachers}
+              teacherStudentCounts={teacherStudentCounts}
+              selectedTeacherId={effectiveSelectedTeacherId}
+              onSelectTeacherId={handleSelectTeacherId}
+              students={visibleStudents}
+              sessions={testResultSessions}
+              selectedStudentId={resultsStudentId}
+              onSelectStudentId={setResultsStudentId}
+              selectedModuleFilter={resultsModuleFilter}
+              onChangeModuleFilter={setResultsModuleFilter}
+              selectedSetFilter={resultsSetFilter}
+              onChangeSetFilter={setResultsSetFilter}
+              selectedSessionId={resultsSessionId}
+              onSelectSessionId={setResultsSessionId}
+              onDeleteSession={handleDeleteSession}
+              onNavigateToTest={(moduleKey) =>
+                setTeacherView(
+                  moduleKey === 'green_test'
+                    ? 'test_green'
+                    : moduleKey === 'red_test'
+                      ? 'test_red'
+                      : 'test_blue'
+                )
+              }
+              onNavigateToLive={() => setTeacherView('live')}
+              canAccessModule={(moduleKey) =>
+                hasModuleAccess(currentUser, moduleKey)
+              }
+            />
+          ) : (
+            <div className="flex-1 overflow-y-auto bg-slate-50 p-6 flex items-center justify-center">
+              <div
+                role="alert"
+                data-testid="results-access-denied"
+                className="w-full max-w-md rounded-2xl border border-red-200 bg-white p-6 shadow-sm text-center space-y-3"
+              >
+                <div className="h-11 w-11 rounded-2xl bg-red-50 border border-red-100 text-red-700 flex items-center justify-center mx-auto">
+                  <ShieldAlert className="w-5 h-5" />
+                </div>
+                <h1 className="font-display text-base font-bold text-slate-900">
+                  Access Denied · Test Results
+                </h1>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  You do not currently have any diagnostic test modules assigned
+                  to your account. Ask an administrator to enable at least one
+                  test module to view Test Results.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setTeacherView('students')}
+                  className="inline-flex items-center justify-center rounded-xl bg-red-700 hover:bg-red-800 px-4 py-2 text-xs font-semibold text-white transition-colors"
+                >
+                  Back to My Students
+                </button>
+              </div>
+            </div>
+          )
         ) : (
           <AnalysisView
             currentUserId={currentUser.id}

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   ArrowLeft,
+  AudioLines,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -10,17 +11,23 @@ import {
   ChevronUp,
   Copy,
   ExternalLink,
+  FastForward,
   Flag,
   Gauge,
+  Hand,
+  Hash,
   Keyboard,
   LayoutGrid,
   Loader2,
   Lock,
   Map as MapIcon,
+  Monitor,
+  Music,
   PanelLeftClose,
   PanelLeftOpen,
   Play,
   SlidersHorizontal,
+  Sparkles,
   Square,
   Volume2,
   VolumeX,
@@ -65,9 +72,12 @@ import {
   TEST_LEVELS_24,
 } from '../lib/test-catalog-preview';
 import {
+  AudioIntroPartKey,
   DimensionIntroPlaybackMode,
   getDimensionIntroSpec,
+  getPartIntroSpec,
   playDimensionIntroMockup,
+  playPartIntroAudio,
   stopDimensionIntroMockup,
 } from '../lib/dimension-intro-audio';
 import { createRedScreenShareUrl } from '../lib/red-sync';
@@ -270,6 +280,7 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
   const [desktopRailCollapsed, setDesktopRailCollapsed] = useState(false);
   const [mobileRailOpen, setMobileRailOpen] = useState(false);
   const [railWidth, setRailWidth] = useState(248);
+  const [isResizing, setIsResizing] = useState(false);
   const isResizingRef = useRef(false);
   const isMountedRef = useRef(true);
 
@@ -296,6 +307,8 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
   const [dimensionIntroMode, setDimensionIntroMode] =
     useState<DimensionIntroPlaybackMode>('auto');
   const [playingDimIntro, setPlayingDimIntro] = useState<string | null>(null);
+  const [playingPartIntro, setPlayingPartIntro] =
+    useState<AudioIntroPartKey | null>(null);
   const [activeDimCaption, setActiveDimCaption] = useState<string | null>(null);
   const [externalAbortSeq, setExternalAbortSeq] = useState(0);
 
@@ -370,6 +383,7 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
     if (dimensionIntroMode === 'off' || audioMuted) {
       stopDimensionIntroMockup();
       setPlayingDimIntro(null);
+      setPlayingPartIntro(null);
       if (dimensionIntroMode === 'off') {
         setActiveDimCaption(null);
       }
@@ -382,6 +396,7 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
       prevSessionIdRef.current = session.id;
       stopDimensionIntroMockup();
       setPlayingDimIntro(null);
+      setPlayingPartIntro(null);
       setActiveDimCaption(null);
       testPhaseRef.current = 'ready';
       setTestPhase('ready');
@@ -770,14 +785,21 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
       setRailWidth(nextWidth);
     };
     const handlePointerUp = () => {
-      isResizingRef.current = false;
+      if (isResizingRef.current) {
+        isResizingRef.current = false;
+        setIsResizing(false);
+      }
       document.body.style.cursor = '';
     };
     window.addEventListener('pointermove', handlePointerMove);
     window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
     return () => {
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
+      isResizingRef.current = false;
+      document.body.style.cursor = '';
     };
   }, []);
 
@@ -1001,10 +1023,22 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
     (targetType: NarrationTargetType) => {
       stopDimensionIntroMockup();
       setPlayingDimIntro(null);
+      setPlayingPartIntro(null);
       setManualCueTrigger((prev) => ({
         targetType,
         seq: (prev?.seq ?? 0) + 1,
       }));
+    },
+    []
+  );
+
+  const handleManualCueStatusChange = useCallback(
+    (status: { playing: NarrationTargetType | null; text: string | null }) => {
+      if (status.playing !== null) {
+        setPlayingDimIntro(null);
+        setPlayingPartIntro(null);
+      }
+      setManualCueStatus(status);
     },
     []
   );
@@ -1014,6 +1048,7 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
       if (signal.aborted) return;
       const spec = getDimensionIntroSpec(dimension);
       if (isMountedRef.current) {
+        setPlayingPartIntro(null);
         setPlayingDimIntro(dimension);
         setActiveDimCaption(spec.script);
       }
@@ -1031,12 +1066,17 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
       if (playingDimIntro === dimension) {
         stopDimensionIntroMockup();
         setPlayingDimIntro(null);
+        setPlayingPartIntro(null);
         setActiveDimCaption(null);
         return;
       }
 
-      // Abort any active TestRunner item/cue audio before playing manual dimension intro
+      // Abort any active TestRunner item/cue audio or Part Intro before playing manual dimension intro
       setExternalAbortSeq((seq) => seq + 1);
+      setPlayingPartIntro(null);
+      setManualCueStatus((prev) =>
+        prev.playing ? { playing: null, text: prev.text } : prev
+      );
       const spec = getDimensionIntroSpec(dimension);
       setPlayingDimIntro(dimension);
       setActiveDimCaption(spec.script);
@@ -1046,6 +1086,36 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
       }
     },
     [audioMuted, dimensionIntroMode, playingDimIntro]
+  );
+
+  const handlePartIntroClick = useCallback(
+    async (part: AudioIntroPartKey) => {
+      if (dimensionIntroMode === 'off') return;
+      if (playingPartIntro === part) {
+        stopDimensionIntroMockup();
+        setPlayingPartIntro(null);
+        setActiveDimCaption(null);
+        return;
+      }
+
+      stopDimensionIntroMockup();
+      setPlayingDimIntro(null);
+      setExternalAbortSeq((seq) => seq + 1);
+      setManualCueStatus((prev) =>
+        prev.playing ? { playing: null, text: prev.text } : prev
+      );
+
+      const spec = getPartIntroSpec(part);
+      setPlayingPartIntro(part);
+      setActiveDimCaption(
+        `${spec.title} (${spec.language.toUpperCase()} · ${spec.levelRange[0]}–${spec.levelRange[1]}) — ${spec.script}`
+      );
+      const outcome = await playPartIntroAudio(part, { audioMuted });
+      if (isMountedRef.current && outcome) {
+        setPlayingPartIntro((curr) => (curr === part ? null : curr));
+      }
+    },
+    [audioMuted, dimensionIntroMode, playingPartIntro]
   );
 
   const redShareUrl = useMemo(() => {
@@ -1372,7 +1442,7 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
   ]);
 
   const renderRailContent = (isDrawer: boolean) => (
-    <div className="flex-1 overflow-y-auto p-3 space-y-4">
+    <div className="flex-1 overflow-y-auto p-3 space-y-4 rail-scrollbar">
       {isDrawer && (
         <div className="flex items-center justify-between pb-2 border-b border-white/10">
           <span className="font-display text-xs font-semibold text-white">
@@ -1407,7 +1477,7 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
         return (
           <div
             data-testid="test-rail-setup"
-            className="space-y-2.5 pb-2.5 border-b border-white/10"
+            className="space-y-2 pb-2.5 border-b border-white/10"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Blue Test Playback Speed Slider */}
@@ -1419,9 +1489,11 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                 <div className="flex items-center justify-between gap-2">
                   <label
                     htmlFor="rail-blue-speed-slider"
-                    className="font-display text-[10px] font-semibold uppercase tracking-wider text-sky-200"
+                    title="Playback Speed"
+                    className="inline-flex items-center gap-1.5 text-sky-200"
                   >
-                    Playback Speed
+                    <Gauge className="w-3.5 h-3.5 text-sky-300" aria-hidden="true" />
+                    <span className="sr-only">Playback Speed</span>
                   </label>
                   <span
                     data-testid="blue-speed-value"
@@ -1462,10 +1534,11 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                 <div className="flex items-center justify-between gap-2">
                   <label
                     htmlFor="rail-green-red-speed-slider"
-                    className="inline-flex items-center gap-1 font-display text-[10px] font-semibold uppercase tracking-wider text-emerald-200"
+                    title="Playback Speed"
+                    className="inline-flex items-center gap-1.5 text-emerald-200"
                   >
-                    <Gauge className="w-3 h-3 text-emerald-300" />
-                    <span>Playback Speed</span>
+                    <Gauge className="w-3.5 h-3.5 text-emerald-300" aria-hidden="true" />
+                    <span className="sr-only">Playback Speed</span>
                   </label>
                   <span
                     data-testid="green-red-speed-value"
@@ -1498,7 +1571,7 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
               </div>
             )}
 
-            {/* Collapsible Audio & Narration Setup Panel */}
+            {/* Collapsible Audio & Narration Setup Panel (SVG-icon-first) */}
             <div
               data-testid="rail-audio-setup"
               className="rounded-2xl border border-white/10 bg-white/[0.03] overflow-hidden"
@@ -1506,163 +1579,168 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
               <button
                 type="button"
                 aria-expanded={railAudioOpen}
+                aria-label="Audio & Narration"
+                title="Audio & Narration"
                 onClick={() => setRailAudioOpen((v) => !v)}
                 className="w-full flex items-center justify-between gap-2 px-2.5 py-2 text-left hover:bg-white/[0.04] transition-colors"
               >
-                <span className="inline-flex items-center gap-1.5 font-display text-[11px] font-semibold uppercase tracking-wider text-slate-300">
-                  <SlidersHorizontal className="w-3 h-3 text-indigo-300" />
-                  <span>Audio &amp; Narration</span>
+                <span className="inline-flex items-center gap-1.5 text-slate-300">
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-indigo-300" aria-hidden="true" />
+                  <Volume2 className="w-3.5 h-3.5 text-slate-300" aria-hidden="true" />
+                  <span className="sr-only">Audio &amp; Narration</span>
                 </span>
                 {railAudioOpen ? (
-                  <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
+                  <ChevronUp className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
                 ) : (
-                  <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
                 )}
               </button>
 
               {railAudioOpen && (
-                <div className="px-2.5 pb-2.5 pt-1 space-y-2.5 border-t border-white/10">
-                  {/* Manual Narration Cues */}
-                  <div className="space-y-1">
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                      Narration Cues
-                    </div>
-                    <div className="grid grid-cols-3 gap-1">
-                      {(
-                        [
-                          { key: 'test_intro', label: 'Intro' },
-                          { key: 'session_intro', label: 'Session' },
-                          { key: 'test_endtro', label: 'Endtro' },
-                        ] as const
-                      ).map((cueBtn) => {
-                        const isPlaying =
-                          manualCueStatus.playing === cueBtn.key;
-                        return (
-                          <button
-                            key={cueBtn.key}
-                            type="button"
-                            onClick={() => handleTriggerManualCue(cueBtn.key)}
-                            className={`inline-flex items-center justify-center gap-1 rounded-lg border px-1.5 py-1 text-[10px] font-semibold transition-colors whitespace-nowrap ${
-                              isPlaying
-                                ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-100'
-                                : 'border-white/10 bg-white/5 text-slate-300 hover:text-white hover:bg-white/10'
-                            }`}
-                          >
-                            {isPlaying ? (
-                              <Loader2 className="w-2.5 h-2.5 animate-spin shrink-0" />
-                            ) : (
-                              <Play className="w-2.5 h-2.5 shrink-0 fill-current" />
-                            )}
-                            <span>{cueBtn.label}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                    {manualCueStatus.text && (
-                      <p className="text-[10px] text-slate-400 truncate">
-                        {manualCueStatus.text}
-                      </p>
-                    )}
+                <div className="px-2.5 pb-2.5 pt-1.5 space-y-2 border-t border-white/10">
+                  {/* Manual Narration Cues (SVG-icon-first) */}
+                  <div className="grid grid-cols-3 gap-1">
+                    {(
+                      [
+                        { key: 'test_intro', label: 'Intro', shortLabel: 'I' },
+                        { key: 'session_intro', label: 'Session', shortLabel: 'S' },
+                        { key: 'test_endtro', label: 'Endtro', shortLabel: 'E' },
+                      ] as const
+                    ).map((cueBtn) => {
+                      const isPlaying =
+                        manualCueStatus.playing === cueBtn.key;
+                      return (
+                        <button
+                          key={cueBtn.key}
+                          type="button"
+                          aria-label={cueBtn.label}
+                          title={cueBtn.label}
+                          onClick={() => handleTriggerManualCue(cueBtn.key)}
+                          className={`inline-flex items-center justify-center gap-1 rounded-lg border px-1.5 py-1.5 text-[10px] font-semibold transition-colors whitespace-nowrap ${
+                            isPlaying
+                              ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-100'
+                              : 'border-white/10 bg-white/5 text-slate-300 hover:text-white hover:bg-white/10'
+                          }`}
+                        >
+                          {isPlaying ? (
+                            <Loader2 className="w-3 h-3 animate-spin shrink-0" aria-hidden="true" />
+                          ) : (
+                            <Play className="w-3 h-3 shrink-0 fill-current" aria-hidden="true" />
+                          )}
+                          <span aria-hidden="true" className="font-mono text-[10px]">
+                            {cueBtn.shortLabel}
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
+                  {manualCueStatus.text && (
+                    <p className="text-[10px] text-slate-400 truncate">
+                      {manualCueStatus.text}
+                    </p>
+                  )}
 
-                  {/* Runner Option Toggles */}
-                  <div className="space-y-1">
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                      Runner Options
-                    </div>
-                    <div className="flex flex-wrap gap-1">
-                      <button
-                        type="button"
-                        aria-pressed={includeNumberPrefix}
-                        onClick={() =>
-                          handleToggleRunnerOption('includeNumberPrefix')
-                        }
-                        className={`rounded-lg border px-2 py-1 text-[10px] font-medium transition-colors whitespace-nowrap ${
-                          includeNumberPrefix
-                            ? 'border-indigo-400/40 bg-indigo-500/20 text-indigo-100'
-                            : 'border-white/10 bg-white/5 text-slate-400 hover:text-slate-200'
-                        }`}
-                      >
-                        # Prefix
-                      </button>
+                  {/* Runner Option Toggles (SVG-icon-first) */}
+                  <div className="grid grid-cols-3 gap-1">
+                    <button
+                      type="button"
+                      aria-label="# Prefix"
+                      title="# Prefix"
+                      aria-pressed={includeNumberPrefix}
+                      onClick={() =>
+                        handleToggleRunnerOption('includeNumberPrefix')
+                      }
+                      className={`inline-flex items-center justify-center rounded-lg border p-1.5 transition-colors ${
+                        includeNumberPrefix
+                          ? 'border-indigo-400/40 bg-indigo-500/20 text-indigo-100'
+                          : 'border-white/10 bg-white/5 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <Hash className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
 
-                      <button
-                        type="button"
-                        aria-pressed={playColorFeedback}
-                        onClick={() =>
-                          handleToggleRunnerOption('playColorFeedback')
-                        }
-                        className={`rounded-lg border px-2 py-1 text-[10px] font-medium transition-colors whitespace-nowrap ${
-                          playColorFeedback
-                            ? 'border-indigo-400/40 bg-indigo-500/20 text-indigo-100'
-                            : 'border-white/10 bg-white/5 text-slate-400 hover:text-slate-200'
-                        }`}
-                      >
-                        Color Sound
-                      </button>
+                    <button
+                      type="button"
+                      aria-label="Color Sound"
+                      title="Color Sound"
+                      aria-pressed={playColorFeedback}
+                      onClick={() =>
+                        handleToggleRunnerOption('playColorFeedback')
+                      }
+                      className={`inline-flex items-center justify-center rounded-lg border p-1.5 transition-colors ${
+                        playColorFeedback
+                          ? 'border-indigo-400/40 bg-indigo-500/20 text-indigo-100'
+                          : 'border-white/10 bg-white/5 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <Music className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
 
-                      <button
-                        type="button"
-                        aria-pressed={autoAdvance}
-                        onClick={() => handleToggleRunnerOption('autoAdvance')}
-                        className={`rounded-lg border px-2 py-1 text-[10px] font-medium transition-colors whitespace-nowrap ${
-                          autoAdvance
-                            ? 'border-indigo-400/40 bg-indigo-500/20 text-indigo-100'
-                            : 'border-white/10 bg-white/5 text-slate-400 hover:text-slate-200'
-                        }`}
-                      >
-                        Auto-Advance
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      aria-label="Auto-Advance"
+                      title="Auto-Advance"
+                      aria-pressed={autoAdvance}
+                      onClick={() => handleToggleRunnerOption('autoAdvance')}
+                      className={`inline-flex items-center justify-center rounded-lg border p-1.5 transition-colors ${
+                        autoAdvance
+                          ? 'border-indigo-400/40 bg-indigo-500/20 text-indigo-100'
+                          : 'border-white/10 bg-white/5 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <FastForward className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
                   </div>
                 </div>
               )}
             </div>
 
-            {/* Red Companion Link Setup (Red Test only) */}
+            {/* Red Companion Link Setup (Red Test only, SVG-icon-first) */}
             {session.moduleKey === 'red_test' && redShareUrl && (
               <div
                 data-testid="rail-red-companion"
-                className="rounded-2xl border border-rose-400/30 bg-rose-500/10 p-2.5 space-y-1.5"
+                className="rounded-2xl border border-rose-400/30 bg-rose-500/10 p-2 flex items-center gap-1.5"
               >
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-rose-200">
-                  Student Hint Screen
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyRedShareUrl()}
-                    className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg border border-rose-400/40 bg-rose-500/20 px-2 py-1.5 text-[10px] font-semibold text-rose-100 hover:bg-rose-500/30 transition-colors whitespace-nowrap"
-                  >
-                    {shareCopied ? (
-                      <Check className="w-3 h-3 text-emerald-300 shrink-0" />
-                    ) : (
-                      <Copy className="w-3 h-3 shrink-0" />
-                    )}
-                    <span>
-                      {shareCopied
-                        ? 'Link Copied'
-                        : 'Share Student Hint Screen'}
-                    </span>
-                  </button>
-                  <a
-                    href={redShareUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    aria-label="Open Student Hint Screen"
-                    title="Open Student Hint Screen in new tab"
-                    className="inline-flex items-center justify-center rounded-lg border border-white/15 bg-white/10 p-1.5 text-slate-200 hover:text-white hover:bg-white/15 shrink-0"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
-                </div>
+                <span
+                  title="Student Hint Screen"
+                  className="inline-flex items-center justify-center p-1 text-rose-200 shrink-0"
+                >
+                  <Monitor className="w-3.5 h-3.5" aria-hidden="true" />
+                </span>
+                <button
+                  type="button"
+                  aria-label={
+                    shareCopied ? 'Link Copied' : 'Share Student Hint Screen'
+                  }
+                  title={
+                    shareCopied ? 'Link Copied' : 'Share Student Hint Screen'
+                  }
+                  onClick={() => void handleCopyRedShareUrl()}
+                  className="flex-1 inline-flex items-center justify-center rounded-lg border border-rose-400/40 bg-rose-500/20 p-1.5 text-rose-100 hover:bg-rose-500/30 transition-colors"
+                >
+                  {shareCopied ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-300" aria-hidden="true" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                </button>
+                <a
+                  href={redShareUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label="Open Student Hint Screen"
+                  title="Open Student Hint Screen in new tab"
+                  className="inline-flex items-center justify-center rounded-lg border border-white/15 bg-white/10 p-1.5 text-slate-200 hover:text-white hover:bg-white/15 shrink-0"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                </a>
               </div>
             )}
           </div>
         );
       })()}
 
-      {/* R2: 0D–7D Dimension Intro Playback Mode Selector directly above the student/dimension card area */}
+      {/* R2 & R3: 0D–7D Dimension Intro Mode Selector + Part I (EN) & Part II (VI) Audio Intros */}
       {isTestMode && (
         <div
           data-testid="dimension-intro-mode-selector"
@@ -1670,8 +1748,12 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
           className="rounded-2xl border border-white/10 bg-white/[0.03] p-2 space-y-1.5"
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="font-display text-[10px] font-semibold uppercase tracking-wider text-slate-300">
-              0D–7D Intro Audio
+            <span
+              title="0D–7D Intro Audio"
+              className="inline-flex items-center gap-1 text-slate-300"
+            >
+              <AudioLines className="w-3.5 h-3.5 text-indigo-300" aria-hidden="true" />
+              <span className="sr-only">0D–7D Intro Audio</span>
             </span>
             <span className="font-mono text-[9px] text-slate-400 uppercase">
               {dimensionIntroMode}
@@ -1684,9 +1766,9 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
           >
             {(
               [
-                { value: 'auto', label: 'Auto' },
-                { value: 'manual', label: 'Manual' },
-                { value: 'off', label: 'Off' },
+                { value: 'auto', label: 'Auto', shortLabel: 'Auto', icon: 'auto' },
+                { value: 'manual', label: 'Manual', shortLabel: 'Man', icon: 'manual' },
+                { value: 'off', label: 'Off', shortLabel: 'Off', icon: 'off' },
               ] as const
             ).map((opt) => {
               const selected = dimensionIntroMode === opt.value;
@@ -1695,15 +1777,80 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                   key={opt.value}
                   type="button"
                   data-testid={`dim-intro-mode-${opt.value}`}
+                  aria-label={opt.label}
+                  title={opt.label}
                   aria-pressed={selected}
                   onClick={() => setDimensionIntroMode(opt.value)}
-                  className={`rounded-lg border px-1.5 py-1 text-[10px] font-semibold transition-colors whitespace-nowrap ${
+                  className={`inline-flex items-center justify-center gap-1 rounded-lg border px-1.5 py-1 text-[10px] font-semibold transition-colors whitespace-nowrap ${
                     selected
                       ? 'border-indigo-400/60 bg-indigo-500/25 text-white'
                       : 'border-white/10 bg-white/[0.03] text-slate-400 hover:text-white'
                   }`}
                 >
-                  {opt.label}
+                  {opt.icon === 'auto' ? (
+                    <Sparkles className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  ) : opt.icon === 'manual' ? (
+                    <Hand className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <VolumeX className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  )}
+                  <span aria-hidden="true" className="text-[9px]">
+                    {opt.shortLabel}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="grid grid-cols-2 gap-1 pt-0.5">
+            {(
+              [
+                {
+                  key: 'part_1' as const,
+                  testId: 'audio-intro-part-1',
+                  badge: 'I · EN',
+                  ariaLabel: 'Part I Audio Intro (12 EN sentences)',
+                  title: 'Part I: First 12 sentences (EN)',
+                },
+                {
+                  key: 'part_2' as const,
+                  testId: 'audio-intro-part-2',
+                  badge: 'II · VI',
+                  ariaLabel: 'Part II Audio Intro (12 VI sentences)',
+                  title: 'Part II: Next 12 sentences (VI)',
+                },
+              ]
+            ).map((partBtn) => {
+              const isPlaying = playingPartIntro === partBtn.key;
+              const isDisabled = dimensionIntroMode === 'off';
+              return (
+                <button
+                  key={partBtn.key}
+                  type="button"
+                  data-testid={partBtn.testId}
+                  aria-label={partBtn.ariaLabel}
+                  title={isDisabled ? `${partBtn.title} (Off)` : partBtn.title}
+                  aria-pressed={isPlaying}
+                  disabled={isDisabled}
+                  onClick={() => void handlePartIntroClick(partBtn.key)}
+                  className={`inline-flex items-center justify-center gap-1 rounded-lg border px-1.5 py-1 text-[10px] font-semibold transition-colors whitespace-nowrap ${
+                    isDisabled
+                      ? 'border-white/5 bg-white/[0.02] text-slate-600 cursor-not-allowed'
+                      : isPlaying
+                        ? 'border-emerald-400/60 bg-emerald-500/25 text-emerald-100'
+                        : 'border-white/10 bg-white/[0.04] text-slate-300 hover:text-white hover:bg-white/10'
+                  }`}
+                >
+                  {isDisabled ? (
+                    <VolumeX className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  ) : isPlaying ? (
+                    <Square className="w-2.5 h-2.5 fill-current shrink-0" aria-hidden="true" />
+                  ) : (
+                    <Volume2 className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  )}
+                  <span aria-hidden="true" className="font-mono text-[9px] font-bold">
+                    {partBtn.badge}
+                  </span>
                 </button>
               );
             })}
@@ -2162,14 +2309,38 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
               {renderRailContent(false)}
               <div
                 role="separator"
+                tabIndex={0}
                 aria-orientation="vertical"
                 aria-label="Resize left rail"
+                aria-valuenow={railWidth}
+                aria-valuemin={204}
+                aria-valuemax={360}
                 onPointerDown={() => {
                   isResizingRef.current = true;
+                  setIsResizing(true);
                   document.body.style.cursor = 'col-resize';
                 }}
-                className="absolute top-0 right-0 bottom-0 w-1.5 cursor-col-resize hover:bg-indigo-400/50 transition-colors"
-              />
+                onDoubleClick={() => setRailWidth(248)}
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowLeft') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setRailWidth((prev) => Math.max(204, prev - 12));
+                  } else if (e.key === 'ArrowRight') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setRailWidth((prev) => Math.min(360, prev + 12));
+                  }
+                }}
+                className={`group touch-none select-none flex items-center justify-center absolute top-0 right-0 bottom-0 w-1.5 cursor-col-resize hover:bg-indigo-400/50 transition-colors ${
+                  isResizing ? 'bg-indigo-400/60' : ''
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none w-0.5 h-8 rounded-full bg-white/10 group-hover:bg-indigo-300/80 transition-colors"
+                />
+              </div>
             </aside>
           )}
 
@@ -2686,7 +2857,7 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                             onPlayDimensionIntro={handlePlayDimensionIntroAuto}
                             externalAbortSeq={externalAbortSeq}
                             manualCueTrigger={manualCueTrigger}
-                            onManualCueStatusChange={setManualCueStatus}
+                            onManualCueStatusChange={handleManualCueStatusChange}
                           />
                         </div>
                       )}

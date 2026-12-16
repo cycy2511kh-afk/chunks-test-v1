@@ -767,68 +767,26 @@ export const SessionLauncher: React.FC<SessionLauncherProps> = ({
                   </div>
                 </div>
 
-                {/* Level Spec Metadata Pills */}
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs">
-                  <div className="rounded-lg bg-slate-50 border border-slate-200/70 px-2.5 py-2">
-                    <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
-                      Mode
-                    </div>
-                    <div className="font-mono font-semibold text-slate-800 mt-0.5">
-                      Mode {levelSpec.mode}
-                    </div>
-                  </div>
-                  <div className="rounded-lg bg-slate-50 border border-slate-200/70 px-2.5 py-2">
-                    <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+                {/* Compact Non-Duplicative Level Spec Strip */}
+                <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
+                  <span className="inline-flex items-center gap-1.5 rounded-lg bg-slate-50 border border-slate-200/70 px-2.5 py-1 text-slate-700">
+                    <span className="text-[10px] uppercase tracking-wider text-slate-400 font-sans font-semibold">
                       CVR / CCI
-                    </div>
-                    <div className="font-mono font-semibold text-slate-800 mt-0.5">
+                    </span>
+                    <span className="font-semibold text-slate-900">
                       {levelSpec.cvrOhm} Ω · {levelSpec.cciA} A
-                    </div>
-                  </div>
-                  <div className="rounded-lg bg-slate-50 border border-slate-200/70 px-2.5 py-2">
-                    <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
-                      Language
-                    </div>
-                    <div className="font-mono font-semibold text-slate-800 mt-0.5">
-                      {levelSpec.language.toUpperCase()}
-                    </div>
-                  </div>
-                  <div className="rounded-lg bg-slate-50 border border-slate-200/70 px-2.5 py-2">
-                    <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
-                      Dim
-                    </div>
-                    <div className="font-mono font-semibold text-slate-800 mt-0.5">
-                      {levelSpec.dimension}
-                    </div>
-                  </div>
-                  <div className="rounded-lg bg-slate-50 border border-slate-200/70 px-2.5 py-2">
-                    <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
-                      Hand Flow
-                    </div>
-                    <div className="font-semibold text-slate-800 mt-0.5 truncate">
-                      {levelSpec.handFlowName} ({levelSpec.flowType})
-                    </div>
-                  </div>
+                    </span>
+                  </span>
                   {selectedMode === 'red_test' ? (
-                    <div className="rounded-lg bg-red-50/70 border border-red-200/80 px-2.5 py-2">
-                      <div className="text-[10px] uppercase tracking-wider text-red-700 font-semibold">
-                        Red Hints
-                      </div>
-                      <div className="font-mono font-semibold text-red-900 mt-0.5">
-                        {levelSpec.redHintCount}{' '}
-                        {levelSpec.redHintCount === 1 ? 'hint' : 'hints'}
-                      </div>
-                    </div>
+                    <span className="inline-flex items-center rounded-lg bg-red-50/70 border border-red-200/80 px-2.5 py-1 font-semibold text-red-900">
+                      {levelSpec.redHintCount}{' '}
+                      {levelSpec.redHintCount === 1 ? 'hint' : 'hints'}
+                    </span>
                   ) : (
-                    <div className="rounded-lg bg-emerald-50/70 border border-emerald-200/80 px-2.5 py-2">
-                      <div className="text-[10px] uppercase tracking-wider text-emerald-700 font-semibold">
-                        Green CEFR
-                      </div>
-                      <div className="font-mono font-semibold text-emerald-900 mt-0.5 truncate">
-                        {levelSpec.greenCefrTarget} ·{' '}
-                        {levelSpec.greenTargetWordRange}w
-                      </div>
-                    </div>
+                    <span className="inline-flex items-center rounded-lg bg-emerald-50/70 border border-emerald-200/80 px-2.5 py-1 font-semibold text-emerald-900">
+                      CEFR {levelSpec.greenCefrTarget} ·{' '}
+                      {levelSpec.greenTargetWordRange}w
+                    </span>
                   )}
                 </div>
 
@@ -951,8 +909,7 @@ export const SessionLauncher: React.FC<SessionLauncherProps> = ({
                   htmlFor="session-title-input"
                   className="block text-xs font-semibold text-slate-700"
                 >
-                  Session Title / Day #{' '}
-                  <span className="text-slate-400 font-normal">(optional)</span>
+                  Session Title / Day #
                 </label>
                 <input
                   id="session-title-input"
@@ -1008,78 +965,47 @@ export const SessionLauncher: React.FC<SessionLauncherProps> = ({
           </section>
         </form>
 
-        {/* Compact Shortcut Cheat-Sheet */}
-        <section className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs text-slate-600">
-          <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm overflow-hidden">
-            <div className="min-h-10 px-4 py-2 border-b border-slate-100 flex items-center">
-              <h3 className="font-display text-xs font-semibold text-slate-900">
-                Primary Scoring Keys
-              </h3>
-            </div>
-            <div className="p-3.5 grid grid-cols-2 gap-2 font-mono">
-              {[
-                { key: '0', label: 'Red', hex: '#ef4444', note: '0%' },
-                { key: '1', label: 'Orange', hex: '#f97316', note: '17%' },
-                { key: '2', label: 'Green', hex: '#22c55e', note: 'Probe' },
-                { key: '3', label: 'Purple', hex: '#a855f7', note: '100%' },
-              ].map((item) => (
-                <div
-                  key={item.key}
-                  className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200/70"
-                >
-                  <span className="flex items-center gap-2">
-                    <kbd className="w-5 h-5 rounded bg-white border border-slate-300 text-slate-800 flex items-center justify-center text-[11px] font-bold">
-                      {item.key}
-                    </kbd>
-                    <span
-                      className="w-2.5 h-2.5 rounded-full"
-                      style={{ backgroundColor: item.hex }}
-                    />
-                    <span className="font-sans font-medium text-slate-800">
-                      {item.label}
-                    </span>
-                  </span>
-                  <span className="text-[10px] text-slate-500">{item.note}</span>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm overflow-hidden">
-            <div className="min-h-10 px-4 py-2 border-b border-slate-100 flex items-center">
-              <h3 className="font-display text-xs font-semibold text-slate-900">
-                Green Probe Flow Keys
-              </h3>
-            </div>
-            <div className="p-3.5 space-y-1.5 font-mono">
-              {[
-                { keys: 'F / 1', label: 'Fail (Yellow)', hex: '#facc15', note: 'Finalize, n stays' },
-                { keys: 'C / 2', label: 'Continue (Blue)', hex: '#38bdf8', note: 'n + 1, stay open' },
-                { keys: 'D / 3 / ↵', label: 'Done (Indigo)', hex: '#6366f1', note: 'n + 1, finalize' },
-              ].map((item) => (
-                <div
-                  key={item.label}
-                  className="flex items-center justify-between px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200/70"
-                >
-                  <span className="flex items-center gap-2">
-                    <kbd className="px-1.5 py-0.5 rounded bg-white border border-slate-300 text-slate-800 text-[10px] font-bold">
-                      {item.keys}
-                    </kbd>
-                    <span
-                      className="w-2.5 h-2.5 rounded-full"
-                      style={{ backgroundColor: item.hex }}
-                    />
-                    <span className="font-sans font-medium text-slate-800">
-                      {item.label}
-                    </span>
-                  </span>
-                  <span className="text-[10px] text-slate-500 font-sans">
-                    {item.note}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
+        {/* Compact Inline Shortcut Reference Strip */}
+        <section
+          aria-label="Scoring shortcut reference"
+          className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-1 text-[11px] text-slate-600"
+        >
+          {[
+            { key: '0', label: 'Red', hex: '#ef4444' },
+            { key: '1', label: 'Orange', hex: '#f97316' },
+            { key: '2', label: 'Green', hex: '#22c55e' },
+            { key: '3', label: 'Purple', hex: '#a855f7' },
+          ].map((item) => (
+            <span key={item.key} className="inline-flex items-center gap-1">
+              <kbd className="px-1.5 py-0.5 rounded bg-white border border-slate-300 font-mono text-[10px] font-bold text-slate-800">
+                {item.key}
+              </kbd>
+              <span
+                className="w-2 h-2 rounded-full shrink-0"
+                style={{ backgroundColor: item.hex }}
+              />
+              <span className="font-medium text-slate-700">{item.label}</span>
+            </span>
+          ))}
+          <span aria-hidden="true" className="text-slate-300">
+            ·
+          </span>
+          {[
+            { key: 'F/1', label: 'Yellow', hex: '#facc15' },
+            { key: 'C/2', label: 'Blue', hex: '#38bdf8' },
+            { key: 'D/3/↵', label: 'Indigo', hex: '#6366f1' },
+          ].map((item) => (
+            <span key={item.key} className="inline-flex items-center gap-1">
+              <kbd className="px-1.5 py-0.5 rounded bg-white border border-slate-300 font-mono text-[10px] font-bold text-slate-800">
+                {item.key}
+              </kbd>
+              <span
+                className="w-2 h-2 rounded-full shrink-0"
+                style={{ backgroundColor: item.hex }}
+              />
+              <span className="font-medium text-slate-700">{item.label}</span>
+            </span>
+          ))}
         </section>
       </div>
     </div>

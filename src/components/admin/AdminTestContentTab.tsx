@@ -1,23 +1,32 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
+  Check,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
-  FileAudio,
   LayoutList,
+  Loader2,
+  Pencil,
   Play,
   Search,
+  Sparkles,
   Square,
   Table2,
-  Volume2,
+  Upload,
+  X,
 } from 'lucide-react';
 import {
+  RedHintItem,
   TestItem,
   TestModuleKey,
   TestSetId,
 } from '../../types/scoring';
+import { UpdateTestItemContentInput } from '../../lib/data-store';
 import {
   TEST_LEVELS_24,
   getTestLevelSpec,
+  stripPosPrefix,
 } from '../../lib/test-catalog-preview';
 
 interface AdminTestContentTabProps {
@@ -28,7 +37,25 @@ interface AdminTestContentTabProps {
   items: TestItem[];
   loadingItems: boolean;
   isPreviewFallback: boolean;
-  onJumpToAudio?: () => void;
+  onGenerateItemAudio: (item: TestItem) => Promise<TestItem>;
+  onUploadItemAudio: (item: TestItem, file: File) => Promise<TestItem>;
+  onSaveItemContent: (
+    item: TestItem,
+    input: UpdateTestItemContentInput
+  ) => Promise<TestItem>;
+}
+
+interface BatchFailure {
+  itemUid: string;
+  error: string;
+}
+
+interface BatchProgressState {
+  running: boolean;
+  done: number;
+  total: number;
+  succeeded: number;
+  failures: BatchFailure[];
 }
 
 const TEST_SETS: TestSetId[] = ['Set 1', 'Set 2', 'Set 3'];
@@ -67,6 +94,32 @@ const MODE_OPTIONS = [1, 2, 3, 4, 5, 6, 7, 8].map((mode) => {
   };
 });
 
+function speakFallbackText(
+  text: string,
+  language: 'en' | 'vi',
+  onDone: () => void
+): boolean {
+  try {
+    if (
+      typeof window === 'undefined' ||
+      typeof window.speechSynthesis === 'undefined' ||
+      typeof SpeechSynthesisUtterance === 'undefined'
+    ) {
+      return false;
+    }
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.lang = language === 'vi' ? 'vi-VN' : 'en-US';
+    utter.rate = 1.0;
+    utter.onend = onDone;
+    utter.onerror = onDone;
+    window.speechSynthesis.speak(utter);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export const AdminTestContentTab: React.FC<AdminTestContentTabProps> = ({
   selectedSetId,
   onSelectSetId,
@@ -75,7 +128,9 @@ export const AdminTestContentTab: React.FC<AdminTestContentTabProps> = ({
   items,
   loadingItems,
   isPreviewFallback,
-  onJumpToAudio,
+  onGenerateItemAudio,
+  onUploadItemAudio,
+  onSaveItemContent,
 }) => {
   const [selectedMode, setSelectedMode] = useState<number | 'all'>('all');
   const [selectedLevel, setSelectedLevel] = useState<number | 'all'>('all');
@@ -85,7 +140,27 @@ export const AdminTestContentTab: React.FC<AdminTestContentTabProps> = ({
     () => ({ 1: true, 2: true, 3: true })
   );
 
-  // Inline item audio preview
+  // Per-item action states
+  const [generatingItemId, setGeneratingItemId] = useState<string | null>(null);
+  const [uploadingItemId, setUploadingItemId] = useState<string | null>(null);
+  const [itemActionError, setItemActionError] = useState<string | null>(null);
+  const [itemActionSuccess, setItemActionSuccess] = useState<string | null>(
+    null
+  );
+
+  // Inline edit state
+  const [editingItemId, setEditingItemId] = useState<string | null>(null);
+  const [draftSentenceEn, setDraftSentenceEn] = useState('');
+  const [draftSentenceVi, setDraftSentenceVi] = useState('');
+  const [draftHints, setDraftHints] = useState<RedHintItem[]>([]);
+  const [savingItemId, setSavingItemId] = useState<string | null>(null);
+
+  // Batch TTS generation state
+  const [batchState, setBatchState] = useState<BatchProgressState | null>(null);
+  const batchRunIdRef = useRef(0);
+  const isMountedRef = useRef(true);
+
+  // Inline item audio preview (Audio element or SpeechSynthesis fallback)
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [playingItemId, setPlayingItemId] = useState<string | null>(null);
 
@@ -99,38 +174,304 @@ export const AdminTestContentTab: React.FC<AdminTestContentTabProps> = ({
       }
       audioRef.current = null;
     }
+    try {
+      if (
+        typeof window !== 'undefined' &&
+        typeof window.speechSynthesis !== 'undefined' &&
+        typeof window.speechSynthesis.cancel === 'function'
+      ) {
+        window.speechSynthesis.cancel();
+      }
+    } catch {
+      // Ignore SpeechSynthesis cleanup errors
+    }
     setPlayingItemId(null);
   }, []);
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
+      batchRunIdRef.current += 1;
       stopAudio();
     };
   }, [stopAudio]);
 
   useEffect(() => {
+    batchRunIdRef.current += 1;
+    setBatchState(null);
+    setEditingItemId(null);
+    setItemActionError(null);
+    setItemActionSuccess(null);
     stopAudio();
   }, [selectedModuleKey, selectedSetId, stopAudio]);
 
   const handleToggleItemAudio = (item: TestItem) => {
-    if (!item.audioUrl) return;
     if (playingItemId === item.id) {
       stopAudio();
       return;
     }
     stopAudio();
-    const audio = new Audio(item.audioUrl);
-    audioRef.current = audio;
+    setItemActionError(null);
+
+    if (item.audioUrl) {
+      const audio = new Audio(item.audioUrl);
+      audioRef.current = audio;
+      setPlayingItemId(item.id);
+      const cleanup = () => {
+        if (audioRef.current === audio) {
+          audioRef.current = null;
+          setPlayingItemId(null);
+        }
+      };
+      audio.addEventListener('ended', cleanup, { once: true });
+      audio.addEventListener('error', cleanup, { once: true });
+      audio.play().catch(cleanup);
+      return;
+    }
+
+    const fallbackText =
+      item.promptTextForTts ||
+      (item.promptLanguage === 'vi' ? item.sentenceVi : item.sentenceEn) ||
+      '';
+    if (!fallbackText.trim()) return;
     setPlayingItemId(item.id);
-    const cleanup = () => {
-      if (audioRef.current === audio) {
-        audioRef.current = null;
-        setPlayingItemId(null);
+    const started = speakFallbackText(
+      fallbackText,
+      item.promptLanguage,
+      () => {
+        setPlayingItemId((prev) => (prev === item.id ? null : prev));
+      }
+    );
+    if (!started) {
+      setPlayingItemId(null);
+    }
+  };
+
+  const handleStartEdit = (item: TestItem) => {
+    setItemActionError(null);
+    setItemActionSuccess(null);
+    setEditingItemId(item.id);
+    setDraftSentenceEn(item.sentenceEn ?? '');
+    setDraftSentenceVi(item.sentenceVi ?? '');
+    setDraftHints(
+      (item.hints ?? []).map((h) => ({
+        slot: h.slot,
+        category: h.category,
+        ...(h.detail ? { detail: h.detail } : {}),
+        text: h.text,
+        ...(h.translation ? { translation: h.translation } : {}),
+        ...(h.placement ? { placement: h.placement } : {}),
+      }))
+    );
+  };
+
+  const handleCancelEdit = () => {
+    setEditingItemId(null);
+  };
+
+  const getInlineEditValidationError = (item: TestItem): string | null => {
+    if (item.moduleKey === 'red_test') {
+      const hasValidHint = draftHints.some((h) => {
+        const cleaned =
+          h.slot === 2
+            ? stripPosPrefix(String(h.text ?? '').trim())
+            : String(h.text ?? '').trim();
+        return cleaned.length > 0;
+      });
+      if (!hasValidHint) {
+        return 'Red test items require at least one non-empty hint.';
+      }
+      return null;
+    }
+
+    if (!draftSentenceEn.trim() && !draftSentenceVi.trim()) {
+      return 'Enter an English or Vietnamese sentence before saving.';
+    }
+    return null;
+  };
+
+  const handleSaveEdit = async (item: TestItem) => {
+    if (savingItemId) return;
+    const validationError = getInlineEditValidationError(item);
+    if (validationError) {
+      setItemActionError(validationError);
+      return;
+    }
+    setItemActionError(null);
+    setItemActionSuccess(null);
+    setSavingItemId(item.id);
+    try {
+      if (item.moduleKey === 'red_test') {
+        await onSaveItemContent(item, {
+          itemId: item.id,
+          hints: draftHints,
+        });
+      } else {
+        await onSaveItemContent(item, {
+          itemId: item.id,
+          sentenceEn: draftSentenceEn,
+          sentenceVi: draftSentenceVi,
+        });
+      }
+      if (!isMountedRef.current) return;
+      setEditingItemId(null);
+      setItemActionSuccess(`Saved changes for ${item.itemUid}.`);
+    } catch (err) {
+      if (!isMountedRef.current) return;
+      setItemActionError(
+        err instanceof Error
+          ? err.message
+          : `Failed to save ${item.itemUid}.`
+      );
+    } finally {
+      if (isMountedRef.current) {
+        setSavingItemId(null);
+      }
+    }
+  };
+
+  const handleSingleGenerateTts = async (item: TestItem) => {
+    if (
+      item.moduleKey === 'blue_test' ||
+      generatingItemId ||
+      batchState?.running
+    ) {
+      return;
+    }
+    setItemActionError(null);
+    setItemActionSuccess(null);
+    setGeneratingItemId(item.id);
+    try {
+      await onGenerateItemAudio(item);
+      if (!isMountedRef.current) return;
+      setItemActionSuccess(`Generated TTS audio for ${item.itemUid}.`);
+    } catch (err) {
+      if (!isMountedRef.current) return;
+      setItemActionError(
+        err instanceof Error
+          ? err.message
+          : `TTS generation failed for ${item.itemUid}.`
+      );
+    } finally {
+      if (isMountedRef.current) {
+        setGeneratingItemId(null);
+      }
+    }
+  };
+
+  const handleSingleUploadAudio = async (
+    item: TestItem,
+    file: File | undefined
+  ) => {
+    if (
+      !file ||
+      item.moduleKey === 'blue_test' ||
+      uploadingItemId ||
+      batchState?.running
+    ) {
+      return;
+    }
+    setItemActionError(null);
+    setItemActionSuccess(null);
+    setUploadingItemId(item.id);
+    try {
+      await onUploadItemAudio(item, file);
+      if (!isMountedRef.current) return;
+      setItemActionSuccess(`Uploaded audio (${file.name}) for ${item.itemUid}.`);
+    } catch (err) {
+      if (!isMountedRef.current) return;
+      setItemActionError(
+        err instanceof Error
+          ? err.message
+          : `Audio upload failed for ${item.itemUid}.`
+      );
+    } finally {
+      if (isMountedRef.current) {
+        setUploadingItemId(null);
+      }
+    }
+  };
+
+  const missingAudioItems = useMemo(
+    () =>
+      selectedModuleKey === 'blue_test'
+        ? []
+        : items.filter((it) => !it.audioUrl),
+    [items, selectedModuleKey]
+  );
+
+  const handleGenerateMissingBatch = async () => {
+    if (
+      selectedModuleKey === 'blue_test' ||
+      batchState?.running ||
+      missingAudioItems.length === 0
+    ) {
+      return;
+    }
+
+    const queue = [...missingAudioItems];
+    const runId = ++batchRunIdRef.current;
+    let nextIdx = 0;
+    let done = 0;
+    let succeeded = 0;
+    const failures: BatchFailure[] = [];
+
+    setItemActionError(null);
+    setItemActionSuccess(null);
+    setBatchState({
+      running: true,
+      done: 0,
+      total: queue.length,
+      succeeded: 0,
+      failures: [],
+    });
+
+    const workerCount = Math.min(2, queue.length);
+    const runWorker = async () => {
+      while (true) {
+        if (!isMountedRef.current || batchRunIdRef.current !== runId) {
+          return;
+        }
+        const currentIndex = nextIdx;
+        nextIdx += 1;
+        if (currentIndex >= queue.length) return;
+
+        const targetItem = queue[currentIndex];
+        try {
+          await onGenerateItemAudio(targetItem);
+          succeeded += 1;
+        } catch (err) {
+          failures.push({
+            itemUid: targetItem.itemUid,
+            error:
+              err instanceof Error ? err.message : 'TTS generation failed',
+          });
+        } finally {
+          done += 1;
+          if (isMountedRef.current && batchRunIdRef.current === runId) {
+            setBatchState({
+              running: done < queue.length,
+              done,
+              total: queue.length,
+              succeeded,
+              failures: [...failures],
+            });
+          }
+        }
       }
     };
-    audio.addEventListener('ended', cleanup, { once: true });
-    audio.addEventListener('error', cleanup, { once: true });
-    audio.play().catch(cleanup);
+
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+    if (isMountedRef.current && batchRunIdRef.current === runId) {
+      setBatchState({
+        running: false,
+        done: queue.length,
+        total: queue.length,
+        succeeded,
+        failures: [...failures],
+      });
+    }
   };
 
   // Available levels given selectedMode
@@ -217,21 +558,272 @@ export const AdminTestContentTab: React.FC<AdminTestContentTabProps> = ({
     selectedLevel !== 'all' ||
     searchQuery.trim().length > 0;
 
+  const renderItemActions = (item: TestItem) => {
+    const isBlue = item.moduleKey === 'blue_test';
+    const isPlaying = playingItemId === item.id;
+    const isGenerating = generatingItemId === item.id;
+    const isUploading = uploadingItemId === item.id;
+    const isEditing = editingItemId === item.id;
+    const busy =
+      Boolean(batchState?.running) ||
+      Boolean(generatingItemId) ||
+      Boolean(uploadingItemId);
+
+    return (
+      <div className="flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          data-testid={`play-item-${item.itemUid}`}
+          onClick={() => handleToggleItemAudio(item)}
+          className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-semibold transition-colors whitespace-nowrap ${
+            item.audioUrl
+              ? 'border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800'
+              : 'border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700'
+          }`}
+          title={
+            item.audioUrl
+              ? 'Play attached audio'
+              : 'Speak prompt preview via browser TTS'
+          }
+        >
+          {isPlaying ? (
+            <>
+              <Square className="w-3 h-3 fill-current" />
+              <span>Stop</span>
+            </>
+          ) : (
+            <>
+              <Play className="w-3 h-3 fill-current" />
+              <span>{item.audioUrl ? 'Play' : 'Speak'}</span>
+            </>
+          )}
+        </button>
+
+        {isBlue ? (
+          <button
+            type="button"
+            data-testid={`generate-item-tts-${item.itemUid}`}
+            disabled
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-sky-200 bg-sky-50 text-[11px] font-medium text-sky-700 opacity-80 cursor-not-allowed whitespace-nowrap"
+            title="Blue Test mirrors Green Test audio 1:1"
+          >
+            <span>Mirrors {item.sourceGreenItemUid ?? 'Green'}</span>
+          </button>
+        ) : (
+          <>
+            <button
+              type="button"
+              data-testid={`generate-item-tts-${item.itemUid}`}
+              disabled={busy}
+              onClick={() => void handleSingleGenerateTts(item)}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-red-200 bg-red-50 hover:bg-red-100 disabled:opacity-50 disabled:cursor-not-allowed text-[11px] font-semibold text-red-800 transition-colors whitespace-nowrap"
+            >
+              {isGenerating ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : (
+                <Sparkles className="w-3 h-3" />
+              )}
+              <span>{isGenerating ? 'Generating...' : 'Generate TTS'}</span>
+            </button>
+
+            <label
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[11px] font-semibold text-slate-700 transition-colors whitespace-nowrap ${
+                busy ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
+              }`}
+            >
+              <Upload className="w-3 h-3 text-slate-500" />
+              <span>{isUploading ? 'Uploading...' : 'Upload'}</span>
+              <input
+                type="file"
+                accept="audio/*"
+                aria-label={`Upload audio for ${item.itemUid}`}
+                disabled={busy}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  void handleSingleUploadAudio(item, file);
+                }}
+                className="sr-only"
+              />
+            </label>
+          </>
+        )}
+
+        <button
+          type="button"
+          data-testid={`edit-item-${item.itemUid}`}
+          onClick={() =>
+            isEditing ? handleCancelEdit() : handleStartEdit(item)
+          }
+          className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-semibold transition-colors whitespace-nowrap ${
+            isEditing
+              ? 'border-slate-300 bg-slate-200 text-slate-800'
+              : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
+          }`}
+        >
+          <Pencil className="w-3 h-3" />
+          <span>{isEditing ? 'Close' : 'Edit'}</span>
+        </button>
+      </div>
+    );
+  };
+
+  const renderInlineEditForm = (item: TestItem) => {
+    const isRed = item.moduleKey === 'red_test';
+    const isSaving = savingItemId === item.id;
+    const editValidationError = getInlineEditValidationError(item);
+
+    return (
+      <div
+        data-testid={`edit-form-${item.itemUid}`}
+        className="mt-2 rounded-lg border border-slate-200 bg-slate-50/90 p-3 space-y-2.5"
+      >
+        {isRed ? (
+          <div className="space-y-2">
+            <div className="text-[11px] font-semibold text-slate-700">
+              Edit Red Hints ({draftHints.length})
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {draftHints.map((hint, idx) => (
+                <div
+                  key={hint.slot}
+                  className="rounded-md border border-slate-200 bg-white p-2 space-y-1.5"
+                >
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                    #{hint.slot} {hint.category}
+                  </div>
+                  <input
+                    type="text"
+                    aria-label={`Hint ${hint.slot} text`}
+                    value={hint.text}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setDraftHints((prev) =>
+                        prev.map((h, i) => (i === idx ? { ...h, text: val } : h))
+                      );
+                    }}
+                    placeholder="Hint text..."
+                    className="w-full px-2 py-1 text-xs bg-slate-50 border border-slate-200 rounded text-slate-900 focus:outline-none focus:bg-white focus:border-red-700"
+                  />
+                  {hint.slot === 2 && (
+                    <input
+                      type="text"
+                      aria-label="Hint 2 POS detail"
+                      value={hint.detail ?? ''}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setDraftHints((prev) =>
+                          prev.map((h, i) =>
+                            i === idx ? { ...h, detail: val } : h
+                          )
+                        );
+                      }}
+                      placeholder="POS detail (e.g. Verb)"
+                      className="w-full px-2 py-1 text-[11px] bg-slate-50 border border-slate-200 rounded text-slate-700 focus:outline-none focus:bg-white focus:border-red-700"
+                    />
+                  )}
+                  <input
+                    type="text"
+                    aria-label={`Hint ${hint.slot} translation`}
+                    value={hint.translation ?? ''}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setDraftHints((prev) =>
+                        prev.map((h, i) =>
+                          i === idx ? { ...h, translation: val } : h
+                        )
+                      );
+                    }}
+                    placeholder="Translation (teacher only)"
+                    className="w-full px-2 py-1 text-[11px] bg-slate-50 border border-slate-200 rounded text-slate-600 focus:outline-none focus:bg-white focus:border-red-700"
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            <div className="space-y-1">
+              <label
+                htmlFor={`edit-en-${item.id}`}
+                className="block text-[11px] font-semibold text-slate-700"
+              >
+                English Sentence (EN)
+              </label>
+              <textarea
+                id={`edit-en-${item.id}`}
+                rows={2}
+                value={draftSentenceEn}
+                onChange={(e) => setDraftSentenceEn(e.target.value)}
+                className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md text-slate-900 focus:outline-none focus:border-red-700"
+              />
+            </div>
+            <div className="space-y-1">
+              <label
+                htmlFor={`edit-vi-${item.id}`}
+                className="block text-[11px] font-semibold text-slate-700"
+              >
+                Vietnamese Sentence (VI)
+              </label>
+              <textarea
+                id={`edit-vi-${item.id}`}
+                rows={2}
+                value={draftSentenceVi}
+                onChange={(e) => setDraftSentenceVi(e.target.value)}
+                className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md text-slate-900 focus:outline-none focus:border-red-700"
+              />
+            </div>
+          </div>
+        )}
+
+        {editValidationError && (
+          <p
+            role="alert"
+            data-testid={`edit-error-${item.itemUid}`}
+            className="text-[11px] font-medium text-red-700"
+          >
+            {editValidationError}
+          </p>
+        )}
+
+        <div className="flex items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={handleCancelEdit}
+            disabled={isSaving}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700"
+          >
+            <X className="w-3 h-3" />
+            <span>Cancel</span>
+          </button>
+          <button
+            type="button"
+            data-testid={`save-item-${item.itemUid}`}
+            onClick={() => void handleSaveEdit(item)}
+            disabled={isSaving || Boolean(editValidationError)}
+            className="inline-flex items-center gap-1 px-3 py-1 rounded-md bg-red-700 hover:bg-red-800 disabled:opacity-50 disabled:cursor-not-allowed text-xs font-semibold text-white"
+          >
+            {isSaving ? (
+              <Loader2 className="w-3 h-3 animate-spin" />
+            ) : (
+              <Check className="w-3 h-3" />
+            )}
+            <span>{isSaving ? 'Saving...' : 'Save'}</span>
+          </button>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-3" data-testid="admin-content-tab">
       {/* Scope & Filters Card */}
       <section className="rounded-xl border border-slate-200/80 bg-white shadow-sm overflow-hidden">
         <div className="min-h-10 px-4 py-2.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
-          <div>
+          <div className="flex flex-wrap items-center gap-2">
             <h2 className="font-display text-sm font-semibold text-slate-900">
               Test Content Catalog
             </h2>
-            <p className="text-[11px] text-slate-500">
-              Browse all test items across Sets 1–3, Green / Red / Blue modules,
-              Modes 1–8, and Levels 1–24 (24 questions/set · 216 total items across 9 packages)
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5">
             <span
               className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
                 isPreviewFallback
@@ -242,8 +834,62 @@ export const AdminTestContentTab: React.FC<AdminTestContentTabProps> = ({
               {isPreviewFallback ? 'Preview Catalog' : 'Approved (DB)'}
             </span>
             <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-700 tabular-nums">
-              {filteredItems.length} / {items.length} items
+              {filteredItems.length}/{items.length}
             </span>
+            <span className="inline-flex items-center rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-emerald-800 tabular-nums">
+              {audioReadyCount}/{items.length} audio
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {viewMode === 'grouped' && groupedByLevel.length > 0 && (
+              <div className="inline-flex items-center gap-1.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={expandAllLevels}
+                  className="font-semibold text-slate-600 hover:text-slate-900 underline-offset-2 hover:underline"
+                >
+                  Expand all
+                </button>
+                <span className="text-slate-300">·</span>
+                <button
+                  type="button"
+                  onClick={collapseAllLevels}
+                  className="font-semibold text-slate-600 hover:text-slate-900 underline-offset-2 hover:underline"
+                >
+                  Collapse all
+                </button>
+              </div>
+            )}
+
+            {selectedModuleKey === 'blue_test' ? (
+              <span className="inline-flex items-center rounded-md border border-sky-200 bg-sky-50 px-2 py-1 text-[11px] font-medium text-sky-800">
+                Mirrors Green 1:1
+              </span>
+            ) : (
+              <button
+                type="button"
+                data-testid="generate-missing-tts"
+                disabled={
+                  loadingItems ||
+                  Boolean(batchState?.running) ||
+                  missingAudioItems.length === 0
+                }
+                onClick={() => void handleGenerateMissingBatch()}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-red-700 hover:bg-red-800 disabled:opacity-50 disabled:cursor-not-allowed text-[11px] font-semibold text-white transition-colors whitespace-nowrap"
+              >
+                {batchState?.running ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {batchState?.running
+                    ? `Generating ${batchState.done}/${batchState.total}...`
+                    : `Generate Missing TTS (${missingAudioItems.length})`}
+                </span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -351,9 +997,7 @@ export const AdminTestContentTab: React.FC<AdminTestContentTabProps> = ({
                 }
                 className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:bg-white focus:border-red-700"
               >
-                <option value="all">
-                  All Levels ({levelOptions.length})
-                </option>
+                <option value="all">All Levels ({levelOptions.length})</option>
                 {levelOptions.map((spec) => (
                   <option key={spec.level} value={spec.level}>
                     L{spec.level} · M{spec.mode} ({spec.dimension}) ·{' '}
@@ -421,68 +1065,89 @@ export const AdminTestContentTab: React.FC<AdminTestContentTabProps> = ({
               </div>
             </div>
           </div>
-
-          {/* Summary Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-xs">
-            <div className="flex flex-wrap items-center gap-3 text-slate-600">
-              <span>
-                Package:{' '}
-                <strong className="text-slate-900">
-                  {selectedSetId} ·{' '}
-                  {TEST_MODULES.find((m) => m.key === selectedModuleKey)?.label}
-                </strong>
-              </span>
-              <span className="text-slate-300">|</span>
-              <span className="inline-flex items-center gap-1">
-                <FileAudio className="w-3.5 h-3.5 text-emerald-600" />
-                <span>
-                  Audio Ready: <strong className="font-mono">{audioReadyCount}</strong>
-                </span>
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <Volume2 className="w-3.5 h-3.5 text-amber-600" />
-                <span>
-                  Manual Read Direct:{' '}
-                  <strong className="font-mono">
-                    {Math.max(0, items.length - audioReadyCount)}
-                  </strong>
-                </span>
-              </span>
-            </div>
-
-            <div className="flex items-center gap-2">
-              {viewMode === 'grouped' && groupedByLevel.length > 0 && (
-                <>
-                  <button
-                    type="button"
-                    onClick={expandAllLevels}
-                    className="text-[11px] font-semibold text-slate-600 hover:text-slate-900 underline-offset-2 hover:underline"
-                  >
-                    Expand all
-                  </button>
-                  <span className="text-slate-300">·</span>
-                  <button
-                    type="button"
-                    onClick={collapseAllLevels}
-                    className="text-[11px] font-semibold text-slate-600 hover:text-slate-900 underline-offset-2 hover:underline"
-                  >
-                    Collapse all
-                  </button>
-                </>
-              )}
-              {onJumpToAudio && (
-                <button
-                  type="button"
-                  onClick={onJumpToAudio}
-                  className="ml-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[11px] font-semibold text-slate-700 transition-colors"
-                >
-                  Manage Narration Audio →
-                </button>
-              )}
-            </div>
-          </div>
         </div>
       </section>
+
+      {/* Action Feedback & Batch Progress */}
+      {itemActionError && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs text-red-800"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertCircle className="w-3.5 h-3.5 text-red-700 shrink-0" />
+            <span>{itemActionError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setItemActionError(null)}
+            className="text-red-700 hover:text-red-900 shrink-0"
+            aria-label="Dismiss error"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {itemActionSuccess && (
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-800">
+          <div className="flex items-center gap-2 min-w-0">
+            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+            <span>{itemActionSuccess}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setItemActionSuccess(null)}
+            className="text-emerald-700 hover:text-emerald-900 shrink-0"
+            aria-label="Dismiss notice"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {batchState && (
+        <div
+          data-testid="batch-tts-status"
+          className={`rounded-xl border px-3.5 py-2 text-xs flex items-start justify-between gap-2 ${
+            batchState.failures.length > 0 && !batchState.running
+              ? 'border-amber-200 bg-amber-50 text-amber-900'
+              : 'border-sky-200 bg-sky-50 text-sky-900'
+          }`}
+        >
+          <div className="space-y-1 min-w-0">
+            <div className="font-semibold">
+              {batchState.running
+                ? `Generating TTS audio: ${batchState.done}/${batchState.total} completed (${batchState.succeeded} saved)...`
+                : `Batch TTS complete: ${batchState.succeeded}/${batchState.total} succeeded${
+                    batchState.failures.length > 0
+                      ? `, ${batchState.failures.length} failed`
+                      : ''
+                  }.`}
+            </div>
+            {batchState.failures.length > 0 && (
+              <ul className="list-disc pl-4 space-y-0.5 text-[11px]">
+                {batchState.failures.map((f) => (
+                  <li key={f.itemUid}>
+                    <span className="font-mono font-semibold">{f.itemUid}</span>
+                    : {f.error}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+          {!batchState.running && (
+            <button
+              type="button"
+              onClick={() => setBatchState(null)}
+              className="shrink-0 opacity-70 hover:opacity-100"
+              aria-label="Dismiss batch summary"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Items List / Table */}
       {loadingItems ? (
@@ -580,33 +1245,18 @@ export const AdminTestContentTab: React.FC<AdminTestContentTabProps> = ({
                     {levelItems.map((item) => {
                       const isRed = item.moduleKey === 'red_test';
                       const isViFirst = item.promptLanguage === 'vi';
-                      const isPlaying = playingItemId === item.id;
+                      const isEditing = editingItemId === item.id;
 
                       return (
                         <div
                           key={item.id}
                           className="px-4 py-3 space-y-2 bg-white hover:bg-slate-50/40"
                         >
-                          {/* Top metadata row */}
+                          {/* Top metadata + audio/edit actions */}
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <span className="font-mono text-[11px] font-bold text-slate-800">
                                 {item.itemUid}
-                              </span>
-                              <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">
-                                #{item.orderInLevel}
-                              </span>
-                              <span
-                                className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
-                                  item.promptLanguage === 'en'
-                                    ? 'bg-sky-50 text-sky-800'
-                                    : 'bg-violet-50 text-violet-800'
-                                }`}
-                              >
-                                {item.promptLanguage} prompt
-                              </span>
-                              <span className="font-mono text-[10px] text-slate-500">
-                                CVR {item.cvrOhm}Ω · CCI {item.cciA}A
                               </span>
                               {item.sourceGreenItemUid && (
                                 <span className="rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 font-mono text-[10px] text-sky-800">
@@ -615,40 +1265,16 @@ export const AdminTestContentTab: React.FC<AdminTestContentTabProps> = ({
                               )}
                               <span
                                 className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                                  isPreviewFallback
-                                    ? 'bg-amber-50 text-amber-800'
-                                    : 'bg-emerald-50 text-emerald-800'
+                                  item.audioUrl
+                                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                    : 'bg-amber-50 text-amber-800 border border-amber-200'
                                 }`}
                               >
-                                {isPreviewFallback ? 'Preview' : 'Approved'}
+                                {item.audioUrl ? 'Audio Ready' : 'No Audio'}
                               </span>
                             </div>
 
-                            <div className="flex items-center gap-1.5">
-                              {item.audioUrl ? (
-                                <button
-                                  type="button"
-                                  onClick={() => handleToggleItemAudio(item)}
-                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-[11px] font-semibold text-emerald-800 transition-colors"
-                                >
-                                  {isPlaying ? (
-                                    <>
-                                      <Square className="w-3 h-3 fill-current" />
-                                      <span>Stop</span>
-                                    </>
-                                  ) : (
-                                    <>
-                                      <Play className="w-3 h-3 fill-current" />
-                                      <span>Audio Ready</span>
-                                    </>
-                                  )}
-                                </button>
-                              ) : (
-                                <span className="inline-flex items-center rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
-                                  Manual Read Direct
-                                </span>
-                              )}
-                            </div>
+                            {renderItemActions(item)}
                           </div>
 
                           {/* Content body */}
@@ -657,11 +1283,13 @@ export const AdminTestContentTab: React.FC<AdminTestContentTabProps> = ({
                               <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                                 <span className="rounded bg-red-50 border border-red-200 px-1.5 py-0.5 font-semibold text-red-800">
                                   {item.hintCount ?? item.hints?.length ?? 0}{' '}
-                                  {(item.hintCount ?? item.hints?.length ?? 0) === 1
+                                  {(item.hintCount ?? item.hints?.length ?? 0) ===
+                                  1
                                     ? 'hint'
                                     : 'hints'}
                                 </span>
-                                {(item.hintCount ?? item.hints?.length ?? 0) >= 2 && (
+                                {(item.hintCount ?? item.hints?.length ?? 0) >=
+                                  2 && (
                                   <span className="rounded bg-slate-100 border border-slate-200 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">
                                     {item.pauseBetweenHintsSec.toFixed(1)}s pause
                                   </span>
@@ -747,6 +1375,8 @@ export const AdminTestContentTab: React.FC<AdminTestContentTabProps> = ({
                               )}
                             </div>
                           )}
+
+                          {isEditing && renderInlineEditForm(item)}
                         </div>
                       );
                     })}
@@ -765,14 +1395,15 @@ export const AdminTestContentTab: React.FC<AdminTestContentTabProps> = ({
                 <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                   <th className="px-3 py-2 whitespace-nowrap">UID</th>
                   <th className="px-3 py-2 whitespace-nowrap">Lvl / Mode</th>
-                  <th className="px-3 py-2 whitespace-nowrap">CVR / CCI</th>
                   <th className="px-3 py-2 whitespace-nowrap">Lang</th>
                   <th className="px-3 py-2">
                     {selectedModuleKey === 'red_test'
                       ? 'Red Hints (1–4)'
                       : 'Prompt & Translation'}
                   </th>
-                  <th className="px-3 py-2 whitespace-nowrap">Audio</th>
+                  <th className="px-3 py-2 whitespace-nowrap">
+                    Audio &amp; Actions
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-xs">
@@ -780,102 +1411,90 @@ export const AdminTestContentTab: React.FC<AdminTestContentTabProps> = ({
                   const spec = getTestLevelSpec(item.level);
                   const isRed = item.moduleKey === 'red_test';
                   const isViFirst = item.promptLanguage === 'vi';
-                  const isPlaying = playingItemId === item.id;
+                  const isEditing = editingItemId === item.id;
 
                   return (
-                    <tr key={item.id} className="hover:bg-slate-50/70 align-top">
-                      <td className="px-3 py-2.5 font-mono text-[11px] font-semibold text-slate-800 whitespace-nowrap">
-                        <div>{item.itemUid}</div>
-                        {item.sourceGreenItemUid && (
-                          <div className="text-[10px] font-normal text-sky-700">
-                            ← {item.sourceGreenItemUid}
-                          </div>
-                        )}
-                      </td>
-                      <td className="px-3 py-2.5 whitespace-nowrap">
-                        <div className="font-semibold text-slate-800">
-                          L{item.level} · M{item.mode}
-                        </div>
-                        <div className="text-[10px] text-slate-500">
-                          {spec.dimension} · {spec.handFlowName}
-                        </div>
-                      </td>
-                      <td className="px-3 py-2.5 font-mono text-[11px] text-slate-600 whitespace-nowrap">
-                        {item.cvrOhm}Ω / {item.cciA}A
-                      </td>
-                      <td className="px-3 py-2.5 whitespace-nowrap">
-                        <span
-                          className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
-                            item.promptLanguage === 'en'
-                              ? 'bg-sky-50 text-sky-800'
-                              : 'bg-violet-50 text-violet-800'
-                          }`}
-                        >
-                          {item.promptLanguage}
-                        </span>
-                      </td>
-                      <td className="px-3 py-2.5 min-w-[260px]">
-                        {isRed ? (
-                          <div className="flex flex-wrap gap-1.5">
-                            {(item.hints ?? []).map((h) => (
-                              <span
-                                key={h.slot}
-                                className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] text-slate-800"
-                              >
-                                <span className="font-mono text-[10px] text-slate-400">
-                                  #{h.slot}
-                                </span>
-                                <span className="font-semibold">{h.text}</span>
-                                {h.detail && (
-                                  <span className="rounded bg-red-100 px-1 text-[9px] font-semibold text-red-800">
-                                    {h.detail}
-                                  </span>
-                                )}
-                              </span>
-                            ))}
-                          </div>
-                        ) : (
-                          <div
-                            className="space-y-0.5"
-                            data-prompt-order={isViFirst ? 'vi-first' : 'en-first'}
-                          >
-                            <div className="font-semibold text-slate-900">
-                              {isViFirst
-                                ? item.sentenceVi || item.promptTextForTts
-                                : item.sentenceEn || item.promptTextForTts}
+                    <React.Fragment key={item.id}>
+                      <tr className="hover:bg-slate-50/70 align-top">
+                        <td className="px-3 py-2.5 font-mono text-[11px] font-semibold text-slate-800 whitespace-nowrap">
+                          <div>{item.itemUid}</div>
+                          {item.sourceGreenItemUid && (
+                            <div className="text-[10px] font-normal text-sky-700">
+                              ← {item.sourceGreenItemUid}
                             </div>
-                            <div className="text-[11px] text-slate-500">
-                              {isViFirst ? item.sentenceEn : item.sentenceVi}
-                            </div>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          <div className="font-semibold text-slate-800">
+                            L{item.level} · M{item.mode}
                           </div>
-                        )}
-                      </td>
-                      <td className="px-3 py-2.5 whitespace-nowrap">
-                        {item.audioUrl ? (
-                          <button
-                            type="button"
-                            onClick={() => handleToggleItemAudio(item)}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-[11px] font-semibold text-emerald-800"
+                          <div className="text-[10px] text-slate-500">
+                            {spec.dimension} · {spec.handFlowName}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
+                              item.promptLanguage === 'en'
+                                ? 'bg-sky-50 text-sky-800'
+                                : 'bg-violet-50 text-violet-800'
+                            }`}
                           >
-                            {isPlaying ? (
-                              <>
-                                <Square className="w-3 h-3 fill-current" />
-                                <span>Stop</span>
-                              </>
-                            ) : (
-                              <>
-                                <Play className="w-3 h-3 fill-current" />
-                                <span>Play</span>
-                              </>
-                            )}
-                          </button>
-                        ) : (
-                          <span className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
-                            Manual Read
+                            {item.promptLanguage}
                           </span>
-                        )}
-                      </td>
-                    </tr>
+                        </td>
+                        <td className="px-3 py-2.5 min-w-[240px]">
+                          {isRed ? (
+                            <div className="flex flex-wrap gap-1.5">
+                              {(item.hints ?? []).map((h) => (
+                                <span
+                                  key={h.slot}
+                                  className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] text-slate-800"
+                                >
+                                  <span className="font-mono text-[10px] text-slate-400">
+                                    #{h.slot}
+                                  </span>
+                                  <span className="font-semibold">
+                                    {h.text}
+                                  </span>
+                                  {h.detail && (
+                                    <span className="rounded bg-red-100 px-1 text-[9px] font-semibold text-red-800">
+                                      {h.detail}
+                                    </span>
+                                  )}
+                                </span>
+                              ))}
+                            </div>
+                          ) : (
+                            <div
+                              className="space-y-0.5"
+                              data-prompt-order={
+                                isViFirst ? 'vi-first' : 'en-first'
+                              }
+                            >
+                              <div className="font-semibold text-slate-900">
+                                {isViFirst
+                                  ? item.sentenceVi || item.promptTextForTts
+                                  : item.sentenceEn || item.promptTextForTts}
+                              </div>
+                              <div className="text-[11px] text-slate-500">
+                                {isViFirst ? item.sentenceEn : item.sentenceVi}
+                              </div>
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          {renderItemActions(item)}
+                        </td>
+                      </tr>
+                      {isEditing && (
+                        <tr className="bg-slate-50/70">
+                          <td colSpan={5} className="px-3 pb-3">
+                            {renderInlineEditForm(item)}
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
                   );
                 })}
               </tbody>

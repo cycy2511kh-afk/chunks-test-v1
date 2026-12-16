@@ -33,6 +33,271 @@ const ALLOWED_AUDIO_MIME_TYPES = new Set([
 ]);
 
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB
+const DEFAULT_TTS_MODEL = "gemini-3.8-flash-tts";
+const DEFAULT_TTS_VOICE_EN = "Iapetus";
+const DEFAULT_TTS_VOICE_VI = "Callirrhoe";
+const POS_PREFIX_REGEX =
+  /^(?:noun|verb|adjective|adverb|danh từ|động từ|tính từ|trạng từ)\s*:\s*/i;
+
+interface RedHintInput {
+  slot?: number;
+  category?: string;
+  detail?: string;
+  text?: string;
+  translation?: string;
+  placement?: string;
+}
+
+function stripPosPrefix(text: string): string {
+  return text.replace(POS_PREFIX_REGEX, "").trim();
+}
+
+function isGeminiTtsModel(model: string): boolean {
+  return model.trim().toLowerCase().startsWith("gemini-");
+}
+
+function escapeSsmlText(text: string): string {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&apos;");
+}
+
+function normalizeRedHintsForUpdate(rawHints: unknown[]): Array<{
+  slot: 1 | 2 | 3 | 4;
+  category: string;
+  detail?: string;
+  text: string;
+  translation?: string;
+  placement?: string;
+}> {
+  const result: Array<{
+    slot: 1 | 2 | 3 | 4;
+    category: string;
+    detail?: string;
+    text: string;
+    translation?: string;
+    placement?: string;
+  }> = [];
+
+  for (const entry of rawHints.slice(0, 4)) {
+    if (!entry || typeof entry !== "object") continue;
+    const obj = entry as Record<string, unknown>;
+    const rawSlot = Number(obj.slot);
+    const slot = (
+      rawSlot >= 1 && rawSlot <= 4 ? Math.trunc(rawSlot) : result.length + 1
+    ) as 1 | 2 | 3 | 4;
+    const rawText = typeof obj.text === "string" ? obj.text.trim() : "";
+    const text = slot === 2 ? stripPosPrefix(rawText) : rawText;
+    if (!text) continue;
+    const detail = typeof obj.detail === "string" ? obj.detail.trim() : "";
+    const translation =
+      typeof obj.translation === "string" ? obj.translation.trim() : "";
+    const placement =
+      typeof obj.placement === "string" ? obj.placement.trim() : "";
+    result.push({
+      slot,
+      category:
+        typeof obj.category === "string" && obj.category.trim()
+          ? obj.category.trim()
+          : "Chunks",
+      ...(detail ? { detail } : {}),
+      text,
+      ...(translation ? { translation } : {}),
+      ...(placement ? { placement } : {}),
+    });
+  }
+
+  return result.sort((a, b) => a.slot - b.slot);
+}
+
+function buildRedHintsGeminiPrompt(hints: RedHintInput[]): string {
+  const ordered = [...hints]
+    .sort((a, b) => Number(a.slot ?? 0) - Number(b.slot ?? 0))
+    .map((h) => stripPosPrefix(String(h.text ?? "").trim()))
+    .filter(Boolean);
+  if (ordered.length === 0) return "";
+  return ordered.length >= 2 ? ordered.join(" <short pause> ") : ordered[0];
+}
+
+function buildRedHintsSsml(hints: RedHintInput[]): string {
+  const ordered = [...hints]
+    .sort((a, b) => Number(a.slot ?? 0) - Number(b.slot ?? 0))
+    .map((h) => stripPosPrefix(String(h.text ?? "").trim()))
+    .filter(Boolean);
+  if (ordered.length === 0) return "<speak></speak>";
+  const body =
+    ordered.length >= 2
+      ? ordered.map(escapeSsmlText).join(' <break time="1000ms"/> ')
+      : escapeSsmlText(ordered[0]);
+  return `<speak>${body}</speak>`;
+}
+
+function base64ToBytes(base64: string): Uint8Array {
+  const cleaned = base64.replace(/\s+/g, "");
+  const binary = atob(cleaned);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function hasRiffWaveHeader(bytes: Uint8Array): boolean {
+  return (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 && // R
+    bytes[1] === 0x49 && // I
+    bytes[2] === 0x46 && // F
+    bytes[3] === 0x46 && // F
+    bytes[8] === 0x57 && // W
+    bytes[9] === 0x41 && // A
+    bytes[10] === 0x56 && // V
+    bytes[11] === 0x45 // E
+  );
+}
+
+function parseSampleRateFromMimeType(mimeType: string): number {
+  const match = mimeType.match(/rate=(\d+)/i);
+  if (match) {
+    const parsed = Number.parseInt(match[1], 10);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return 24000;
+}
+
+function wrapPcm16AsWav(
+  pcmBytes: Uint8Array,
+  sampleRate = 24000,
+  channels = 1,
+  bitsPerSample = 16,
+): Uint8Array {
+  const byteRate = (sampleRate * channels * bitsPerSample) / 8;
+  const blockAlign = (channels * bitsPerSample) / 8;
+  const dataSize = pcmBytes.byteLength;
+  const out = new Uint8Array(44 + dataSize);
+  const view = new DataView(out.buffer);
+
+  out.set([0x52, 0x49, 0x46, 0x46], 0); // RIFF
+  view.setUint32(4, 36 + dataSize, true);
+  out.set([0x57, 0x41, 0x56, 0x45], 8); // WAVE
+  out.set([0x66, 0x6d, 0x74, 0x20], 12); // fmt 
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, channels, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, byteRate, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, bitsPerSample, true);
+  out.set([0x64, 0x61, 0x74, 0x61], 36); // data
+  view.setUint32(40, dataSize, true);
+  out.set(pcmBytes, 44);
+  return out;
+}
+
+interface TestItemJoinRow {
+  id: string;
+  package_id: string;
+  set_id: string;
+  module_key: string;
+  item_uid: string;
+  mode: number;
+  level: number;
+  order_in_level: number;
+  cvr_ohm: number;
+  cci_a: number;
+  prompt_language: string;
+  prompt_text_for_tts: string;
+  sentence_en: string | null;
+  sentence_vi: string | null;
+  hint_count: number | null;
+  hints_json: unknown;
+  pause_between_hints_sec: number | null;
+  source_green_item_uid: string | null;
+  audio_asset_id: string | null;
+  audio_asset?:
+    | { public_url?: string | null }
+    | Array<{ public_url?: string | null }>
+    | null;
+}
+
+function mapTestItemResponse(row: TestItemJoinRow) {
+  const joinedAsset = Array.isArray(row.audio_asset)
+    ? row.audio_asset[0]
+    : row.audio_asset;
+  const audioUrl = joinedAsset?.public_url ?? undefined;
+  return {
+    id: row.id,
+    packageId: row.package_id,
+    setId: row.set_id,
+    moduleKey: row.module_key,
+    itemUid: row.item_uid,
+    mode: Number(row.mode),
+    level: Number(row.level),
+    orderInLevel: Number(row.order_in_level),
+    cvrOhm: Number(row.cvr_ohm),
+    cciA: Number(row.cci_a),
+    promptLanguage: row.prompt_language,
+    promptTextForTts: row.prompt_text_for_tts,
+    ...(row.sentence_en ? { sentenceEn: row.sentence_en } : {}),
+    ...(row.sentence_vi ? { sentenceVi: row.sentence_vi } : {}),
+    ...(row.hint_count ? { hintCount: row.hint_count } : {}),
+    ...(Array.isArray(row.hints_json) ? { hints: row.hints_json } : {}),
+    pauseBetweenHintsSec: Number(row.pause_between_hints_sec ?? 0),
+    ...(row.source_green_item_uid
+      ? { sourceGreenItemUid: row.source_green_item_uid }
+      : {}),
+    ...(row.audio_asset_id ? { audioAssetId: row.audio_asset_id } : {}),
+    ...(audioUrl ? { audioUrl } : {}),
+  };
+}
+
+async function linkAudioAssetToTestItem(
+  admin: SupabaseClient,
+  testItemId: string,
+  assetId: string,
+): Promise<{ ok: true } | { ok: false; error: string; status: number }> {
+  const { data: itemRow, error: itemErr } = await admin
+    .from("test_items")
+    .select("id, set_id, module_key, item_uid")
+    .eq("id", testItemId)
+    .maybeSingle<{
+      id: string;
+      set_id: string;
+      module_key: string;
+      item_uid: string;
+    }>();
+
+  if (itemErr || !itemRow) {
+    return { ok: false, error: "Target test item not found.", status: 404 };
+  }
+
+  const { error: updateErr } = await admin
+    .from("test_items")
+    .update({ audio_asset_id: assetId })
+    .eq("id", itemRow.id);
+
+  if (updateErr) {
+    return {
+      ok: false,
+      error: updateErr.message ?? "Failed to link audio asset to test item.",
+      status: 500,
+    };
+  }
+
+  if (itemRow.module_key === "green_test") {
+    await admin
+      .from("test_items")
+      .update({ audio_asset_id: assetId })
+      .eq("set_id", itemRow.set_id)
+      .eq("module_key", "blue_test")
+      .eq("source_green_item_uid", itemRow.item_uid);
+  }
+
+  return { ok: true };
+}
 
 interface JoinedAsset {
   public_url?: string | null;
@@ -794,6 +1059,25 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ ok: false, error: decoded.error }, decoded.status);
     }
 
+    const rawTestItemId =
+      body.testItemId === undefined ||
+      body.testItemId === null ||
+      body.testItemId === ""
+        ? null
+        : typeof body.testItemId === "string"
+          ? body.testItemId.trim()
+          : "__invalid__";
+
+    if (
+      rawTestItemId === "__invalid__" ||
+      (rawTestItemId !== null && !UUID_REGEX.test(rawTestItemId))
+    ) {
+      return jsonResponse(
+        { ok: false, error: "testItemId must be a valid UUID." },
+        400,
+      );
+    }
+
     const safeFileName = sanitizeIdentifier(body.fileName, "custom-audio.mp3");
     const safeAssetKey = sanitizeIdentifier(
       body.assetKey,
@@ -850,6 +1134,20 @@ Deno.serve(async (req: Request) => {
       );
     }
 
+    if (rawTestItemId) {
+      const linkResult = await linkAudioAssetToTestItem(
+        admin,
+        rawTestItemId,
+        assetRow.id,
+      );
+      if ("error" in linkResult) {
+        return jsonResponse(
+          { ok: false, error: linkResult.error },
+          linkResult.status,
+        );
+      }
+    }
+
     return jsonResponse({
       ok: true,
       asset: {
@@ -863,6 +1161,506 @@ Deno.serve(async (req: Request) => {
         byteSize: assetRow.byte_size,
         createdAt: assetRow.created_at,
       },
+    });
+  }
+
+  if (action === "generateTtsAudio") {
+    const language = body.language;
+    if (language !== "en" && language !== "vi") {
+      return jsonResponse(
+        { ok: false, error: "language must be 'en' or 'vi'." },
+        400,
+      );
+    }
+
+    const rawTestItemId =
+      body.testItemId === undefined ||
+      body.testItemId === null ||
+      body.testItemId === ""
+        ? null
+        : typeof body.testItemId === "string"
+          ? body.testItemId.trim()
+          : "__invalid__";
+
+    if (
+      rawTestItemId === "__invalid__" ||
+      (rawTestItemId !== null && !UUID_REGEX.test(rawTestItemId))
+    ) {
+      return jsonResponse(
+        { ok: false, error: "testItemId must be a valid UUID." },
+        400,
+      );
+    }
+
+    const rawText = typeof body.text === "string" ? body.text.trim() : "";
+    const isRedHints = body.isRedHints === true;
+    const rawHints = Array.isArray(body.hints)
+      ? (body.hints as RedHintInput[])
+      : [];
+
+    const model =
+      typeof body.model === "string" && body.model.trim()
+        ? body.model.trim()
+        : (getEnv("TTS_MODEL") ?? DEFAULT_TTS_MODEL);
+    const voice =
+      typeof body.voice === "string" && body.voice.trim()
+        ? body.voice.trim()
+        : language === "vi"
+          ? (getEnv("TTS_VOICE_VI") ?? DEFAULT_TTS_VOICE_VI)
+          : (getEnv("TTS_VOICE_EN") ?? DEFAULT_TTS_VOICE_EN);
+
+    const geminiModel = isGeminiTtsModel(model);
+    let synthesizedPrompt = rawText;
+    let isSsml = false;
+
+    if (isRedHints && rawHints.length > 0) {
+      if (geminiModel) {
+        synthesizedPrompt = buildRedHintsGeminiPrompt(rawHints);
+        isSsml = false;
+      } else {
+        synthesizedPrompt = buildRedHintsSsml(rawHints);
+        isSsml = true;
+      }
+    }
+
+    if (!synthesizedPrompt) {
+      return jsonResponse(
+        { ok: false, error: "Non-empty text or hints are required for TTS." },
+        400,
+      );
+    }
+
+    let audioBytes: Uint8Array;
+    let contentType: string;
+    let ext: string;
+
+    if (geminiModel) {
+      const apiKey = getEnv("GEMINI_API_KEY") ?? getEnv("GOOGLE_TTS_API_KEY");
+      if (!apiKey) {
+        return jsonResponse(
+          {
+            ok: false,
+            error:
+              "Server TTS API key (GEMINI_API_KEY or GOOGLE_TTS_API_KEY) is not configured.",
+          },
+          503,
+        );
+      }
+
+      if (model.toLowerCase().startsWith("gemini-3.8-")) {
+        const ttsRes = await fetch(
+          "https://generativelanguage.googleapis.com/v1beta/interactions",
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "x-goog-api-key": apiKey,
+            },
+            body: JSON.stringify({
+              model,
+              input: [
+                {
+                  type: "user_input",
+                  content: [{ type: "text", text: synthesizedPrompt }],
+                },
+              ],
+              response_format: { type: "audio" },
+              generation_config: {
+                speech_config: [{ voice }],
+              },
+            }),
+          },
+        );
+        if (!ttsRes.ok) {
+          const errText = await ttsRes.text();
+          return jsonResponse(
+            {
+              ok: false,
+              error: `Gemini Interactions TTS failed (${ttsRes.status}): ${errText}`,
+            },
+            502,
+          );
+        }
+        const interaction = (await ttsRes.json()) as {
+          output_audio?: { data?: string; mime_type?: string };
+        };
+        const audioData = interaction?.output_audio?.data;
+        const mimeType = interaction?.output_audio?.mime_type ?? "audio/wav";
+        if (!audioData) {
+          return jsonResponse(
+            {
+              ok: false,
+              error: `Gemini Interactions TTS missing output_audio.data for ${model}.`,
+            },
+            502,
+          );
+        }
+        const raw = base64ToBytes(audioData);
+        audioBytes = hasRiffWaveHeader(raw)
+          ? raw
+          : wrapPcm16AsWav(raw, parseSampleRateFromMimeType(mimeType));
+        contentType = "audio/wav";
+        ext = "wav";
+      } else {
+        const ttsRes = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "x-goog-api-key": apiKey,
+            },
+            body: JSON.stringify({
+              contents: [{ role: "user", parts: [{ text: synthesizedPrompt }] }],
+              generationConfig: {
+                responseModalities: ["AUDIO"],
+                speechConfig: {
+                  voiceConfig: {
+                    prebuiltVoiceConfig: { voiceName: voice },
+                  },
+                },
+              },
+            }),
+          },
+        );
+        if (!ttsRes.ok) {
+          const errText = await ttsRes.text();
+          return jsonResponse(
+            {
+              ok: false,
+              error: `Gemini generateContent TTS failed (${ttsRes.status}): ${errText}`,
+            },
+            502,
+          );
+        }
+        const json = (await ttsRes.json()) as {
+          data?: string;
+          candidates?: Array<{
+            content?: {
+              parts?: Array<{
+                inlineData?: { data?: string; mimeType?: string };
+              }>;
+            };
+          }>;
+        };
+        const parts = json?.candidates?.[0]?.content?.parts ?? [];
+        const inlineData = parts.find((p) => p?.inlineData?.data)?.inlineData;
+        const base64Data = inlineData?.data ?? json?.data;
+        const mimeType =
+          inlineData?.mimeType ?? "audio/L16;codec=pcm;rate=24000";
+        if (!base64Data) {
+          return jsonResponse(
+            {
+              ok: false,
+              error: `Gemini generateContent TTS missing audio data for ${model}.`,
+            },
+            502,
+          );
+        }
+        const raw = base64ToBytes(base64Data);
+        audioBytes = hasRiffWaveHeader(raw)
+          ? raw
+          : wrapPcm16AsWav(raw, parseSampleRateFromMimeType(mimeType));
+        contentType = "audio/wav";
+        ext = "wav";
+      }
+    } else {
+      const cloudKey = getEnv("GOOGLE_TTS_API_KEY");
+      if (!cloudKey) {
+        return jsonResponse(
+          {
+            ok: false,
+            error:
+              "Server TTS API key (GEMINI_API_KEY or GOOGLE_TTS_API_KEY) is not configured.",
+          },
+          503,
+        );
+      }
+
+      const voiceConfig =
+        language === "vi"
+          ? { languageCode: "vi-VN", name: "vi-VN-Neural2-A" }
+          : { languageCode: "en-US", name: "en-US-Neural2-F" };
+
+      const ttsRes = await fetch(
+        `https://texttospeech.googleapis.com/v1/text:synthesize?key=${encodeURIComponent(cloudKey)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            input: isSsml
+              ? { ssml: synthesizedPrompt }
+              : { text: synthesizedPrompt },
+            voice: voiceConfig,
+            audioConfig: { audioEncoding: "MP3" },
+          }),
+        },
+      );
+      if (!ttsRes.ok) {
+        const errText = await ttsRes.text();
+        return jsonResponse(
+          {
+            ok: false,
+            error: `Google Cloud TTS failed (${ttsRes.status}): ${errText}`,
+          },
+          502,
+        );
+      }
+      const json = (await ttsRes.json()) as { audioContent?: string };
+      if (!json?.audioContent) {
+        return jsonResponse(
+          { ok: false, error: "Google Cloud TTS returned empty audioContent." },
+          502,
+        );
+      }
+      audioBytes = base64ToBytes(json.audioContent);
+      contentType = "audio/mpeg";
+      ext = "mp3";
+    }
+
+    const safeAssetKey = sanitizeIdentifier(
+      body.assetKey,
+      `tts_${language}_${Date.now()}`,
+    );
+    const storagePath = rawTestItemId
+      ? `items/tts/${safeAssetKey}/${Date.now()}.${ext}`
+      : `tts/${safeAssetKey}/${Date.now()}.${ext}`;
+
+    const textSha256 = rawTestItemId
+      ? await computeSha256Hex(`${model}:${voice}:${synthesizedPrompt}`)
+      : await computeSha256Hex(rawText || synthesizedPrompt);
+
+    const { error: uploadError } = await admin.storage
+      .from("test-audio")
+      .upload(storagePath, audioBytes, {
+        contentType,
+        upsert: true,
+      });
+
+    if (uploadError) {
+      return jsonResponse(
+        { ok: false, error: uploadError.message ?? "Storage upload failed." },
+        500,
+      );
+    }
+
+    const { data: urlData } = admin.storage
+      .from("test-audio")
+      .getPublicUrl(storagePath);
+
+    const { data: assetRow, error: assetError } = await admin
+      .from("test_audio_assets")
+      .upsert(
+        {
+          asset_key: safeAssetKey,
+          storage_bucket: "test-audio",
+          storage_path: storagePath,
+          public_url: urlData.publicUrl,
+          language,
+          source_mode: "tts",
+          text_sha256: textSha256,
+          byte_size: audioBytes.byteLength,
+          tts_model: model,
+          tts_voice: voice,
+          created_by: caller.id,
+        },
+        { onConflict: "asset_key" },
+      )
+      .select(
+        "id, asset_key, storage_bucket, storage_path, public_url, language, source_mode, text_sha256, tts_model, tts_voice",
+      )
+      .single();
+
+    if (assetError || !assetRow) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: assetError?.message ?? "Failed to record TTS audio asset.",
+        },
+        500,
+      );
+    }
+
+    if (rawTestItemId) {
+      const linkResult = await linkAudioAssetToTestItem(
+        admin,
+        rawTestItemId,
+        assetRow.id,
+      );
+      if ("error" in linkResult) {
+        return jsonResponse(
+          { ok: false, error: linkResult.error },
+          linkResult.status,
+        );
+      }
+    }
+
+    return jsonResponse({
+      ok: true,
+      asset: {
+        id: assetRow.id,
+        assetKey: assetRow.asset_key,
+        storageBucket: assetRow.storage_bucket,
+        storagePath: assetRow.storage_path,
+        publicUrl: assetRow.public_url,
+        language: assetRow.language,
+        sourceMode: "tts",
+        textSha256: assetRow.text_sha256,
+        ttsModel: assetRow.tts_model,
+        ttsVoice: assetRow.tts_voice,
+      },
+    });
+  }
+
+  if (action === "updateTestItem") {
+    const itemId = typeof body.itemId === "string" ? body.itemId.trim() : "";
+    if (!UUID_REGEX.test(itemId)) {
+      return jsonResponse(
+        { ok: false, error: "Valid itemId UUID is required." },
+        400,
+      );
+    }
+
+    const { data: existing, error: fetchErr } = await admin
+      .from("test_items")
+      .select(
+        "id, package_id, set_id, module_key, item_uid, mode, level, order_in_level, cvr_ohm, cci_a, prompt_language, prompt_text_for_tts, sentence_en, sentence_vi, hint_count, hints_json, pause_between_hints_sec, source_green_item_uid, audio_asset_id",
+      )
+      .eq("id", itemId)
+      .maybeSingle<TestItemJoinRow>();
+
+    if (fetchErr || !existing) {
+      return jsonResponse({ ok: false, error: "Test item not found." }, 404);
+    }
+
+    const updates: Record<string, unknown> = {};
+
+    if (typeof body.sentenceEn === "string") {
+      updates.sentence_en = body.sentenceEn.trim() || null;
+    }
+    if (typeof body.sentenceVi === "string") {
+      updates.sentence_vi = body.sentenceVi.trim() || null;
+    }
+    if (typeof body.promptTextForTts === "string") {
+      const trimmedPrompt = body.promptTextForTts.trim();
+      if (!trimmedPrompt) {
+        return jsonResponse(
+          { ok: false, error: "promptTextForTts cannot be empty." },
+          400,
+        );
+      }
+      updates.prompt_text_for_tts = trimmedPrompt;
+    }
+
+    if ("audioAssetId" in body) {
+      const rawAudioId = body.audioAssetId;
+      if (rawAudioId === null || rawAudioId === "") {
+        updates.audio_asset_id = null;
+      } else if (
+        typeof rawAudioId === "string" &&
+        UUID_REGEX.test(rawAudioId.trim())
+      ) {
+        updates.audio_asset_id = rawAudioId.trim();
+      } else {
+        return jsonResponse(
+          { ok: false, error: "audioAssetId must be a valid UUID or null." },
+          400,
+        );
+      }
+    }
+
+    if (existing.module_key === "red_test" && Array.isArray(body.hints)) {
+      const normalizedHints = normalizeRedHintsForUpdate(body.hints);
+      if (normalizedHints.length === 0) {
+        return jsonResponse(
+          { ok: false, error: "Red test items require at least one hint." },
+          400,
+        );
+      }
+      const pauseSec = normalizedHints.length >= 2 ? 1.0 : 0.0;
+      const joinedPrompt = normalizedHints
+        .map((h) => h.text)
+        .join(pauseSec > 0 ? " [PAUSE 1.0s] " : " ");
+      updates.hints_json = normalizedHints;
+      updates.hint_count = normalizedHints.length;
+      updates.pause_between_hints_sec = pauseSec;
+      updates.prompt_text_for_tts = joinedPrompt;
+    } else if (
+      existing.module_key !== "red_test" &&
+      typeof body.promptTextForTts !== "string" &&
+      (typeof body.sentenceEn === "string" ||
+        typeof body.sentenceVi === "string")
+    ) {
+      const nextEn =
+        typeof body.sentenceEn === "string"
+          ? body.sentenceEn.trim()
+          : (existing.sentence_en ?? "");
+      const nextVi =
+        typeof body.sentenceVi === "string"
+          ? body.sentenceVi.trim()
+          : (existing.sentence_vi ?? "");
+      const derivedPrompt =
+        existing.prompt_language === "vi"
+          ? nextVi || nextEn
+          : nextEn || nextVi;
+      if (derivedPrompt) {
+        updates.prompt_text_for_tts = derivedPrompt;
+      }
+    }
+
+    if (Object.keys(updates).length === 0) {
+      return jsonResponse(
+        { ok: false, error: "No valid fields provided to update." },
+        400,
+      );
+    }
+
+    const { data: updatedRow, error: updateErr } = await admin
+      .from("test_items")
+      .update(updates)
+      .eq("id", existing.id)
+      .select(
+        "id, package_id, set_id, module_key, item_uid, mode, level, order_in_level, cvr_ohm, cci_a, prompt_language, prompt_text_for_tts, sentence_en, sentence_vi, hint_count, hints_json, pause_between_hints_sec, source_green_item_uid, audio_asset_id, audio_asset:test_audio_assets(public_url)",
+      )
+      .single<TestItemJoinRow>();
+
+    if (updateErr || !updatedRow) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: updateErr?.message ?? "Failed to update test item.",
+        },
+        400,
+      );
+    }
+
+    if (existing.module_key === "green_test") {
+      const blueUpdates: Record<string, unknown> = {};
+      if ("sentence_en" in updates) {
+        blueUpdates.sentence_en = updates.sentence_en;
+      }
+      if ("sentence_vi" in updates) {
+        blueUpdates.sentence_vi = updates.sentence_vi;
+      }
+      if ("prompt_text_for_tts" in updates) {
+        blueUpdates.prompt_text_for_tts = updates.prompt_text_for_tts;
+      }
+      if ("audio_asset_id" in updates) {
+        blueUpdates.audio_asset_id = updates.audio_asset_id;
+      }
+      if (Object.keys(blueUpdates).length > 0) {
+        await admin
+          .from("test_items")
+          .update(blueUpdates)
+          .eq("set_id", existing.set_id)
+          .eq("module_key", "blue_test")
+          .eq("source_green_item_uid", existing.item_uid);
+      }
+    }
+
+    return jsonResponse({
+      ok: true,
+      item: mapTestItemResponse(updatedRow),
     });
   }
 

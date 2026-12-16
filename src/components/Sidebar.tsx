@@ -14,7 +14,10 @@ import {
   UserAccount,
   WorkspaceRole,
 } from '../types/scoring';
-import { hasModuleAccess } from '../lib/test-catalog-preview';
+import {
+  hasAnyTestModuleAccess,
+  hasModuleAccess,
+} from '../lib/test-catalog-preview';
 
 const TEACHER_TEST_NAV_ITEMS: Array<{
   view: Extract<TeacherNavView, 'test_green' | 'test_red' | 'test_blue'>;
@@ -186,31 +189,33 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => onSelectTeacherView('results')}
-            className={`w-full flex items-center justify-between rounded-xl px-3 py-2.5 text-sm transition-colors whitespace-nowrap ${
-              teacherView === 'results'
-                ? 'bg-red-50 font-semibold text-red-800'
-                : 'font-medium text-slate-500 hover:bg-slate-50 hover:text-slate-900'
-            }`}
-          >
-            <span className="flex items-center gap-2.5">
-              <ClipboardCheck
-                className={`w-4 h-4 shrink-0 ${
-                  teacherView === 'results' ? 'text-red-700' : 'text-slate-400'
-                }`}
-              />
-              <span>Test Results</span>
-            </span>
-            <span
-              className={`font-mono text-xs tabular-nums ${
-                teacherView === 'results' ? 'text-red-700' : 'text-slate-400'
+          {hasAnyTestModuleAccess(currentUser) && (
+            <button
+              type="button"
+              onClick={() => onSelectTeacherView('results')}
+              className={`w-full flex items-center justify-between rounded-xl px-3 py-2.5 text-sm transition-colors whitespace-nowrap ${
+                teacherView === 'results'
+                  ? 'bg-red-50 font-semibold text-red-800'
+                  : 'font-medium text-slate-500 hover:bg-slate-50 hover:text-slate-900'
               }`}
             >
-              {resultSessionCount}
-            </span>
-          </button>
+              <span className="flex items-center gap-2.5">
+                <ClipboardCheck
+                  className={`w-4 h-4 shrink-0 ${
+                    teacherView === 'results' ? 'text-red-700' : 'text-slate-400'
+                  }`}
+                />
+                <span>Test Results</span>
+              </span>
+              <span
+                className={`font-mono text-xs tabular-nums ${
+                  teacherView === 'results' ? 'text-red-700' : 'text-slate-400'
+                }`}
+              >
+                {resultSessionCount}
+              </span>
+            </button>
+          )}
 
           <button
             type="button"

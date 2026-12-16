@@ -265,9 +265,6 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
             <h2 className="font-display text-sm font-semibold text-slate-900">
               Create Account
             </h2>
-            <span className="text-[11px] text-slate-400">
-              New accounts start active immediately
-            </span>
           </div>
 
           <form onSubmit={handleSubmit} noValidate className="p-4 space-y-3">
@@ -426,9 +423,8 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
                 <tr className="border-b border-slate-100 bg-slate-50/70 text-[11px] font-semibold text-slate-500">
                   <th className="py-2.5 px-4">Name</th>
                   <th className="py-2.5 px-3">Username</th>
+                  <th className="py-2.5 px-3">Role &amp; Status</th>
                   <th className="py-2.5 px-3">Test Access (G / R / B)</th>
-                  <th className="py-2.5 px-3">Role</th>
-                  <th className="py-2.5 px-3">Status</th>
                   <th className="py-2.5 px-3 text-right">Students</th>
                   <th className="py-2.5 px-4 text-right">Actions</th>
                 </tr>
@@ -437,7 +433,7 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
                 {filteredAccounts.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={7}
+                      colSpan={6}
                       className="py-8 px-4 text-center text-xs text-slate-400"
                     >
                       No {statusFilter === 'all' ? '' : `${statusFilter} `}accounts found.
@@ -467,6 +463,33 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
                       </td>
                       <td className="py-3 px-3 font-mono text-slate-600 whitespace-nowrap">
                         {acc.username}
+                      </td>
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <div className="inline-flex items-center gap-2">
+                          <span
+                            className={`inline-flex items-center gap-1 font-mono text-[11px] font-semibold ${
+                              acc.role === 'admin'
+                                ? 'text-red-800'
+                                : 'text-slate-700'
+                            }`}
+                          >
+                            {acc.role === 'admin' ? (
+                              <Shield className="w-3 h-3 text-red-700" />
+                            ) : (
+                              <UserCheck className="w-3 h-3 text-slate-400" />
+                            )}
+                            <span>{acc.role}</span>
+                          </span>
+                          <span
+                            className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                              acc.status === 'active'
+                                ? 'bg-emerald-50 text-emerald-700'
+                                : 'bg-slate-100 text-slate-500'
+                            }`}
+                          >
+                            {acc.status === 'active' ? 'Active' : 'Inactive'}
+                          </span>
+                        </div>
                       </td>
                       <td className="py-3 px-3 whitespace-nowrap">
                         {acc.role === 'admin' ? (
@@ -509,35 +532,6 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
                             })}
                           </div>
                         )}
-                      </td>
-                      <td className="py-3 px-3 whitespace-nowrap">
-                        <span
-                          className={`inline-flex items-center gap-1 font-mono text-[11px] font-semibold ${
-                            acc.role === 'admin'
-                              ? 'text-red-800'
-                              : 'text-slate-700'
-                          }`}
-                        >
-                          {acc.role === 'admin' ? (
-                            <Shield className="w-3 h-3 text-red-700" />
-                          ) : (
-                            <UserCheck className="w-3 h-3 text-slate-400" />
-                          )}
-                          <span>{acc.role}</span>
-                        </span>
-                      </td>
-                      <td className="py-3 px-3 whitespace-nowrap">
-                        <span
-                          className={`inline-flex items-center gap-1.5 font-mono text-[11px] font-semibold ${
-                            acc.status === 'active'
-                              ? 'text-emerald-700'
-                              : 'text-slate-400'
-                          }`}
-                        >
-                          <span>
-                            {acc.status === 'active' ? 'Active' : 'Inactive'}
-                          </span>
-                        </span>
                       </td>
                       <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700">
                         {studentCount}

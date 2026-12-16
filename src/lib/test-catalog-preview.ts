@@ -62,6 +62,22 @@ export function hasModuleAccess(
   return user.modulePermissions?.[moduleKey] === true;
 }
 
+export function hasAnyTestModuleAccess(
+  user: UserAccount | null | undefined
+): boolean {
+  if (!user || user.status !== 'active') {
+    return false;
+  }
+  if (user.role === 'admin') {
+    return true;
+  }
+  return (
+    hasModuleAccess(user, 'green_test') ||
+    hasModuleAccess(user, 'red_test') ||
+    hasModuleAccess(user, 'blue_test')
+  );
+}
+
 export const TEST_LEVELS_24: TestLevelSpec[] = [
   {
     level: 1,

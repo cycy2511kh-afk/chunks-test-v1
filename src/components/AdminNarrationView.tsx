@@ -5,10 +5,12 @@ import {
   CheckCircle2,
   FileAudio,
   Layers,
+  Loader2,
   Play,
   Save,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   Square,
   Upload,
   Volume2,
@@ -23,7 +25,7 @@ import {
   TestPackage,
   TestSetId,
 } from '../types/scoring';
-import { dataStore } from '../lib/data-store';
+import { dataStore, UpdateTestItemContentInput } from '../lib/data-store';
 import {
   DEFAULT_NARRATION_TEMPLATES,
   isNarrationStale,
@@ -50,23 +52,10 @@ const TEST_MODULES: Array<{ key: TestModuleKey; label: string; badge: string }> 
 const TARGET_TYPES: Array<{
   type: NarrationTargetType;
   label: string;
-  description: string;
 }> = [
-  {
-    type: 'test_intro',
-    label: 'Test Intro',
-    description: 'Played once before Level / Mode intro at the start of a test run',
-  },
-  {
-    type: 'session_intro',
-    label: 'Session Intro',
-    description: 'Level-specific or Mode-specific instruction cue before Q1',
-  },
-  {
-    type: 'test_endtro',
-    label: 'Test Endtro',
-    description: 'Played after the final item is scored before Finish & Save',
-  },
+  { type: 'test_intro', label: 'Test Intro' },
+  { type: 'session_intro', label: 'Session Intro' },
+  { type: 'test_endtro', label: 'Test Endtro' },
 ];
 
 const UUID_REGEX =
@@ -186,12 +175,15 @@ export const AdminNarrationView: React.FC<AdminNarrationViewProps> = ({
   // Action state
   const [isSaving, setIsSaving] = useState(false);
   const [uploadingLang, setUploadingLang] = useState<'en' | 'vi' | null>(null);
+  const [generatingLang, setGeneratingLang] = useState<'en' | 'vi' | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   // Audio preview state
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const [playingLang, setPlayingLang] = useState<'en' | 'vi' | null>(null);
+  const [speakingLang, setSpeakingLang] = useState<'en' | 'vi' | null>(null);
+  const [playingRuleKey, setPlayingRuleKey] = useState<string | null>(null);
 
   const stopPreviewAudio = useCallback(() => {
     if (audioElRef.current) {
@@ -203,7 +195,20 @@ export const AdminNarrationView: React.FC<AdminNarrationViewProps> = ({
       }
       audioElRef.current = null;
     }
+    try {
+      if (
+        typeof window !== 'undefined' &&
+        typeof window.speechSynthesis !== 'undefined' &&
+        typeof window.speechSynthesis.cancel === 'function'
+      ) {
+        window.speechSynthesis.cancel();
+      }
+    } catch {
+      // Ignore SpeechSynthesis cleanup errors
+    }
     setPlayingLang(null);
+    setSpeakingLang(null);
+    setPlayingRuleKey(null);
   }, []);
 
   useEffect(() => {
@@ -475,8 +480,10 @@ export const AdminNarrationView: React.FC<AdminNarrationViewProps> = ({
       audioSourceMode?: NarrationAudioSourceMode;
       audioAssetIdEn?: string | null;
       audioUrlEn?: string | null;
+      assetSha256En?: string | null;
       audioAssetIdVi?: string | null;
       audioUrlVi?: string | null;
+      assetSha256Vi?: string | null;
     }) => {
       const nextMode = overrides?.audioSourceMode ?? audioSourceMode;
       const nextAssetIdEn =
@@ -485,12 +492,20 @@ export const AdminNarrationView: React.FC<AdminNarrationViewProps> = ({
           : audioAssetIdEn;
       const nextUrlEn =
         overrides && 'audioUrlEn' in overrides ? overrides.audioUrlEn : audioUrlEn;
+      const nextAssetShaEn =
+        overrides && 'assetSha256En' in overrides
+          ? overrides.assetSha256En
+          : assetSha256En;
       const nextAssetIdVi =
         overrides && 'audioAssetIdVi' in overrides
           ? overrides.audioAssetIdVi
           : audioAssetIdVi;
       const nextUrlVi =
         overrides && 'audioUrlVi' in overrides ? overrides.audioUrlVi : audioUrlVi;
+      const nextAssetShaVi =
+        overrides && 'assetSha256Vi' in overrides
+          ? overrides.assetSha256Vi
+          : assetSha256Vi;
 
       if (scopeTab === 'package') {
         if (!selectedPackage) {
@@ -506,10 +521,10 @@ export const AdminNarrationView: React.FC<AdminNarrationViewProps> = ({
           customTextVi,
           audioAssetIdEn: nextAssetIdEn ?? null,
           audioUrlEn: nextUrlEn ?? null,
-          assetSha256En,
+          assetSha256En: nextAssetShaEn ?? null,
           audioAssetIdVi: nextAssetIdVi ?? null,
           audioUrlVi: nextUrlVi ?? null,
-          assetSha256Vi,
+          assetSha256Vi: nextAssetShaVi ?? null,
         });
         setSavedRecords((prev) => {
           const idx = prev.findIndex(
@@ -546,10 +561,10 @@ export const AdminNarrationView: React.FC<AdminNarrationViewProps> = ({
           customTextVi,
           audioAssetIdEn: nextAssetIdEn ?? null,
           audioUrlEn: nextUrlEn ?? null,
-          assetSha256En,
+          assetSha256En: nextAssetShaEn ?? null,
           audioAssetIdVi: nextAssetIdVi ?? null,
           audioUrlVi: nextUrlVi ?? null,
-          assetSha256Vi,
+          assetSha256Vi: nextAssetShaVi ?? null,
           isPreviewFallback: usePreviewSession,
         });
         setSavedRecords((prev) => {
@@ -680,6 +695,79 @@ export const AdminNarrationView: React.FC<AdminNarrationViewProps> = ({
     }
   };
 
+  const handleGenerateCueTts = async (lang: 'en' | 'vi') => {
+    if (generatingLang || uploadingLang) return;
+    const rawText = (lang === 'en' ? customTextEn : customTextVi).trim();
+    if (!rawText) {
+      setErrorMsg(`Enter ${lang.toUpperCase()} script text before generating TTS.`);
+      return;
+    }
+
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setGeneratingLang(lang);
+    try {
+      const scopeSlug =
+        scopeTab === 'package'
+          ? selectedPackage?.id ?? `${selectedSetId}-${selectedModuleKey}`
+          : targetSessionId.trim() || 'session';
+      const keySlug = activeLevelOrModeKey ?? 'root';
+      const assetKey = `narration-${scopeTab}-${scopeSlug}-${targetType}-${keySlug}-${lang}`
+        .toLowerCase()
+        .replace(/[^a-z0-9._-]/g, '-');
+
+      const usePreviewTts =
+        scopeTab === 'package'
+          ? selectedPackage?.isPreviewFallback === true
+          : isPackagesPreviewFallback ||
+            selectedSession?.isPreviewFallback === true ||
+            targetSessionId.trim().startsWith('preview-') ||
+            !UUID_REGEX.test(targetSessionId.trim());
+
+      const generated = await dataStore.generateNarrationTtsAudio({
+        text: rawText,
+        language: lang,
+        assetKey,
+        isPreviewFallback: usePreviewTts,
+      });
+
+      setAudioSourceMode('tts');
+      if (lang === 'en') {
+        setAudioAssetIdEn(generated.id);
+        setAudioUrlEn(generated.publicUrl);
+        setAssetSha256En(generated.textSha256);
+        await persistCurrentDraft({
+          audioSourceMode: 'tts',
+          audioAssetIdEn: generated.id,
+          audioUrlEn: generated.publicUrl,
+          assetSha256En: generated.textSha256,
+        });
+      } else {
+        setAudioAssetIdVi(generated.id);
+        setAudioUrlVi(generated.publicUrl);
+        setAssetSha256Vi(generated.textSha256);
+        await persistCurrentDraft({
+          audioSourceMode: 'tts',
+          audioAssetIdVi: generated.id,
+          audioUrlVi: generated.publicUrl,
+          assetSha256Vi: generated.textSha256,
+        });
+      }
+
+      setSuccessMsg(
+        `Generated ${lang.toUpperCase()} TTS audio (${generated.ttsVoice}) and saved config.`
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : `Failed to generate ${lang.toUpperCase()} TTS audio.`
+      );
+    } finally {
+      setGeneratingLang(null);
+    }
+  };
+
   const handleTogglePreviewAudio = (lang: 'en' | 'vi', url: string | null) => {
     if (!url) return;
     if (playingLang === lang) {
@@ -703,6 +791,182 @@ export const AdminNarrationView: React.FC<AdminNarrationViewProps> = ({
       setErrorMsg(`Unable to play ${lang.toUpperCase()} preview audio.`);
     });
   };
+
+  const handleToggleSpeakPreview = (lang: 'en' | 'vi', text: string) => {
+    if (speakingLang === lang) {
+      stopPreviewAudio();
+      return;
+    }
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    stopPreviewAudio();
+    try {
+      if (
+        typeof window === 'undefined' ||
+        typeof window.speechSynthesis === 'undefined' ||
+        typeof SpeechSynthesisUtterance === 'undefined'
+      ) {
+        setErrorMsg('Browser speech synthesis is unavailable.');
+        return;
+      }
+      const utter = new SpeechSynthesisUtterance(trimmed);
+      utter.lang = lang === 'vi' ? 'vi-VN' : 'en-US';
+      utter.rate = 1.0;
+      const done = () => {
+        setSpeakingLang((prev) => (prev === lang ? null : prev));
+      };
+      utter.onend = done;
+      utter.onerror = done;
+      setSpeakingLang(lang);
+      window.speechSynthesis.speak(utter);
+    } catch {
+      setSpeakingLang(null);
+    }
+  };
+
+  const handleToggleRulePreviewAudio = (
+    ruleKey: string,
+    url: string | null | undefined
+  ) => {
+    if (!url) return;
+    if (playingRuleKey === ruleKey) {
+      stopPreviewAudio();
+      return;
+    }
+    stopPreviewAudio();
+    const audio = new Audio(url);
+    audioElRef.current = audio;
+    setPlayingRuleKey(ruleKey);
+    const onDone = () => {
+      if (audioElRef.current === audio) {
+        audioElRef.current = null;
+        setPlayingRuleKey(null);
+      }
+    };
+    audio.addEventListener('ended', onDone, { once: true });
+    audio.addEventListener('error', onDone, { once: true });
+    audio.play().catch(() => {
+      onDone();
+      setErrorMsg('Unable to play saved rule audio.');
+    });
+  };
+
+  const updateCachedItem = useCallback(
+    (updated: TestItem) => {
+      const cacheKey = `${updated.setId}:${updated.moduleKey}`;
+      const existingEntry = itemsCacheRef.current.get(cacheKey);
+      if (existingEntry) {
+        const nextItems = existingEntry.items.map((it) =>
+          it.id === updated.id || it.itemUid === updated.itemUid ? updated : it
+        );
+        itemsCacheRef.current.set(cacheKey, {
+          ...existingEntry,
+          items: nextItems,
+        });
+      }
+
+      if (updated.moduleKey === 'green_test') {
+        itemsCacheRef.current.delete(`${updated.setId}:blue_test`);
+      }
+
+      if (
+        updated.setId === selectedSetId &&
+        updated.moduleKey === selectedModuleKey
+      ) {
+        setPackageItems((prev) =>
+          prev.map((it) =>
+            it.id === updated.id || it.itemUid === updated.itemUid
+              ? updated
+              : it
+          )
+        );
+      }
+    },
+    [selectedModuleKey, selectedSetId]
+  );
+
+  const handleGenerateItemAudio = useCallback(
+    async (item: TestItem): Promise<TestItem> => {
+      const setSlug = item.setId.toLowerCase().replace(/\s+/g, '_');
+      const assetKey = `item_${setSlug}_${item.itemUid}`
+        .toLowerCase()
+        .replace(/[^a-z0-9._-]/g, '-');
+      const generated = await dataStore.generateNarrationTtsAudio({
+        text: item.promptTextForTts,
+        language: item.promptLanguage,
+        assetKey,
+        isRedHints: item.moduleKey === 'red_test',
+        hints: item.hints,
+        testItemId: item.id,
+        itemUid: item.itemUid,
+        moduleKey: item.moduleKey,
+        setId: item.setId,
+        level: item.level,
+        isPreviewFallback:
+          packageItemsPreviewFallback || item.id.startsWith('preview-'),
+      });
+      const updated: TestItem = {
+        ...item,
+        audioAssetId: generated.id,
+        audioUrl: generated.publicUrl,
+      };
+      updateCachedItem(updated);
+      return updated;
+    },
+    [packageItemsPreviewFallback, updateCachedItem]
+  );
+
+  const handleUploadItemAudio = useCallback(
+    async (item: TestItem, file: File): Promise<TestItem> => {
+      const base64Data = await readFileAsBase64(file);
+      const assetKey = `item_custom_${item.itemUid}`
+        .toLowerCase()
+        .replace(/[^a-z0-9._-]/g, '-');
+      const uploaded = await dataStore.uploadTestItemAudio({
+        testItemId: item.id,
+        itemUid: item.itemUid,
+        moduleKey: item.moduleKey,
+        setId: item.setId,
+        level: item.level,
+        fileName: file.name,
+        mimeType: file.type || 'audio/mpeg',
+        base64Data,
+        language: item.promptLanguage,
+        assetKey,
+        isPreviewFallback:
+          packageItemsPreviewFallback || item.id.startsWith('preview-'),
+      });
+      const updated: TestItem = {
+        ...item,
+        audioAssetId: uploaded.id,
+        audioUrl: uploaded.publicUrl,
+      };
+      updateCachedItem(updated);
+      return updated;
+    },
+    [packageItemsPreviewFallback, updateCachedItem]
+  );
+
+  const handleSaveItemContent = useCallback(
+    async (
+      item: TestItem,
+      input: UpdateTestItemContentInput
+    ): Promise<TestItem> => {
+      const updated = await dataStore.updateTestItemContent({
+        ...input,
+        itemId: item.id,
+        itemUid: item.itemUid,
+        moduleKey: item.moduleKey,
+        setId: item.setId,
+        level: item.level,
+        isPreviewFallback:
+          packageItemsPreviewFallback || item.id.startsWith('preview-'),
+      });
+      updateCachedItem(updated);
+      return updated;
+    },
+    [packageItemsPreviewFallback, updateCachedItem]
+  );
 
   const handleSelectSavedRecord = (rec: NarrationConfigRecord) => {
     setTargetType(rec.targetType);
@@ -840,7 +1104,9 @@ export const AdminNarrationView: React.FC<AdminNarrationViewProps> = ({
             items={packageItems}
             loadingItems={loadingPackageItems}
             isPreviewFallback={packageItemsPreviewFallback}
-            onJumpToAudio={() => setActiveTab('audio')}
+            onGenerateItemAudio={handleGenerateItemAudio}
+            onUploadItemAudio={handleUploadItemAudio}
+            onSaveItemContent={handleSaveItemContent}
           />
         )}
 
@@ -906,11 +1172,6 @@ export const AdminNarrationView: React.FC<AdminNarrationViewProps> = ({
                 ? 'Select Test Package (Set × Module)'
                 : 'Select Target Session'}
             </h2>
-            {scopeTab === 'package' && selectedPackage && (
-              <span className="font-mono text-[11px] text-slate-500">
-                {selectedPackage.title}
-              </span>
-            )}
           </div>
 
           <div className="p-4">
@@ -971,7 +1232,7 @@ export const AdminNarrationView: React.FC<AdminNarrationViewProps> = ({
                 </div>
               </div>
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="space-y-3">
                 <div className="space-y-1">
                   <label
                     htmlFor="narration-session-select"
@@ -991,7 +1252,7 @@ export const AdminNarrationView: React.FC<AdminNarrationViewProps> = ({
                   >
                     <option value="">
                       {sessions.length === 0
-                        ? 'No saved sessions yet — enter ID on the right'
+                        ? 'No saved sessions yet — enter ID below'
                         : 'Select a session...'}
                     </option>
                     {testSessions.length > 0 && (
@@ -1018,22 +1279,24 @@ export const AdminNarrationView: React.FC<AdminNarrationViewProps> = ({
                   </select>
                 </div>
 
-                <div className="space-y-1">
-                  <label
-                    htmlFor="narration-session-id-input"
-                    className="block text-xs font-medium text-slate-700"
-                  >
-                    Target Session ID
-                  </label>
-                  <input
-                    id="narration-session-id-input"
-                    type="text"
-                    value={targetSessionId}
-                    onChange={(e) => setTargetSessionId(e.target.value)}
-                    placeholder="Enter session UUID or preview session ID"
-                    className="w-full px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-red-700"
-                  />
-                </div>
+                {sessions.length === 0 && (
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="narration-session-id-input"
+                      className="block text-xs font-medium text-slate-700"
+                    >
+                      Target Session ID
+                    </label>
+                    <input
+                      id="narration-session-id-input"
+                      type="text"
+                      value={targetSessionId}
+                      onChange={(e) => setTargetSessionId(e.target.value)}
+                      placeholder="Enter session UUID or preview session ID"
+                      className="w-full px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-red-700"
+                    />
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -1139,16 +1402,13 @@ export const AdminNarrationView: React.FC<AdminNarrationViewProps> = ({
                       type="button"
                       aria-pressed={targetType === item.type}
                       onClick={() => setTargetType(item.type)}
-                      className={`px-2.5 py-2 rounded-lg border text-left transition-colors ${
+                      className={`px-2.5 py-2 rounded-lg border text-center transition-colors ${
                         targetType === item.type
                           ? 'border-red-300 bg-red-50 text-red-900'
                           : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-white hover:text-slate-900'
                       }`}
                     >
                       <div className="text-xs font-semibold">{item.label}</div>
-                      <div className="font-mono text-[10px] opacity-75">
-                        {item.type}
-                      </div>
                     </button>
                   ))}
                 </div>
@@ -1230,32 +1490,25 @@ export const AdminNarrationView: React.FC<AdminNarrationViewProps> = ({
 
             {/* Independent ON/OFF Switch + Audio Source Mode */}
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200/80 bg-slate-50/70 px-3.5 py-3">
-              <div className="flex items-center gap-3">
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={enabled}
-                  aria-label="Enable narration cue"
-                  onClick={() => setEnabled((prev) => !prev)}
-                  className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors ${
-                    enabled
-                      ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-                      : 'border-slate-300 bg-white text-slate-600'
+              <button
+                type="button"
+                role="switch"
+                aria-checked={enabled}
+                aria-label="Enable narration cue"
+                onClick={() => setEnabled((prev) => !prev)}
+                className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors ${
+                  enabled
+                    ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                    : 'border-slate-300 bg-white text-slate-600'
+                }`}
+              >
+                <span
+                  className={`w-2.5 h-2.5 rounded-full ${
+                    enabled ? 'bg-emerald-600' : 'bg-slate-400'
                   }`}
-                >
-                  <span
-                    className={`w-2.5 h-2.5 rounded-full ${
-                      enabled ? 'bg-emerald-600' : 'bg-slate-400'
-                    }`}
-                  />
-                  <span>{enabled ? 'Cue ON' : 'Cue OFF'}</span>
-                </button>
-                <span className="text-xs text-slate-500">
-                  {enabled
-                    ? 'Plays automatically when triggered in runner'
-                    : 'Skipped during test runs'}
-                </span>
-              </div>
+                />
+                <span>{enabled ? 'Cue ON' : 'Cue OFF'}</span>
+              </button>
 
               <div
                 role="group"
@@ -1325,26 +1578,55 @@ export const AdminNarrationView: React.FC<AdminNarrationViewProps> = ({
                 />
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100">
-                  <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer transition-colors">
-                    <Upload className="w-3.5 h-3.5 text-slate-500" />
-                    <span>
-                      {uploadingLang === 'en'
-                        ? 'Uploading EN...'
-                        : 'Upload EN Audio'}
-                    </span>
-                    <input
-                      type="file"
-                      accept="audio/*"
-                      aria-label="Upload EN custom audio"
-                      disabled={uploadingLang !== null}
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        e.target.value = '';
-                        void handleAudioFileUpload('en', file);
-                      }}
-                      className="sr-only"
-                    />
-                  </label>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="generate-tts-en"
+                      disabled={
+                        generatingLang !== null ||
+                        uploadingLang !== null ||
+                        !customTextEn.trim() ||
+                        (scopeTab === 'package' && !selectedPackage) ||
+                        (scopeTab === 'session' && !targetSessionId.trim())
+                      }
+                      onClick={() => void handleGenerateCueTts('en')}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 disabled:opacity-50 disabled:cursor-not-allowed text-xs font-semibold text-red-800 transition-colors"
+                    >
+                      {generatingLang === 'en' ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Sparkles className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {generatingLang === 'en'
+                          ? 'Generating EN...'
+                          : 'Generate EN Audio'}
+                      </span>
+                    </button>
+
+                    <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer transition-colors">
+                      <Upload className="w-3.5 h-3.5 text-slate-500" />
+                      <span>
+                        {uploadingLang === 'en'
+                          ? 'Uploading EN...'
+                          : 'Upload EN Audio'}
+                      </span>
+                      <input
+                        type="file"
+                        accept="audio/*"
+                        aria-label="Upload EN custom audio"
+                        disabled={
+                          uploadingLang !== null || generatingLang !== null
+                        }
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          void handleAudioFileUpload('en', file);
+                        }}
+                        className="sr-only"
+                      />
+                    </label>
+                  </div>
 
                   {audioUrlEn ? (
                     <button
@@ -1365,9 +1647,27 @@ export const AdminNarrationView: React.FC<AdminNarrationViewProps> = ({
                       )}
                     </button>
                   ) : (
-                    <span className="text-[11px] text-slate-400">
-                      No EN audio file attached
-                    </span>
+                    <button
+                      type="button"
+                      aria-label="Speak Preview (EN)"
+                      disabled={!customTextEn.trim()}
+                      onClick={() =>
+                        handleToggleSpeakPreview('en', customTextEn)
+                      }
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-50 text-xs font-semibold text-slate-700 transition-colors"
+                    >
+                      {speakingLang === 'en' ? (
+                        <>
+                          <Square className="w-3 h-3 fill-current" />
+                          <span>Stop Speak</span>
+                        </>
+                      ) : (
+                        <>
+                          <Play className="w-3 h-3 fill-current" />
+                          <span>Speak Preview</span>
+                        </>
+                      )}
+                    </button>
                   )}
                 </div>
               </div>
@@ -1406,26 +1706,55 @@ export const AdminNarrationView: React.FC<AdminNarrationViewProps> = ({
                 />
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100">
-                  <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer transition-colors">
-                    <Upload className="w-3.5 h-3.5 text-slate-500" />
-                    <span>
-                      {uploadingLang === 'vi'
-                        ? 'Uploading VI...'
-                        : 'Upload VI Audio'}
-                    </span>
-                    <input
-                      type="file"
-                      accept="audio/*"
-                      aria-label="Upload VI custom audio"
-                      disabled={uploadingLang !== null}
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        e.target.value = '';
-                        void handleAudioFileUpload('vi', file);
-                      }}
-                      className="sr-only"
-                    />
-                  </label>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="generate-tts-vi"
+                      disabled={
+                        generatingLang !== null ||
+                        uploadingLang !== null ||
+                        !customTextVi.trim() ||
+                        (scopeTab === 'package' && !selectedPackage) ||
+                        (scopeTab === 'session' && !targetSessionId.trim())
+                      }
+                      onClick={() => void handleGenerateCueTts('vi')}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 disabled:opacity-50 disabled:cursor-not-allowed text-xs font-semibold text-red-800 transition-colors"
+                    >
+                      {generatingLang === 'vi' ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Sparkles className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {generatingLang === 'vi'
+                          ? 'Generating VI...'
+                          : 'Generate VI Audio'}
+                      </span>
+                    </button>
+
+                    <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer transition-colors">
+                      <Upload className="w-3.5 h-3.5 text-slate-500" />
+                      <span>
+                        {uploadingLang === 'vi'
+                          ? 'Uploading VI...'
+                          : 'Upload VI Audio'}
+                      </span>
+                      <input
+                        type="file"
+                        accept="audio/*"
+                        aria-label="Upload VI custom audio"
+                        disabled={
+                          uploadingLang !== null || generatingLang !== null
+                        }
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          void handleAudioFileUpload('vi', file);
+                        }}
+                        className="sr-only"
+                      />
+                    </label>
+                  </div>
 
                   {audioUrlVi ? (
                     <button
@@ -1446,9 +1775,27 @@ export const AdminNarrationView: React.FC<AdminNarrationViewProps> = ({
                       )}
                     </button>
                   ) : (
-                    <span className="text-[11px] text-slate-400">
-                      No VI audio file attached
-                    </span>
+                    <button
+                      type="button"
+                      aria-label="Speak Preview (VI)"
+                      disabled={!customTextVi.trim()}
+                      onClick={() =>
+                        handleToggleSpeakPreview('vi', customTextVi)
+                      }
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-50 text-xs font-semibold text-slate-700 transition-colors"
+                    >
+                      {speakingLang === 'vi' ? (
+                        <>
+                          <Square className="w-3 h-3 fill-current" />
+                          <span>Stop Speak</span>
+                        </>
+                      ) : (
+                        <>
+                          <Play className="w-3 h-3 fill-current" />
+                          <span>Speak Preview</span>
+                        </>
+                      )}
+                    </button>
                   )}
                 </div>
               </div>
@@ -1460,6 +1807,7 @@ export const AdminNarrationView: React.FC<AdminNarrationViewProps> = ({
                 disabled={
                   isSaving ||
                   uploadingLang !== null ||
+                  generatingLang !== null ||
                   (scopeTab === 'package' && !selectedPackage) ||
                   (scopeTab === 'session' && !targetSessionId.trim())
                 }
@@ -1497,19 +1845,27 @@ export const AdminNarrationView: React.FC<AdminNarrationViewProps> = ({
                 const stale =
                   rec.audioSourceMode === 'tts' &&
                   (isNarrationStale(rec, 'en') || isNarrationStale(rec, 'vi'));
+                const ruleLabel = formatKeyLabel(
+                  rec.targetType,
+                  rec.levelOrModeKey
+                );
+                const enRuleKey = `${rec.id}:en`;
+                const viRuleKey = `${rec.id}:vi`;
                 return (
-                  <button
+                  <div
                     key={rec.id}
-                    type="button"
-                    onClick={() => handleSelectSavedRecord(rec)}
-                    className="w-full px-4 py-2.5 text-left hover:bg-slate-50 flex flex-wrap items-center justify-between gap-2 transition-colors"
+                    className="w-full px-4 py-2.5 hover:bg-slate-50 flex flex-wrap items-center justify-between gap-2 transition-colors"
                   >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="text-xs font-semibold text-slate-800">
-                        {formatKeyLabel(rec.targetType, rec.levelOrModeKey)}
+                    <button
+                      type="button"
+                      onClick={() => handleSelectSavedRecord(rec)}
+                      className="flex items-center gap-2 min-w-0 text-left flex-1"
+                    >
+                      <span className="text-xs font-semibold text-slate-800 truncate">
+                        {ruleLabel}
                       </span>
                       <span
-                        className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-semibold shrink-0 ${
                           rec.enabled
                             ? 'bg-emerald-50 text-emerald-800'
                             : 'bg-slate-100 text-slate-500'
@@ -1517,8 +1873,48 @@ export const AdminNarrationView: React.FC<AdminNarrationViewProps> = ({
                       >
                         {rec.enabled ? 'ON' : 'OFF'}
                       </span>
-                    </div>
-                    <div className="flex items-center gap-2">
+                    </button>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {rec.audioUrlEn && (
+                        <button
+                          type="button"
+                          aria-label={`Play EN audio for ${ruleLabel}`}
+                          onClick={() =>
+                            handleToggleRulePreviewAudio(
+                              enRuleKey,
+                              rec.audioUrlEn
+                            )
+                          }
+                          className="inline-flex items-center gap-1 rounded border border-red-200 bg-red-50 hover:bg-red-100 px-1.5 py-0.5 text-[10px] font-semibold text-red-800 transition-colors"
+                        >
+                          {playingRuleKey === enRuleKey ? (
+                            <Square className="w-2.5 h-2.5 fill-current" />
+                          ) : (
+                            <Play className="w-2.5 h-2.5 fill-current" />
+                          )}
+                          <span>EN</span>
+                        </button>
+                      )}
+                      {rec.audioUrlVi && (
+                        <button
+                          type="button"
+                          aria-label={`Play VI audio for ${ruleLabel}`}
+                          onClick={() =>
+                            handleToggleRulePreviewAudio(
+                              viRuleKey,
+                              rec.audioUrlVi
+                            )
+                          }
+                          className="inline-flex items-center gap-1 rounded border border-red-200 bg-red-50 hover:bg-red-100 px-1.5 py-0.5 text-[10px] font-semibold text-red-800 transition-colors"
+                        >
+                          {playingRuleKey === viRuleKey ? (
+                            <Square className="w-2.5 h-2.5 fill-current" />
+                          ) : (
+                            <Play className="w-2.5 h-2.5 fill-current" />
+                          )}
+                          <span>VI</span>
+                        </button>
+                      )}
                       {rec.audioSourceMode === 'custom_upload' ? (
                         <span className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800">
                           Custom Audio
@@ -1533,7 +1929,7 @@ export const AdminNarrationView: React.FC<AdminNarrationViewProps> = ({
                         </span>
                       )}
                     </div>
-                  </button>
+                  </div>
                 );
               })}
             </div>

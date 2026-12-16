@@ -14,7 +14,10 @@ import {
   UserAccount,
   WorkspaceRole,
 } from '../types/scoring';
-import { hasModuleAccess } from '../lib/test-catalog-preview';
+import {
+  hasAnyTestModuleAccess,
+  hasModuleAccess,
+} from '../lib/test-catalog-preview';
 
 const TEACHER_TEST_MOBILE_ITEMS: Array<{
   view: Extract<TeacherNavView, 'test_green' | 'test_red' | 'test_blue'>;
@@ -150,25 +153,27 @@ export const MobileSubNavBar: React.FC<MobileSubNavProps> = ({
             <span>Live Session</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => onSelectTeacherView('results')}
-            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs transition-colors whitespace-nowrap shrink-0 ${
-              teacherView === 'results'
-                ? 'bg-red-50 font-semibold text-red-800'
-                : 'font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-900'
-            }`}
-          >
-            <ClipboardCheck
-              className={`w-3.5 h-3.5 ${
-                teacherView === 'results' ? 'text-red-700' : 'text-slate-400'
+          {hasAnyTestModuleAccess(currentUser) && (
+            <button
+              type="button"
+              onClick={() => onSelectTeacherView('results')}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs transition-colors whitespace-nowrap shrink-0 ${
+                teacherView === 'results'
+                  ? 'bg-red-50 font-semibold text-red-800'
+                  : 'font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-900'
               }`}
-            />
-            <span>Test Results</span>
-            <span className="font-mono text-[10px] opacity-75 tabular-nums">
-              {resultSessionCount}
-            </span>
-          </button>
+            >
+              <ClipboardCheck
+                className={`w-3.5 h-3.5 ${
+                  teacherView === 'results' ? 'text-red-700' : 'text-slate-400'
+                }`}
+              />
+              <span>Test Results</span>
+              <span className="font-mono text-[10px] opacity-75 tabular-nums">
+                {resultSessionCount}
+              </span>
+            </button>
+          )}
 
           <button
             type="button"
