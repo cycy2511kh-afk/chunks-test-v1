@@ -89,8 +89,10 @@ export interface ComputedMetrics {
   awarenessRecovery: number | null;
   focusStability: number | null;
   percentN: number | null; // Displayed as "%R1"
+  percentR1Weighted: number | null; // 0–100 scale, displayed as bold "%R1"
   percentBigN: number | null; // Displayed as "n mean"
   percentR2: number | null; // Displayed as "%R2"
+  percentR2Weighted: number | null; // 0–100 scale, displayed as bold "%R2"
   probeOutcomeIndigoCount: number;
   probeOutcomeYellowCount: number;
   probeOutcomeIndigoRate: number | null;

@@ -988,4 +988,66 @@ describe('computeSessionTrends & formatters', () => {
     expect(formatPct(scenario1.percentR2)).toBe('66.7%');
     expect(formatNum(scenario1.percentBigN, 2)).toBe('1.33');
   });
+
+  it('computes weighted %R1 and %R2 using COLOR_PERCENT_X_VALUES weights', () => {
+    const empty = computeMetrics([]);
+    expect(empty.percentR1Weighted).toBeNull();
+    expect(empty.percentR2Weighted).toBeNull();
+
+    const probeOpenOnly = computeMetrics([
+      makeAttempt({
+        status: 'probe_open',
+        effectiveColor: 'green',
+        enteredProbeFlow: true,
+        probeEventCount: 1,
+      }),
+    ]);
+    expect(probeOpenOnly.percentR1Weighted).toBeNull();
+    expect(probeOpenOnly.percentR2Weighted).toBeNull();
+
+    const warmOnly = computeMetrics([
+      makeAttempt({ effectiveColor: 'red' }),
+      makeAttempt({ effectiveColor: 'orange' }),
+      makeAttempt({ effectiveColor: 'yellow' }),
+    ]);
+    expect(warmOnly.percentR1Weighted).toBe(0);
+    expect(warmOnly.percentR2Weighted).toBeNull();
+
+    // 5 finalized: R, O, G->B->I (probeEventCount=2), P, G->Y (probeEventCount=0)
+    // G=2, P=1 -> (50*2 + 100*1) / 5 = 40.0
+    // B=1, I=1, probedY=1 -> (67*1 + 84*1) / 3 = 151/3
+    const mixed = computeMetrics([
+      makeAttempt({ effectiveColor: 'red' }),
+      makeAttempt({ effectiveColor: 'orange' }),
+      makeAttempt({
+        effectiveColor: 'indigo',
+        enteredProbeFlow: true,
+        probeEventCount: 2,
+      }),
+      makeAttempt({ effectiveColor: 'purple' }),
+      makeAttempt({
+        effectiveColor: 'yellow',
+        enteredProbeFlow: true,
+        probeEventCount: 0,
+      }),
+    ]);
+    expect(mixed.percentR1Weighted).toBeCloseTo(40, 8);
+    expect(mixed.percentR2Weighted).toBeCloseTo((67 + 84) / 3, 8);
+    // Original unweighted %R1 and %R2 remain unchanged
+    expect(mixed.percentN).toBeCloseTo(0.6, 8);
+    expect(mixed.percentR2).toBeCloseTo(2 / 3, 8);
+
+    // Non-probed yellow does not enter percentR2Weighted denominator
+    const withNonProbedYellow = computeMetrics([
+      makeAttempt({ effectiveColor: 'yellow', enteredProbeFlow: false }),
+      makeAttempt({
+        effectiveColor: 'indigo',
+        enteredProbeFlow: true,
+        probeEventCount: 1,
+      }),
+    ]);
+    // G=1, P=0, finalized=2 -> 25; B=0, I=1, probedY=0 -> 84
+    expect(withNonProbedYellow.percentR1Weighted).toBeCloseTo(25, 8);
+    expect(withNonProbedYellow.percentR2Weighted).toBeCloseTo(84, 8);
+  });
 });

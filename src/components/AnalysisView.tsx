@@ -28,6 +28,7 @@ import {
   UserAccount,
 } from '../types/scoring';
 import {
+  COLOR_PERCENT_X_VALUES,
   computeMetrics,
   formatNum,
   formatPct,
@@ -66,26 +67,69 @@ type OverviewMetricKey =
   | 'nDepthMax'
   | 'nDepthAvg'
   | 'percentN'
+  | 'percentR1Weighted'
   | 'percentR2'
+  | 'percentR2Weighted'
   | 'percentBigN';
 
 const OVERVIEW_METRICS_STORAGE_KEY = 'chunks-scoring:overview-visible-metrics';
 const OVERVIEW_METRICS_VERSION_KEY =
   'chunks-scoring:overview-visible-metrics:version';
+const OVERVIEW_METRICS_VERSION = '3';
 
-const OVERVIEW_METRIC_OPTIONS: Array<{ key: OverviewMetricKey; label: string }> = [
+const OVERVIEW_METRIC_OPTIONS: Array<{
+  key: OverviewMetricKey;
+  label: string;
+  bold?: boolean;
+  title?: string;
+}> = [
   { key: 'rfc', label: 'RFC' },
   { key: 'percentC', label: '%c' },
   { key: 'nCount', label: 'Chunks Count (n_count)' },
   { key: 'nDepthMax', label: 'Max Chunks (n_depth_max)' },
   { key: 'nDepthAvg', label: 'Avg Chunks (n_depth_avg)' },
-  { key: 'percentN', label: '%R1' },
-  { key: 'percentR2', label: '%R2' },
+  {
+    key: 'percentN',
+    label: '%R1',
+    title: '%R1 — (Green + Purple) / finalized',
+  },
+  {
+    key: 'percentR1Weighted',
+    label: '%R1',
+    bold: true,
+    title: '%R1 (weighted) — (50%×Green + 100%×Purple) / finalized',
+  },
+  {
+    key: 'percentR2',
+    label: '%R2',
+    title: '%R2 — (Blue + Indigo) / (probed Yellow + Blue + Indigo)',
+  },
+  {
+    key: 'percentR2Weighted',
+    label: '%R2',
+    bold: true,
+    title:
+      '%R2 (weighted) — (67%×Blue + 84%×Indigo) / (probed Yellow + Blue + Indigo)',
+  },
   { key: 'percentBigN', label: 'n mean' },
 ];
 
 const ALL_OVERVIEW_METRIC_KEYS: OverviewMetricKey[] =
   OVERVIEW_METRIC_OPTIONS.map((m) => m.key);
+
+function insertMetricAfter(
+  list: OverviewMetricKey[],
+  key: OverviewMetricKey,
+  anchor: OverviewMetricKey
+) {
+  if (list.includes(key)) return;
+  const idx = list.indexOf(anchor);
+  if (idx >= 0) {
+    list.splice(idx + 1, 0, key);
+  } else {
+    list.push(key);
+  }
+}
 
 function loadVisibleOverviewMetrics(): OverviewMetricKey[] {
   try {
@@ -98,13 +142,12 @@ function loadVisibleOverviewMetrics(): OverviewMetricKey[] {
       validSet.has(String(k))
     );
     const version = window.localStorage.getItem(OVERVIEW_METRICS_VERSION_KEY);
-    if (version !== '2' && !filtered.includes('percentR2')) {
-      const percentNIndex = filtered.indexOf('percentN');
-      if (percentNIndex >= 0) {
-        filtered.splice(percentNIndex + 1, 0, 'percentR2');
-      } else {
-        filtered.push('percentR2');
-      }
+    if (version !== '2' && version !== OVERVIEW_METRICS_VERSION) {
+      insertMetricAfter(filtered, 'percentR2', 'percentN');
+    }
+    if (version !== OVERVIEW_METRICS_VERSION) {
+      insertMetricAfter(filtered, 'percentR1Weighted', 'percentN');
+      insertMetricAfter(filtered, 'percentR2Weighted', 'percentR2');
     }
     return filtered;
   } catch {
@@ -142,7 +185,7 @@ const MetricTooltip: React.FC<{ label: string; detail: string }> = ({
     </button>
     <span
       role="tooltip"
-      className="pointer-events-none invisible opacity-0 group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100 transition-opacity absolute right-0 bottom-full mb-1.5 z-30 w-56 rounded-lg border border-slate-700/80 bg-slate-900 px-2.5 py-2 text-[11px] font-mono leading-snug text-slate-100 shadow-lg whitespace-pre-line text-left"
+      className="pointer-events-none invisible opacity-0 group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100 transition-opacity absolute right-0 bottom-full mb-1.5 z-30 w-64 rounded-lg border border-slate-700/80 bg-slate-900 px-2.5 py-2 text-[11px] font-mono leading-snug text-slate-100 shadow-lg whitespace-pre-line text-left"
     >
       {detail}
     </span>
@@ -182,7 +225,10 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
         OVERVIEW_METRICS_STORAGE_KEY,
         JSON.stringify(visibleMetrics)
       );
-      window.localStorage.setItem(OVERVIEW_METRICS_VERSION_KEY, '2');
+      window.localStorage.setItem(
+        OVERVIEW_METRICS_VERSION_KEY,
+        OVERVIEW_METRICS_VERSION
+      );
     } catch {
       // ignore storage errors
     }
@@ -658,8 +704,12 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                             key={opt.key}
                             type="button"
                             aria-pressed={active}
+                            aria-label={opt.title ?? opt.label}
+                            title={opt.title}
                             onClick={() => toggleOverviewMetric(opt.key)}
-                            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] transition-colors ${
+                              opt.bold ? 'font-extrabold' : 'font-semibold'
+                            } ${
                               active
                                 ? 'border-red-200 bg-red-50 text-red-800'
                                 : 'border-slate-200 bg-slate-50 text-slate-400 hover:text-slate-700'
@@ -811,6 +861,36 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                   </div>
                   )}
 
+                  {/* 6b. Bold %R1 (weighted) = (50%×Green + 100%×Purple) / finalized */}
+                  {isMetricVisible('percentR1Weighted') && (
+                  <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm p-3.5">
+                    <div className="flex items-center justify-between gap-1.5 text-xs text-slate-500">
+                      <strong className="font-extrabold text-slate-900 truncate">%R1</strong>
+                      <div className="inline-flex items-center gap-1.5 shrink-0">
+                        <span className="inline-flex items-center gap-1">
+                          <span
+                            className="w-2 h-2 rounded-full"
+                            style={{ backgroundColor: SPECTRUM_META.green.hex }}
+                          />
+                          <span
+                            className="w-2 h-2 rounded-full"
+                            style={{ backgroundColor: SPECTRUM_META.purple.hex }}
+                          />
+                        </span>
+                        <MetricTooltip
+                          label="%R1 (weighted)"
+                          detail={`Weighted %R1: (${COLOR_PERCENT_X_VALUES.green}%×G + ${COLOR_PERCENT_X_VALUES.purple}%×P) / finalized\n(${COLOR_PERCENT_X_VALUES.green}×${metrics.breakdown.byColor.green} + ${COLOR_PERCENT_X_VALUES.purple}×${metrics.breakdown.byColor.purple}) / ${metrics.finalizedCount}\nScale: G=${COLOR_PERCENT_X_VALUES.green}%, P=${COLOR_PERCENT_X_VALUES.purple}%`}
+                        />
+                      </div>
+                    </div>
+                    <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums mt-1.5">
+                      {metrics.percentR1Weighted !== null
+                        ? `${metrics.percentR1Weighted.toFixed(1)}%`
+                        : '—'}
+                    </div>
+                  </div>
+                  )}
+
                   {/* 7. %R2 = (Blue + Indigo) / (probed Yellow + Blue + Indigo) */}
                   {isMetricVisible('percentR2') && (
                   <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm p-3.5">
@@ -839,6 +919,40 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                     </div>
                     <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums mt-1.5">
                       {formatPct(metrics.percentR2)}
+                    </div>
+                  </div>
+                  )}
+
+                  {/* 7b. Bold %R2 (weighted) = (67%×Blue + 84%×Indigo) / (probed Yellow + Blue + Indigo) */}
+                  {isMetricVisible('percentR2Weighted') && (
+                  <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm p-3.5">
+                    <div className="flex items-center justify-between gap-1.5 text-xs text-slate-500">
+                      <strong className="font-extrabold text-slate-900 truncate">%R2</strong>
+                      <div className="inline-flex items-center gap-1.5 shrink-0">
+                        <span className="inline-flex items-center gap-1">
+                          <span
+                            className="w-2 h-2 rounded-full"
+                            style={{ backgroundColor: SPECTRUM_META.blue.hex }}
+                          />
+                          <span
+                            className="w-2 h-2 rounded-full"
+                            style={{ backgroundColor: SPECTRUM_META.indigo.hex }}
+                          />
+                          <span
+                            className="w-2 h-2 rounded-full"
+                            style={{ backgroundColor: SPECTRUM_META.yellow.hex }}
+                          />
+                        </span>
+                        <MetricTooltip
+                          label="%R2 (weighted)"
+                          detail={`Weighted %R2: (${COLOR_PERCENT_X_VALUES.blue}%×B + ${COLOR_PERCENT_X_VALUES.indigo}%×I) / (probed Y + B + I)\n(${COLOR_PERCENT_X_VALUES.blue}×${metrics.breakdown.byColor.blue} + ${COLOR_PERCENT_X_VALUES.indigo}×${metrics.breakdown.byColor.indigo}) / (${metrics.probeOutcomeYellowCount} + ${metrics.breakdown.byColor.blue} + ${metrics.breakdown.byColor.indigo})\nScale: B=${COLOR_PERCENT_X_VALUES.blue}%, I=${COLOR_PERCENT_X_VALUES.indigo}%`}
+                        />
+                      </div>
+                    </div>
+                    <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums mt-1.5">
+                      {metrics.percentR2Weighted !== null
+                        ? `${metrics.percentR2Weighted.toFixed(1)}%`
+                        : '—'}
                     </div>
                   </div>
                   )}

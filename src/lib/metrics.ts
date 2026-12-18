@@ -384,6 +384,14 @@ export function computeMetrics(
   const percentN =
     finalizedCount > 0 ? greenPlusPurpleCount / finalizedCount : null;
 
+  // 12b. Bold %R1 (weighted, 0–100) = (50*green + 100*purple) / finalizedCount
+  const percentR1Weighted =
+    finalizedCount > 0
+      ? (COLOR_PERCENT_X_VALUES.green * byColor.green +
+          COLOR_PERCENT_X_VALUES.purple * purpleAttempts) /
+        finalizedCount
+      : null;
+
   // 13. n mean = sum(chunk depths of probed questions) / (probed questions + purple questions)
   const probeDepthSum = probeDepths.reduce((sum, d) => sum + d, 0);
   const percentBigNDenom = probed.length + purpleAttempts;
@@ -408,6 +416,14 @@ export function computeMetrics(
   const percentR2Denom = probeOutcomeYellowCount + percentR2Numer;
   const percentR2 = percentR2Denom > 0 ? percentR2Numer / percentR2Denom : null;
 
+  // 15b. Bold %R2 (weighted, 0–100) = (67*blue + 84*indigo) / (probedYellowCount + blue + indigo)
+  const percentR2Weighted =
+    percentR2Denom > 0
+      ? (COLOR_PERCENT_X_VALUES.blue * byColor.blue +
+          COLOR_PERCENT_X_VALUES.indigo * byColor.indigo) /
+        percentR2Denom
+      : null;
+
   return {
     breakdown,
     finalizedCount,
@@ -425,8 +441,10 @@ export function computeMetrics(
     awarenessRecovery,
     focusStability,
     percentN,
+    percentR1Weighted,
     percentBigN,
     percentR2,
+    percentR2Weighted,
     probeOutcomeIndigoCount,
     probeOutcomeYellowCount,
     probeOutcomeIndigoRate,
