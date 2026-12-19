@@ -175,8 +175,8 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
   const [shareCopied, setShareCopied] = useState(false);
   const [speedMenuOpen, setSpeedMenuOpen] = useState(false);
   const [fontSizeScale, setFontSizeScale] = useState<PromptFontSizeScale>('md');
-  const [redRevealMode, setRedRevealMode] = useState<RedHintRevealMode>('all');
-  const [redRevealedCount, setRedRevealedCount] = useState<number>(4);
+  const [redRevealMode, setRedRevealMode] = useState<RedHintRevealMode>('step');
+  const [redRevealedCount, setRedRevealedCount] = useState<number>(1);
   const [narrationLoaded, setNarrationLoaded] = useState(false);
   const [packageConfigs, setPackageConfigs] = useState<NarrationConfigRecord[]>(
     []

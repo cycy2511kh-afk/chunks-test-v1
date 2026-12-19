@@ -60,14 +60,7 @@ export const RedSecondaryScreenView: React.FC<RedSecondaryScreenViewProps> = ({
         : 'vi'
     : 'en';
 
-  const statusLabel =
-    lang === 'vi'
-      ? status === 'completed'
-        ? 'Hoàn thành'
-        : status === 'active'
-          ? 'Đang làm'
-          : 'Đang chờ'
-      : status;
+  const statusLabel = status;
 
   const setId = (
     payload as (RedSecondaryScreenPayload & { setId?: TestSetId }) | null
@@ -94,15 +87,11 @@ export const RedSecondaryScreenView: React.FC<RedSecondaryScreenViewProps> = ({
           </div>
           <div className="min-w-0">
             <h1 className="font-display text-sm sm:text-base font-bold text-white truncate">
-              {lang === 'vi'
-                ? 'Bài kiểm tra Red · Màn hình Gợi ý'
-                : 'Red Test · Student Hint Screen'}
+              Red Test · Student Hint Screen
             </h1>
             <p className="font-mono text-[11px] text-slate-400 truncate">
               {payload
-                ? lang === 'vi'
-                  ? `Chế độ ${payload.mode} · Cấp độ ${payload.level} · Câu ${payload.currentItemIndex + 1}`
-                  : `Mode ${payload.mode} · Level ${payload.level} · Item ${payload.currentItemIndex + 1}`
+                ? `Mode ${payload.mode} · Level ${payload.level} · Item ${payload.currentItemIndex + 1}`
                 : 'Read-only companion view'}
             </p>
           </div>
@@ -110,9 +99,7 @@ export const RedSecondaryScreenView: React.FC<RedSecondaryScreenViewProps> = ({
 
         <div
           data-testid="red-sync-status-pill"
-          className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-mono text-xs font-semibold tracking-wide ${
-            lang === 'en' ? 'uppercase' : ''
-          } ${
+          className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-mono text-xs font-semibold tracking-wide uppercase ${
             status === 'completed'
               ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200'
               : status === 'active'
@@ -172,32 +159,26 @@ export const RedSecondaryScreenView: React.FC<RedSecondaryScreenViewProps> = ({
           <div
             className={`w-full ${
               payload.activeHints.length <= 1
-                ? 'max-w-md'
+                ? 'max-w-lg'
                 : payload.activeHints.length === 2
-                  ? 'max-w-xl'
+                  ? 'max-w-2xl'
                   : payload.activeHints.length === 3
-                    ? 'max-w-2xl'
-                    : 'max-w-3xl'
+                    ? 'max-w-3xl'
+                    : 'max-w-4xl'
             } space-y-3`}
           >
             <div className="flex items-center justify-between text-xs font-mono text-slate-400 px-1">
               <span>
-                {lang === 'vi'
-                  ? `Chế độ ${payload.mode} · Cấp độ ${payload.level}`
-                  : `Mode ${payload.mode} · Level ${payload.level}`}
+                {`Mode ${payload.mode} · Level ${payload.level}`}
               </span>
               <span>
                 {payload.hintRevealMode === 'step'
-                  ? lang === 'vi'
-                    ? `${payload.revealedHintCount ?? 1}/${payload.activeHints.length} Gợi ý`
-                    : `${payload.revealedHintCount ?? 1}/${payload.activeHints.length} ${
-                        payload.activeHints.length === 1 ? 'Hint' : 'Hints'
-                      }`
-                  : lang === 'vi'
-                    ? `${payload.activeHints.length} Gợi ý`
-                    : `${payload.activeHints.length} ${
-                        payload.activeHints.length === 1 ? 'Hint' : 'Hints'
-                      }`}
+                  ? `${payload.revealedHintCount ?? 1}/${payload.activeHints.length} ${
+                      payload.activeHints.length === 1 ? 'Hint' : 'Hints'
+                    }`
+                  : `${payload.activeHints.length} ${
+                      payload.activeHints.length === 1 ? 'Hint' : 'Hints'
+                    }`}
               </span>
             </div>
 
@@ -210,14 +191,12 @@ export const RedSecondaryScreenView: React.FC<RedSecondaryScreenViewProps> = ({
               lang={lang}
               hintCount={payload.hintCount}
               revealedCount={payload.revealedHintCount}
-              revealMode={payload.hintRevealMode ?? 'all'}
+              revealMode={payload.hintRevealMode ?? 'step'}
             />
 
             {status === 'completed' && (
               <div className="rounded-2xl border border-emerald-400/30 bg-emerald-500/10 px-4 py-3 text-center text-xs font-medium text-emerald-200">
-                {lang === 'vi'
-                  ? 'Đã hoàn thành bài kiểm tra Red.'
-                  : 'This Red Test run has been completed.'}
+                This Red Test run has been completed.
               </div>
             )}
           </div>

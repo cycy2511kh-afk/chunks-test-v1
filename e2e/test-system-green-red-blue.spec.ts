@@ -1569,11 +1569,23 @@ test.describe('Chunks Test System (Green / Red / Blue), Permissions & Narration 
         timeout: 15_000,
       });
 
-      // Verify exact 4 hints + Hint 2 POS detail on student screen
+      // Default Step mode: Hint 1 is active/revealed, Hints 2..4 are locked on Student screen until Teacher reveals them
       await expect(studentPage.getByTestId('secondary-hint-1')).toContainText('Experience');
-      await expect(studentPage.getByTestId('secondary-hint-2')).toContainText('rebuild');
+      await expect(studentPage.getByTestId('secondary-hint-1')).toHaveAttribute('data-hint-state', 'active');
+      await expect(studentPage.getByTestId('secondary-hint-2')).toHaveAttribute('data-hint-state', 'locked');
+      await expect(studentPage.getByTestId('secondary-hint-2')).toContainText('Upcoming step 2');
+      await expect(studentPage.getByTestId('secondary-hint-2')).not.toContainText('rebuild');
       await expect(studentPage.getByTestId('secondary-hint-detail-2')).toHaveText('Verb');
-      await expect(studentPage.getByTestId('secondary-hint-3')).toContainText('although');
+
+      // Teacher clicks Next Hint -> Step 2 unlocks live on Student screen
+      await page.getByTestId('red-next-hint-btn').click();
+      await expect(studentPage.getByTestId('secondary-hint-2')).toContainText('rebuild', { timeout: 10_000 });
+      await expect(studentPage.getByTestId('secondary-hint-2')).toHaveAttribute('data-hint-state', 'active');
+      await expect(studentPage.getByTestId('secondary-hint-3')).toHaveAttribute('data-hint-state', 'locked');
+
+      // Teacher switches to All -> all 4 hints reveal live on Student screen
+      await page.getByTestId('red-reveal-mode-all').click();
+      await expect(studentPage.getByTestId('secondary-hint-3')).toContainText('although', { timeout: 10_000 });
       await expect(studentPage.getByTestId('secondary-hint-4')).toContainText('breakthrough');
 
       // Verify zero answers, zero translations, and zero teacher color dots/scores exposed
@@ -1605,8 +1617,8 @@ test.describe('Chunks Test System (Green / Red / Blue), Permissions & Narration 
         timeout: 10_000,
       });
       await expect(secondaryRoot).toHaveAttribute('data-prompt-language', 'vi');
-      await expect(secondaryRoot).toContainText('Hoàn thành');
-      await expect(secondaryRoot).toContainText('Đã hoàn thành bài kiểm tra Red.');
+      await expect(studentPage.getByTestId('red-sync-status-pill')).toHaveText('completed');
+      await expect(secondaryRoot).toContainText('This Red Test run has been completed.');
     } finally {
       await studentContext.close();
     }
@@ -1925,55 +1937,52 @@ test.describe('Chunks Test System (Green / Red / Blue), Permissions & Narration 
         await expect(secondaryRoot).not.toContainText(viLeak);
       }
 
-      // Jump to Q22 (VI, 4 hints: ['start', 'middle', 'middle', 'middle'] per 449ff97 max-1-start/end matrix) -> strict Vietnamese rendering
+      // Jump to Q22 (VI content, 4 hints: ['start', 'middle', 'middle', 'middle']) -> consistent English UI chrome + Vietnamese prompt content
       await page.getByRole('button', { name: 'Toggle learner map drawer' }).click();
       await page.getByTestId('rail-level-btn-22').click();
       await expect(page.getByTestId('footer-question-counter')).toHaveText('Q22/24');
-      await expect(page.getByTestId('red-hint-placement-1')).toHaveText('Đầu câu');
-      await expect(page.getByTestId('red-hint-placement-2')).toHaveText('Giữa câu');
-      await expect(page.getByTestId('red-hint-placement-3')).toHaveText('Giữa câu');
-      await expect(page.getByTestId('red-hint-placement-4')).toHaveText('Giữa câu');
+      await expect(page.getByTestId('red-hint-placement-1')).toHaveText('Start of sentence');
+      await expect(page.getByTestId('red-hint-placement-2')).toHaveText('Middle of sentence');
+      await expect(page.getByTestId('red-hint-placement-3')).toHaveText('Middle of sentence');
+      await expect(page.getByTestId('red-hint-placement-4')).toHaveText('Middle of sentence');
 
       await expect(secondaryRoot).toHaveAttribute('data-prompt-language', 'vi', {
         timeout: 10_000,
       });
-      await expect(secondaryRoot).toContainText('Bài kiểm tra Red · Màn hình Gợi ý');
-      await expect(secondaryRoot).toContainText('Chế độ 8 · Cấp độ 22 · Câu 22');
-      await expect(studentPage.getByTestId('red-sync-status-pill')).toHaveText('Đang làm');
-      await expect(secondaryRoot).toContainText('4 Gợi ý');
-      await expect(studentPage.getByTestId('secondary-hint-detail-2')).toHaveText('Động từ');
-      await expect(studentPage.getByTestId('secondary-hint-placement-1')).toHaveText('Đầu câu');
-      await expect(studentPage.getByTestId('secondary-hint-placement-2')).toHaveText('Giữa câu');
-      await expect(studentPage.getByTestId('secondary-hint-placement-3')).toHaveText('Giữa câu');
-      await expect(studentPage.getByTestId('secondary-hint-placement-4')).toHaveText('Giữa câu');
+      await expect(secondaryRoot).toContainText('Red Test · Student Hint Screen');
+      await expect(secondaryRoot).toContainText('Mode 8 · Level 22 · Item 22');
+      await expect(studentPage.getByTestId('red-sync-status-pill')).toHaveText('active');
+      await expect(secondaryRoot).toContainText('4 Hints');
+      await expect(studentPage.getByTestId('secondary-hint-detail-2')).toHaveText('Verb');
+      await expect(studentPage.getByTestId('secondary-hint-placement-1')).toHaveText('Start of sentence');
+      await expect(studentPage.getByTestId('secondary-hint-placement-2')).toHaveText('Middle of sentence');
+      await expect(studentPage.getByTestId('secondary-hint-placement-3')).toHaveText('Middle of sentence');
+      await expect(studentPage.getByTestId('secondary-hint-placement-4')).toHaveText('Middle of sentence');
 
-      // Zero English UI labels or translations on Vietnamese student screen
-      for (const enLeak of [
-        'Student Hint Screen',
-        'Hints',
-        'Start of sentence',
-        'Middle of sentence',
-        'End of sentence',
-        'Word types',
-        'Logic word',
-        'Fancy word',
-        'Verb',
+      // Consistent English UI chrome (zero Vietnamese chrome labels, and never leaking teacher English translations)
+      for (const chromeOrTranslationLeak of [
+        'Bài kiểm tra Red',
+        'Đầu câu',
+        'Giữa câu',
+        'Cuối câu',
+        'Đang làm',
+        'Động từ',
+        'Gợi ý',
         'Sales',
         'evaluate',
       ]) {
-        await expect(secondaryRoot).not.toContainText(enLeak);
+        await expect(secondaryRoot).not.toContainText(chromeOrTranslationLeak);
       }
 
-      // Jump to Q24 and score -> completed state in Vietnamese
+      // Jump to Q24 and score -> completed state keeps unified English UI chrome
       await page.getByRole('button', { name: 'Toggle learner map drawer' }).click();
       await page.getByTestId('rail-level-btn-24').click();
       await scorePrimary(page, 'Alice Chen', 'Purple');
       await expect(secondaryRoot).toHaveAttribute('data-sync-status', 'completed', {
         timeout: 10_000,
       });
-      await expect(studentPage.getByTestId('red-sync-status-pill')).toHaveText('Hoàn thành');
-      await expect(secondaryRoot).toContainText('Đã hoàn thành bài kiểm tra Red.');
-      await expect(secondaryRoot).not.toContainText('This Red Test run has been completed.');
+      await expect(studentPage.getByTestId('red-sync-status-pill')).toHaveText('completed');
+      await expect(secondaryRoot).toContainText('This Red Test run has been completed.');
     } finally {
       await studentContext.close();
     }

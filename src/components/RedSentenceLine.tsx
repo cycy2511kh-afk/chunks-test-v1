@@ -36,32 +36,20 @@ export interface RedSentenceLineProps {
   onSelectStep?: (stepNumber: number) => void;
 }
 
-export function localizeHintCategory(category: string, lang: 'en' | 'vi'): string {
+export function localizeHintCategory(category: string, _lang?: 'en' | 'vi'): string {
   const normalized = category.trim().toLowerCase();
-  if (lang === 'vi') {
-    switch (normalized) {
-      case 'chunks':
-        return 'Cụm từ';
-      case 'word types':
-        return 'Từ loại';
-      case 'logic word':
-        return 'Từ nối';
-      case 'fancy word':
-        return 'Nâng cao';
-      default:
-        return category;
-    }
-  }
   switch (normalized) {
+    case 'chunks':
     case 'cụm từ':
       return 'Chunks';
+    case 'word types':
     case 'từ loại':
       return 'Word types';
-    case 'từ nối':
     case 'logic word':
+    case 'từ nối':
       return 'Logic';
-    case 'từ nâng cao':
     case 'fancy word':
+    case 'từ nâng cao':
       return 'Fancy';
     default:
       return category;
@@ -74,42 +62,26 @@ function isWordTypesCategory(category: string): boolean {
 }
 
 function getCompactPlacementParts(
-  placement: RedHintPlacement,
-  lang: 'en' | 'vi'
+  placement: RedHintPlacement
 ): { short: string; srSuffix: string } {
-  if (lang === 'vi') {
-    if (placement === 'start') return { short: 'Đầu', srSuffix: ' câu' };
-    if (placement === 'middle') return { short: 'Giữa', srSuffix: ' câu' };
-    return { short: 'Cuối', srSuffix: ' câu' };
-  }
   if (placement === 'start') return { short: 'Start', srSuffix: ' of sentence' };
   if (placement === 'middle') return { short: 'Middle', srSuffix: ' of sentence' };
   return { short: 'End', srSuffix: ' of sentence' };
 }
 
-export function localizePosDetail(detail: string, lang: 'en' | 'vi'): string {
+export function localizePosDetail(detail: string, _lang?: 'en' | 'vi'): string {
   const normalized = detail.trim().toLowerCase();
-  if (lang === 'vi') {
-    switch (normalized) {
-      case 'noun':
-        return 'Danh từ';
-      case 'verb':
-        return 'Động từ';
-      case 'adjective':
-        return 'Tính từ';
-      case 'adverb':
-        return 'Trạng từ';
-      default:
-        return detail;
-    }
-  }
   switch (normalized) {
+    case 'noun':
     case 'danh từ':
       return 'Noun';
+    case 'verb':
     case 'động từ':
       return 'Verb';
+    case 'adjective':
     case 'tính từ':
       return 'Adjective';
+    case 'adverb':
     case 'trạng từ':
       return 'Adverb';
     default:
@@ -143,7 +115,7 @@ const TEACHER_SPLIT_TEXT_SIZE_CLASS: Record<PromptFontSizeScale, string> = {
 
 const TEACHER_SPLIT_TRANSLATION_SIZE_CLASS: Record<PromptFontSizeScale, string> = {
   sm: 'text-[10px] md:text-xs',
-  md: 'text-[10px] sm:text-xs',
+  md: 'text-[10px] sm:text-xs md:text-[13px]',
   lg: 'text-xs md:text-sm',
 };
 
@@ -152,6 +124,8 @@ const DESKTOP_GRID_COLS_CLASS: Record<number, string> = {
   2: 'md:grid-cols-2',
   3: 'md:grid-cols-3',
   4: 'md:grid-cols-4',
+  5: 'md:grid-cols-5',
+  6: 'md:grid-cols-6',
 };
 
 const TRACK_GRID_COLS_CLASS: Record<number, string> = {
@@ -159,13 +133,17 @@ const TRACK_GRID_COLS_CLASS: Record<number, string> = {
   2: 'grid-cols-2',
   3: 'grid-cols-3',
   4: 'grid-cols-4',
+  5: 'grid-cols-5',
+  6: 'grid-cols-6',
 };
 
 const DESKTOP_COL_START_CLASS: Record<number, string> = {
-  0: 'md:col-start-1',
-  1: 'md:col-start-2',
-  2: 'md:col-start-3',
-  3: 'md:col-start-4',
+  1: 'md:col-start-1',
+  2: 'md:col-start-2',
+  3: 'md:col-start-3',
+  4: 'md:col-start-4',
+  5: 'md:col-start-5',
+  6: 'md:col-start-6',
 };
 
 const MOBILE_ORDER_CLASS: Record<number, string> = {
@@ -186,7 +164,7 @@ export const RedSentenceLine: React.FC<RedSentenceLineProps> = ({
   headerSlot,
   splitLayout = false,
   revealedCount,
-  revealMode = 'all',
+  revealMode = 'step',
   onSelectStep,
 }) => {
   const isTeacher = variant === 'teacher';
@@ -204,22 +182,18 @@ export const RedSentenceLine: React.FC<RedSentenceLineProps> = ({
   const enrichedHints = hints.slice(0, 4).map((hint, idx) => {
     const placement: RedHintPlacement =
       hint.placement ?? fallbackPlacements[idx] ?? 'start';
-    const displayDetail = hint.detail
-      ? isTeacher
-        ? hint.detail
-        : localizePosDetail(hint.detail, lang)
-      : null;
+    const displayDetail = hint.detail ? localizePosDetail(hint.detail, 'en') : null;
     const hideRedundantCategory =
       Boolean(displayDetail) && isWordTypesCategory(hint.category);
     return {
       hint,
       stepNumber: idx + 1,
       placement,
-      localizedCategory: localizeHintCategory(hint.category, lang),
+      localizedCategory: localizeHintCategory(hint.category, 'en'),
       hideRedundantCategory,
       displayDetail,
-      placementParts: getCompactPlacementParts(placement, lang),
-      placementLabel: formatPlacementLabel(placement, lang),
+      placementParts: getCompactPlacementParts(placement),
+      placementLabel: formatPlacementLabel(placement, 'en'),
     };
   });
 
@@ -227,12 +201,24 @@ export const RedSentenceLine: React.FC<RedSentenceLineProps> = ({
   const effectiveRevealedCount =
     revealMode === 'all'
       ? totalSteps
-      : Math.max(1, Math.min(totalSteps, Math.round(revealedCount ?? totalSteps)));
+      : Math.max(1, Math.min(totalSteps, Math.round(revealedCount ?? 1)));
 
-  const progressPercent =
-    totalSteps <= 1
-      ? 100
-      : Math.round(((effectiveRevealedCount - 1) / (totalSteps - 1)) * 100);
+  const hasStartHint = enrichedHints.some((h) => h.placement === 'start');
+  const hasEndHint = enrichedHints.some((h) => h.placement === 'end');
+  const hasOpenStart = !hasStartHint;
+  const hasOpenEnd = !hasEndHint;
+
+  const colOffset = hasOpenStart ? 1 : 0;
+  const totalTrackCols = colOffset + totalSteps + (hasOpenEnd ? 1 : 0);
+
+  // Column centers along the 0..100% horizontal timeline axis
+  const firstColCenterPct = (0.5 / totalTrackCols) * 100;
+  const lastColCenterPct = ((totalTrackCols - 0.5) / totalTrackCols) * 100;
+  const firstHintCenterPct = ((colOffset + 0.5) / totalTrackCols) * 100;
+  const lastHintCenterPct =
+    ((colOffset + totalSteps - 0.5) / totalTrackCols) * 100;
+  const activeHintCenterPct =
+    ((colOffset + effectiveRevealedCount - 0.5) / totalTrackCols) * 100;
 
   const zones: Array<{
     key: RedHintPlacement;
@@ -241,18 +227,18 @@ export const RedSentenceLine: React.FC<RedSentenceLineProps> = ({
   }> = [
     {
       key: 'start',
-      label: lang === 'vi' ? 'Đầu câu' : 'Start',
-      hasItems: enrichedHints.some((h) => h.placement === 'start'),
+      label: 'Start',
+      hasItems: hasStartHint,
     },
     {
       key: 'middle',
-      label: lang === 'vi' ? 'Giữa câu' : 'Middle',
+      label: 'Middle',
       hasItems: enrichedHints.some((h) => h.placement === 'middle'),
     },
     {
       key: 'end',
-      label: lang === 'vi' ? 'Cuối câu' : 'End',
-      hasItems: enrichedHints.some((h) => h.placement === 'end'),
+      label: 'End',
+      hasItems: hasEndHint,
     },
   ];
 
@@ -261,8 +247,7 @@ export const RedSentenceLine: React.FC<RedSentenceLineProps> = ({
     ? 'red-timeline-node'
     : 'secondary-timeline-node';
 
-  const activeTagText = lang === 'vi' ? 'ĐANG MỞ' : 'ACTIVE';
-  const trackInsetPercent = 50 / totalSteps;
+  const activeTagText = 'ACTIVE';
 
   return (
     <div
@@ -270,6 +255,8 @@ export const RedSentenceLine: React.FC<RedSentenceLineProps> = ({
       data-variant={variant}
       data-reveal-mode={revealMode}
       data-revealed-count={effectiveRevealedCount}
+      data-open-start={hasOpenStart ? 'true' : 'false'}
+      data-open-end={hasOpenEnd ? 'true' : 'false'}
       className={
         isTeacherSplit
           ? 'rounded-2xl border border-white/10 bg-slate-950/70 px-2.5 py-2 md:px-3.5 md:py-2.5 space-y-2 min-w-0'
@@ -291,15 +278,22 @@ export const RedSentenceLine: React.FC<RedSentenceLineProps> = ({
             const dotColor =
               zone.key === 'start'
                 ? zone.hasItems
-                  ? 'bg-amber-400 ring-amber-400/30'
+                  ? 'bg-emerald-400 ring-emerald-400/30'
                   : 'bg-slate-700 ring-white/10'
                 : zone.key === 'middle'
                   ? zone.hasItems
-                    ? 'bg-sky-400 ring-sky-400/30'
+                    ? 'bg-amber-400 ring-amber-400/30'
                     : 'bg-slate-700 ring-white/10'
                   : zone.hasItems
-                    ? 'bg-emerald-400 ring-emerald-400/30'
+                    ? 'bg-rose-400 ring-rose-400/30'
                     : 'bg-slate-700 ring-white/10';
+            const labelColor = zone.hasItems
+              ? zone.key === 'start'
+                ? 'text-emerald-200'
+                : zone.key === 'middle'
+                  ? 'text-amber-200'
+                  : 'text-rose-200'
+              : 'text-slate-500';
             const justifyClass =
               zIdx === 0
                 ? 'justify-start'
@@ -316,7 +310,7 @@ export const RedSentenceLine: React.FC<RedSentenceLineProps> = ({
                 <span
                   className={`inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-slate-950/90 px-2 py-0.5 font-mono font-semibold uppercase tracking-wider ${
                     isTeacher ? 'text-[9px]' : 'text-[10px]'
-                  } ${zone.hasItems ? 'text-slate-100' : 'text-slate-500'}`}
+                  } ${labelColor}`}
                 >
                   <span
                     aria-hidden="true"
@@ -335,40 +329,93 @@ export const RedSentenceLine: React.FC<RedSentenceLineProps> = ({
         </div>
       </div>
 
-      {/* 2. True N-Column Aligned Keyword Timeline Journey */}
+      {/* 2. Honest Positional N-Column Aligned Keyword Timeline Journey */}
       <div
         className={`grid ${
           isTeacher
-            ? `grid-cols-2 gap-1.5 ${DESKTOP_GRID_COLS_CLASS[totalSteps]} md:gap-x-3 md:gap-y-0`
-            : `grid-cols-1 gap-2 ${DESKTOP_GRID_COLS_CLASS[totalSteps]} md:gap-x-5 md:gap-y-0`
+            ? `grid-cols-2 gap-1.5 ${DESKTOP_GRID_COLS_CLASS[totalTrackCols]} md:gap-x-2.5 md:gap-y-0`
+            : `grid-cols-1 gap-2 ${DESKTOP_GRID_COLS_CLASS[totalTrackCols]} md:gap-x-4 md:gap-y-0`
         } items-stretch min-w-0`}
       >
-        {/* Row 2 on md+: Horizontal Numbered Timeline Track (1 ── 2 ── 3 ── 4) */}
+        {/* Row 2 on md+: Horizontal Numbered Timeline Track with Honest Open Start / Open End Bookends */}
         <div
           data-testid="red-timeline-track"
-          className={`col-span-full order-1 md:order-none md:row-start-2 relative grid ${TRACK_GRID_COLS_CLASS[totalSteps]} ${
-            isTeacher ? 'md:gap-x-3 py-1' : 'md:gap-x-5 py-1.5'
+          className={`col-span-full order-1 md:order-none md:row-start-2 relative grid ${TRACK_GRID_COLS_CLASS[totalTrackCols]} ${
+            isTeacher ? 'md:gap-x-2.5 py-1' : 'md:gap-x-4 py-1.5'
           } items-center`}
         >
-          {/* Continuous base rail + glowing rose progress line spanning node 1 center to node N center */}
+          {/* Leading dashed open-start continuation line (when no Start hint exists) */}
+          {hasOpenStart && (
+            <div
+              aria-hidden="true"
+              style={{
+                left: `${firstColCenterPct}%`,
+                width: `${Math.max(0, firstHintCenterPct - firstColCenterPct)}%`,
+              }}
+              className="absolute top-1/2 -translate-y-1/2 border-t-2 border-dashed border-emerald-400/45 pointer-events-none"
+            />
+          )}
+
+          {/* Unreached / base dashed rail between Hint 1 and Hint N */}
           {totalSteps > 1 && (
             <div
               aria-hidden="true"
               style={{
-                left: `${trackInsetPercent}%`,
-                right: `${trackInsetPercent}%`,
+                left: `${firstHintCenterPct}%`,
+                width: `${Math.max(0, lastHintCenterPct - firstHintCenterPct)}%`,
               }}
-              className={`absolute top-1/2 -translate-y-1/2 rounded-full bg-white/10 overflow-hidden ${
+              className="absolute top-1/2 -translate-y-1/2 border-t-2 border-dashed border-white/15 pointer-events-none"
+            />
+          )}
+
+          {/* Solid glowing rose progress bar from Hint 1 up to Active Revealed Hint */}
+          {totalSteps > 1 && effectiveRevealedCount > 1 && (
+            <div
+              aria-hidden="true"
+              style={{
+                left: `${firstHintCenterPct}%`,
+                width: `${Math.max(0, activeHintCenterPct - firstHintCenterPct)}%`,
+              }}
+              className={`absolute top-1/2 -translate-y-1/2 rounded-full bg-gradient-to-r from-rose-500 via-red-400 to-rose-400 shadow-[0_0_12px_rgba(244,63,94,0.75)] transition-all duration-300 pointer-events-none ${
                 isTeacher ? 'h-0.5' : 'h-[3px]'
               }`}
+            />
+          )}
+
+          {/* Trailing dashed open-end continuation line (when no End hint exists) */}
+          {hasOpenEnd && (
+            <div
+              aria-hidden="true"
+              style={{
+                left: `${lastHintCenterPct}%`,
+                width: `${Math.max(0, lastColCenterPct - lastHintCenterPct)}%`,
+              }}
+              className="absolute top-1/2 -translate-y-1/2 border-t-2 border-dashed border-rose-400/45 pointer-events-none"
+            />
+          )}
+
+          {/* Leading Open Start Bookend Cap (○ ···) */}
+          {hasOpenStart && (
+            <div
+              data-testid="red-open-start-anchor"
+              title="Sentence begins before Hint 1"
+              className="relative z-10 flex items-center justify-center"
             >
-              <div
-                className="h-full rounded-full bg-gradient-to-r from-rose-500 via-red-400 to-rose-400 shadow-[0_0_12px_rgba(244,63,94,0.75)] transition-all duration-300"
-                style={{ width: `${progressPercent}%` }}
-              />
+              <span
+                className={`inline-flex items-center gap-1 rounded-full border border-dashed border-emerald-400/45 bg-slate-950/95 font-mono text-emerald-200/85 whitespace-nowrap select-none ${
+                  isTeacher ? 'px-1.5 py-0.5 text-[9px]' : 'px-2 py-0.5 text-[10px]'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className="h-2 w-2 rounded-full border border-emerald-300/85 bg-transparent shrink-0"
+                />
+                <span>···</span>
+              </span>
             </div>
           )}
 
+          {/* Numbered Step Nodes (1..N) */}
           {enrichedHints.map(({ hint, stepNumber }) => {
             const isLocked = stepNumber > effectiveRevealedCount;
             const isActive = stepNumber === effectiveRevealedCount;
@@ -393,11 +440,7 @@ export const RedSentenceLine: React.FC<RedSentenceLineProps> = ({
                   <button
                     type="button"
                     data-testid={`${nodeTestIdPrefix}-${hint.slot}`}
-                    aria-label={
-                      lang === 'vi'
-                        ? `Mở tới bước ${stepNumber}`
-                        : `Reveal through step ${stepNumber}`
-                    }
+                    aria-label={`Reveal through step ${stepNumber}`}
                     aria-pressed={isActive}
                     onClick={() => onSelectStep(stepNumber)}
                     className={`rounded-full border font-mono font-bold flex items-center justify-center transition-all cursor-pointer hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300 ${sizeClass} ${nodeClass}`}
@@ -415,9 +458,31 @@ export const RedSentenceLine: React.FC<RedSentenceLineProps> = ({
               </div>
             );
           })}
+
+          {/* Trailing Open End Bookend Cap (··· ● .) */}
+          {hasOpenEnd && (
+            <div
+              data-testid="red-open-end-anchor"
+              title="Sentence continues after last hint"
+              className="relative z-10 flex items-center justify-center"
+            >
+              <span
+                className={`inline-flex items-center gap-1 rounded-full border border-dashed border-rose-400/45 bg-slate-950/95 font-mono text-rose-200/85 whitespace-nowrap select-none ${
+                  isTeacher ? 'px-1.5 py-0.5 text-[9px]' : 'px-2 py-0.5 text-[10px]'
+                }`}
+              >
+                <span>···</span>
+                <span
+                  aria-hidden="true"
+                  className="h-1.5 w-1.5 rounded-full bg-rose-400/85 shrink-0"
+                />
+                <span>.</span>
+              </span>
+            </div>
+          )}
         </div>
 
-        {/* Row 1 (odd: 1, 3) & Row 3 (even: 2, 4) on md+: Compact Content-Hugging Cards with Vertical Stems */}
+        {/* Row 1 (odd: 1, 3) & Row 3 (even: 2, 4) on md+: Compact Content-Hugging Cards aligned over their exact column */}
         {enrichedHints.map(
           (
             {
@@ -443,10 +508,10 @@ export const RedSentenceLine: React.FC<RedSentenceLineProps> = ({
 
             const placementTextAccent =
               placement === 'start'
-                ? 'text-amber-300'
+                ? 'text-emerald-300'
                 : placement === 'middle'
-                  ? 'text-sky-300'
-                  : 'text-emerald-300';
+                  ? 'text-amber-300'
+                  : 'text-rose-300';
 
             const stemColorClass = isActive
               ? 'bg-rose-400/80'
@@ -461,13 +526,14 @@ export const RedSentenceLine: React.FC<RedSentenceLineProps> = ({
                 : 'border-white/15 bg-slate-950/90 shadow-sm';
 
             const cardSizingClass = isTeacherSplit
-              ? 'w-full md:w-fit md:min-w-[104px] md:max-w-[195px] rounded-xl border px-2.5 py-1.5 space-y-0.5'
+              ? 'w-full md:w-fit md:min-w-[100px] md:max-w-[185px] rounded-xl border px-2.5 py-1.5 space-y-0.5'
               : isTeacher
-                ? 'w-full md:w-fit md:min-w-[96px] md:max-w-[180px] rounded-xl border px-2 py-1 space-y-0.5'
-                : 'w-full md:w-fit md:min-w-[118px] md:max-w-[210px] rounded-xl border px-3 py-2 space-y-1';
+                ? 'w-full md:w-fit md:min-w-[92px] md:max-w-[170px] rounded-xl border px-2 py-1 space-y-0.5'
+                : 'w-full md:w-fit md:min-w-[114px] md:max-w-[200px] rounded-xl border px-3 py-2 space-y-1';
 
+            const desktopColIndex = colOffset + idx + 1;
             const slotWrapperClass = `${MOBILE_ORDER_CLASS[idx] ?? 'order-2'} md:order-none ${
-              DESKTOP_COL_START_CLASS[idx] ?? 'md:col-start-1'
+              DESKTOP_COL_START_CLASS[desktopColIndex] ?? 'md:col-start-1'
             } ${
               isTopOnDesktop
                 ? 'md:row-start-1 md:justify-end'
@@ -569,9 +635,7 @@ export const RedSentenceLine: React.FC<RedSentenceLineProps> = ({
                         aria-hidden="true"
                       />
                       <span className="font-mono text-xs font-medium whitespace-nowrap">
-                        {lang === 'vi'
-                          ? `Bước ${stepNumber} sắp mở`
-                          : `Upcoming step ${stepNumber}`}
+                        {`Upcoming step ${stepNumber}`}
                       </span>
                     </div>
                   ) : (

@@ -55,7 +55,7 @@ export function buildRedSecondaryPayload(args: {
     currentItemIndex,
     status,
     revealedHintCount,
-    hintRevealMode = 'all',
+    hintRevealMode = 'step',
   } = args;
   const maxHints = Math.max(
     1,
