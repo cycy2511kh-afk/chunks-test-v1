@@ -67,7 +67,7 @@ describe('Gate 2 Challenger (R1 & R5): static container & backend/client edge pr
     });
   });
 
-  it('R1 audit: all 30 remaining rounded-xl shadow-sm overflow-hidden containers reside across the 11 audited files and preserve E2E seams', () => {
+  it('R1 audit: all 34 remaining rounded-xl shadow-sm overflow-hidden containers reside across the 11 audited files and preserve E2E seams', () => {
     const srcRoot = path.resolve(process.cwd(), 'src');
     const files: string[] = [];
     const walk = (dir: string) => {
@@ -99,16 +99,16 @@ describe('Gate 2 Challenger (R1 & R5): static container & backend/client edge pr
       }
     }
 
-    expect(total).toBe(30);
+    expect(total).toBe(34);
     expect(Object.fromEntries(countsByRelPath)).toEqual({
       'components/AdminAccountsView.tsx': 2,
       'components/AdminNarrationView.tsx': 3,
-      'components/AnalysisChartsPanel.tsx': 4,
+      'components/AnalysisChartsPanel.tsx': 5,
       'components/AnalysisView.tsx': 5,
       'components/LoginScreen.tsx': 1,
       'components/MyStudentsView.tsx': 2,
       'components/SessionLauncher.tsx': 3,
-      'components/TestResultsView.tsx': 2,
+      'components/TestResultsView.tsx': 5,
       'components/admin/AdminTestContentTab.tsx': 3,
       'components/admin/AdminTestPermissionsTab.tsx': 1,
       'components/admin/AdminTestRulesTab.tsx': 4,

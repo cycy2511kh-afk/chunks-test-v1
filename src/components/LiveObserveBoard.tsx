@@ -95,6 +95,10 @@ import {
   TestRunnerPhase,
 } from './TestRunnerPanel';
 import { RedTeacherSplitLayout } from './RedTeacherSplitLayout';
+import {
+  StudentCardTestBadge,
+  TEST_MODULE_CARD_META,
+} from './StudentCardTestBadge';
 
 export interface ActiveLiveSession {
   id: string;
@@ -2491,10 +2495,17 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                     ? 'border-sky-400/40 bg-sky-500/15 text-sky-200'
                     : 'border-white/10 bg-white/5 text-slate-400';
 
+                const testModuleMeta =
+                  isTestMode && session.moduleKey
+                    ? TEST_MODULE_CARD_META[session.moduleKey]
+                    : null;
+
                 const cardBorderClass = isShaking
                   ? 'border-rose-400/80 bg-rose-950/20 ring-2 ring-rose-500/40'
                   : isActive
-                  ? 'border-indigo-300/70 bg-indigo-500/10 ring-2 ring-indigo-300/40'
+                  ? testModuleMeta
+                    ? testModuleMeta.cardBorderClass
+                    : 'border-indigo-300/70 bg-indigo-500/10 ring-2 ring-indigo-300/40'
                   : 'border-white/10 bg-white/[0.03] hover:border-white/20';
 
                 const chosenDockColor = lastHit
@@ -2514,12 +2525,23 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                   <section
                     key={student.id}
                     data-testid={`student-card-${student.id}`}
+                    data-test-module={
+                      isTestMode && session.moduleKey
+                        ? session.moduleKey
+                        : 'observe'
+                    }
                     data-dock-mode={isProbeOpen ? 'probe' : 'primary'}
                     data-hit-seq={lastHit?.hitSeq ?? 0}
                     data-last-hit-color={lastHit?.color ?? ''}
                     onClick={() => focusStudent(student.id)}
                     className={`relative min-h-0 rounded-3xl border shadow-2xl px-3 py-1.5 sm:px-5 sm:py-3.5 flex flex-col justify-between overflow-hidden transition-colors cursor-pointer ${cardBorderClass}`}
                   >
+                    {testModuleMeta && (
+                      <div
+                        aria-hidden="true"
+                        className={`pointer-events-none absolute inset-x-0 top-0 h-1 ${testModuleMeta.topAccentClass}`}
+                      />
+                    )}
                     {activeAura && (
                       <div
                         key={activeAura.seq}
@@ -2584,7 +2606,7 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                         </div>
                       </div>
 
-                      {/* Right: Save-State Feedback Pill + Heatmap icon button */}
+                      {/* Right: Save-State Feedback Pill + Distinct Colored Test-Mode Badge + Heatmap icon button */}
                       <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
                         <div
                           data-testid={`save-status-${student.id}`}
@@ -2594,7 +2616,11 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                             feedback.phase === 'not-saved' ? 'assertive' : 'polite'
                           }
                           title={feedback.errorDetail || feedback.message}
-                          className={`inline-flex items-center gap-1 min-w-0 max-w-[140px] sm:max-w-[210px] rounded-full border px-2 py-0.5 text-[10px] sm:text-[11px] font-medium transition-colors ${pillStyleClass} ${
+                          className={`inline-flex items-center gap-1 min-w-0 ${
+                            isTestMode
+                              ? 'max-w-[96px] sm:max-w-[180px]'
+                              : 'max-w-[140px] sm:max-w-[210px]'
+                          } rounded-full border px-2 py-0.5 text-[10px] sm:text-[11px] font-medium transition-colors ${pillStyleClass} ${
                             isShaking ? 'dock-error-shake' : ''
                           }`}
                         >
@@ -2627,6 +2653,10 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                               </button>
                             )}
                         </div>
+
+                        {isTestMode && session.moduleKey && (
+                          <StudentCardTestBadge moduleKey={session.moduleKey} />
+                        )}
 
                         <button
                           type="button"

@@ -1,8 +1,16 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Cell,
+  Pie,
+  PieChart,
+  ResponsiveContainer,
+  Tooltip,
+} from 'recharts';
+import {
   ClipboardCheck,
   ExternalLink,
   Gauge,
+  Info,
   Layers,
   Trash2,
   ArrowUpRight,
@@ -17,17 +25,21 @@ import {
   UserAccount,
 } from '../types/scoring';
 import {
+  COLOR_PERCENT_X_VALUES,
   computeMetrics,
+  formatNum,
   formatPct,
   getAttemptChunkDepth,
   getExpandedStepsForAttempt,
   SPECTRUM_META,
+  SPECTRUM_ORDER,
 } from '../lib/metrics';
 import { isTestResultSession } from '../lib/session-scope';
 import {
   BLUE_SPEED_DEFAULT,
   TEST_LEVELS_24,
 } from '../lib/test-catalog-preview';
+import { AnalysisChartsPanel } from './AnalysisChartsPanel';
 
 interface TestResultsViewProps {
   students: Student[];
@@ -93,6 +105,28 @@ const LEVELS_BY_DIMENSION: Array<{
   };
 });
 
+const MetricTooltip: React.FC<{ label: string; detail: string }> = ({
+  label,
+  detail,
+}) => (
+  <span className="relative inline-flex items-center group">
+    <button
+      type="button"
+      aria-label={`${label} formula details`}
+      title={detail}
+      className="inline-flex items-center justify-center rounded-full text-slate-400 hover:text-slate-600 focus:outline-none focus:text-red-700 transition-colors"
+    >
+      <Info className="w-3.5 h-3.5" />
+    </button>
+    <span
+      role="tooltip"
+      className="pointer-events-none invisible opacity-0 group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100 transition-opacity absolute right-0 bottom-full mb-1.5 z-30 w-64 rounded-lg border border-slate-700/80 bg-slate-900 px-2.5 py-2 text-[11px] font-mono leading-snug text-slate-100 shadow-lg whitespace-pre-line text-left"
+    >
+      {detail}
+    </span>
+  </span>
+);
+
 export const TestResultsView: React.FC<TestResultsViewProps> = ({
   students,
   sessions,
@@ -120,6 +154,7 @@ export const TestResultsView: React.FC<TestResultsViewProps> = ({
     null
   );
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [chartScope, setChartScope] = useState<'selected' | 'all'>('selected');
 
   const studentNameById = useMemo(() => {
     const map = new Map<string, string>();
@@ -198,6 +233,64 @@ export const TestResultsView: React.FC<TestResultsViewProps> = ({
   const selectedMetrics = useMemo(
     () => computeMetrics(selectedAttempts),
     [selectedAttempts]
+  );
+
+  const chartSessions = useMemo(() => {
+    if (chartScope === 'all') return filteredSessions;
+    return selectedSession ? [selectedSession] : [];
+  }, [chartScope, filteredSessions, selectedSession]);
+
+  const chartAttempts = useMemo(() => {
+    return chartSessions.flatMap((s) =>
+      s.attempts.filter(
+        (a) =>
+          a.status === 'finalized' &&
+          (selectedStudentId === 'all' || a.studentId === selectedStudentId)
+      )
+    );
+  }, [chartSessions, selectedStudentId]);
+
+  const chartMetrics = useMemo(
+    () =>
+      chartScope === 'selected' ? selectedMetrics : computeMetrics(chartAttempts),
+    [chartAttempts, chartScope, selectedMetrics]
+  );
+
+  const donutData = useMemo(
+    () =>
+      SPECTRUM_ORDER.map((color) => ({
+        color,
+        name: SPECTRUM_META[color].label,
+        value: chartMetrics.breakdown.byColor[color],
+        hex: SPECTRUM_META[color].hex,
+        percent: SPECTRUM_META[color].percent,
+      })).filter((d) => d.value > 0),
+    [chartMetrics.breakdown.byColor]
+  );
+
+  const probeOutcomeTotal =
+    chartMetrics.probeOutcomeIndigoCount + chartMetrics.probeOutcomeYellowCount;
+
+  const probeOutcomeData = useMemo(
+    () =>
+      [
+        {
+          color: 'indigo' as const,
+          name: 'Indigo (Done)',
+          value: chartMetrics.probeOutcomeIndigoCount,
+          hex: SPECTRUM_META.indigo.hex,
+        },
+        {
+          color: 'yellow' as const,
+          name: 'Yellow (Fail)',
+          value: chartMetrics.probeOutcomeYellowCount,
+          hex: SPECTRUM_META.yellow.hex,
+        },
+      ].filter((d) => d.value > 0),
+    [
+      chartMetrics.probeOutcomeIndigoCount,
+      chartMetrics.probeOutcomeYellowCount,
+    ]
   );
 
   const attemptByLevel = useMemo(() => {
@@ -497,11 +590,157 @@ export const TestResultsView: React.FC<TestResultsViewProps> = ({
 
               {/* 5. Max n */}
               <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm p-3.5">
-                <div className="text-xs font-semibold text-slate-700">
-                  Max n
+                <div className="flex items-center justify-between gap-1.5 text-xs text-slate-500">
+                  <span className="font-semibold text-slate-700 truncate">
+                    Max n
+                  </span>
+                  <MetricTooltip
+                    label="Max Chunks (n_depth_max)"
+                    detail={`Peak max(1, probeEvents + 1)\nChunks Count: ${selectedMetrics.nCount ?? '—'} · Avg Chunks: ${formatNum(selectedMetrics.nDepthAvg, 2)}`}
+                  />
                 </div>
                 <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums mt-1.5">
                   {selectedMetrics.nDepthMax ?? '—'}
+                </div>
+              </div>
+
+              {/* 6. %R1 = (Green + Purple) / finalized */}
+              <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm p-3.5">
+                <div className="flex items-center justify-between gap-1.5 text-xs text-slate-500">
+                  <span className="font-semibold text-slate-700 truncate">
+                    %R1
+                  </span>
+                  <div className="inline-flex items-center gap-1.5 shrink-0">
+                    <span className="inline-flex items-center gap-1">
+                      <span
+                        className="w-2 h-2 rounded-full"
+                        style={{ backgroundColor: SPECTRUM_META.green.hex }}
+                      />
+                      <span
+                        className="w-2 h-2 rounded-full"
+                        style={{ backgroundColor: SPECTRUM_META.purple.hex }}
+                      />
+                    </span>
+                    <MetricTooltip
+                      label="%R1"
+                      detail={`(Green + Purple) / finalized\n(${selectedMetrics.breakdown.byColor.green} G + ${selectedMetrics.breakdown.byColor.purple} P) / ${selectedMetrics.finalizedCount}`}
+                    />
+                  </div>
+                </div>
+                <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums mt-1.5">
+                  {formatPct(selectedMetrics.percentN)}
+                </div>
+              </div>
+
+              {/* 7. Bold %R1 (weighted) = (50%×Green + 100%×Purple) / finalized */}
+              <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm p-3.5">
+                <div className="flex items-center justify-between gap-1.5 text-xs text-slate-500">
+                  <strong className="font-extrabold text-slate-900 truncate">
+                    %R1
+                  </strong>
+                  <div className="inline-flex items-center gap-1.5 shrink-0">
+                    <span className="inline-flex items-center gap-1">
+                      <span
+                        className="w-2 h-2 rounded-full"
+                        style={{ backgroundColor: SPECTRUM_META.green.hex }}
+                      />
+                      <span
+                        className="w-2 h-2 rounded-full"
+                        style={{ backgroundColor: SPECTRUM_META.purple.hex }}
+                      />
+                    </span>
+                    <MetricTooltip
+                      label="%R1 (weighted)"
+                      detail={`Weighted %R1: (${COLOR_PERCENT_X_VALUES.green}%×G + ${COLOR_PERCENT_X_VALUES.purple}%×P) / finalized\n(${COLOR_PERCENT_X_VALUES.green}×${selectedMetrics.breakdown.byColor.green} + ${COLOR_PERCENT_X_VALUES.purple}×${selectedMetrics.breakdown.byColor.purple}) / ${selectedMetrics.finalizedCount}\nScale: G=${COLOR_PERCENT_X_VALUES.green}%, P=${COLOR_PERCENT_X_VALUES.purple}%`}
+                    />
+                  </div>
+                </div>
+                <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums mt-1.5">
+                  {selectedMetrics.percentR1Weighted !== null
+                    ? `${selectedMetrics.percentR1Weighted.toFixed(1)}%`
+                    : '—'}
+                </div>
+              </div>
+
+              {/* 8. %R2 = (Blue + Indigo) / (probed Yellow + Blue + Indigo) */}
+              <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm p-3.5">
+                <div className="flex items-center justify-between gap-1.5 text-xs text-slate-500">
+                  <span className="font-semibold text-slate-700 truncate">
+                    %R2
+                  </span>
+                  <div className="inline-flex items-center gap-1.5 shrink-0">
+                    <span className="inline-flex items-center gap-1">
+                      <span
+                        className="w-2 h-2 rounded-full"
+                        style={{ backgroundColor: SPECTRUM_META.blue.hex }}
+                      />
+                      <span
+                        className="w-2 h-2 rounded-full"
+                        style={{ backgroundColor: SPECTRUM_META.indigo.hex }}
+                      />
+                      <span
+                        className="w-2 h-2 rounded-full"
+                        style={{ backgroundColor: SPECTRUM_META.yellow.hex }}
+                      />
+                    </span>
+                    <MetricTooltip
+                      label="%R2"
+                      detail={`(Blue + Indigo) / (probed Yellow + Blue + Indigo)\n(${selectedMetrics.breakdown.byColor.blue} B + ${selectedMetrics.breakdown.byColor.indigo} I) / (${selectedMetrics.probeOutcomeYellowCount} Y + ${selectedMetrics.breakdown.byColor.blue} B + ${selectedMetrics.breakdown.byColor.indigo} I)`}
+                    />
+                  </div>
+                </div>
+                <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums mt-1.5">
+                  {formatPct(selectedMetrics.percentR2)}
+                </div>
+              </div>
+
+              {/* 9. Bold %R2 (weighted) = (67%×Blue + 84%×Indigo) / (probed Yellow + Blue + Indigo) */}
+              <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm p-3.5">
+                <div className="flex items-center justify-between gap-1.5 text-xs text-slate-500">
+                  <strong className="font-extrabold text-slate-900 truncate">
+                    %R2
+                  </strong>
+                  <div className="inline-flex items-center gap-1.5 shrink-0">
+                    <span className="inline-flex items-center gap-1">
+                      <span
+                        className="w-2 h-2 rounded-full"
+                        style={{ backgroundColor: SPECTRUM_META.blue.hex }}
+                      />
+                      <span
+                        className="w-2 h-2 rounded-full"
+                        style={{ backgroundColor: SPECTRUM_META.indigo.hex }}
+                      />
+                      <span
+                        className="w-2 h-2 rounded-full"
+                        style={{ backgroundColor: SPECTRUM_META.yellow.hex }}
+                      />
+                    </span>
+                    <MetricTooltip
+                      label="%R2 (weighted)"
+                      detail={`Weighted %R2: (${COLOR_PERCENT_X_VALUES.blue}%×B + ${COLOR_PERCENT_X_VALUES.indigo}%×I) / (probed Y + B + I)\n(${COLOR_PERCENT_X_VALUES.blue}×${selectedMetrics.breakdown.byColor.blue} + ${COLOR_PERCENT_X_VALUES.indigo}×${selectedMetrics.breakdown.byColor.indigo}) / (${selectedMetrics.probeOutcomeYellowCount} + ${selectedMetrics.breakdown.byColor.blue} + ${selectedMetrics.breakdown.byColor.indigo})\nScale: B=${COLOR_PERCENT_X_VALUES.blue}%, I=${COLOR_PERCENT_X_VALUES.indigo}%`}
+                    />
+                  </div>
+                </div>
+                <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums mt-1.5">
+                  {selectedMetrics.percentR2Weighted !== null
+                    ? `${selectedMetrics.percentR2Weighted.toFixed(1)}%`
+                    : '—'}
+                </div>
+              </div>
+
+              {/* 10. n mean */}
+              <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm p-3.5">
+                <div className="flex items-center justify-between gap-1.5 text-xs text-slate-500">
+                  <span className="font-semibold text-slate-700 truncate">
+                    n mean
+                  </span>
+                  <MetricTooltip
+                    label="n mean"
+                    detail={`Decimal ratio\nΣn depth / (${selectedMetrics.nCount ?? 0} n + ${selectedMetrics.breakdown.byColor.purple} P)`}
+                  />
+                </div>
+                <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums mt-1.5">
+                  {formatNum(selectedMetrics.percentBigN, 2)}
                 </div>
               </div>
             </section>
@@ -649,6 +888,382 @@ export const TestResultsView: React.FC<TestResultsViewProps> = ({
                 ))}
               </div>
             </section>
+
+            {/* Analysis Charts & Spectrum Breakdown */}
+            <div
+              data-testid="test-results-analysis-charts"
+              className="space-y-3"
+            >
+              <div className="rounded-xl border border-slate-200/80 bg-white px-4 py-2.5 shadow-sm flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <h2 className="font-display text-sm font-semibold text-slate-900">
+                    Analysis Charts &amp; Spectrum Breakdown
+                  </h2>
+                  <p className="font-mono text-[11px] text-slate-500 tabular-nums">
+                    {chartSessions.length}{' '}
+                    {chartSessions.length === 1 ? 'test run' : 'test runs'} ·{' '}
+                    {chartMetrics.finalizedCount} finalized · N_total ={' '}
+                    {chartMetrics.breakdown.N_total} (Warm{' '}
+                    {chartMetrics.breakdown.warmSteps} / Cool{' '}
+                    {chartMetrics.breakdown.coolSteps})
+                  </p>
+                </div>
+
+                {filteredSessions.length > 1 && (
+                  <div
+                    role="group"
+                    aria-label="Test results chart scope"
+                    className="inline-flex items-center p-0.5 bg-slate-100 rounded-xl border border-slate-200/80 shrink-0"
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={chartScope === 'selected'}
+                      onClick={() => setChartScope('selected')}
+                      className={`px-2.5 py-1 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                        chartScope === 'selected'
+                          ? 'bg-red-50 text-red-800'
+                          : 'text-slate-500 hover:text-slate-900'
+                      }`}
+                    >
+                      Selected Run
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={chartScope === 'all'}
+                      onClick={() => setChartScope('all')}
+                      className={`px-2.5 py-1 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                        chartScope === 'all'
+                          ? 'bg-red-50 text-red-800'
+                          : 'text-slate-500 hover:text-slate-900'
+                      }`}
+                    >
+                      All Filtered Runs ({filteredSessions.length})
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {chartAttempts.length === 0 ? (
+                <section className="rounded-xl border border-dashed border-slate-200 bg-white/80 p-6 text-center text-xs text-slate-500">
+                  No finalized attempts recorded in this scope yet. Record at
+                  least one scored level to view spectrum, probe, and R1/R2
+                  charts.
+                </section>
+              ) : (
+                <>
+                  {/* 7-Color Spectrum Distribution + Spectrum Donut */}
+                  <section className="grid grid-cols-1 lg:grid-cols-12 gap-3">
+                    <div className="lg:col-span-7 rounded-xl border border-slate-200/80 bg-white shadow-sm overflow-hidden flex flex-col min-w-0">
+                      <div className="min-h-10 px-4 py-2 border-b border-slate-100 flex items-center justify-between gap-2">
+                        <h3 className="font-display text-sm font-semibold text-slate-900">
+                          7-Color Spectrum Distribution
+                        </h3>
+                        <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                          Primary {chartMetrics.breakdown.primaryRecords} +
+                          Probe {chartMetrics.breakdown.probeRecords} ={' '}
+                          {chartMetrics.breakdown.N_total}
+                        </span>
+                      </div>
+
+                      <div className="p-4 flex-1 flex flex-col justify-between gap-4">
+                        <div className="h-7 w-full rounded-lg overflow-hidden flex bg-slate-100 border border-slate-200">
+                          {SPECTRUM_ORDER.map((color) => {
+                            const count = chartMetrics.breakdown.byColor[color];
+                            if (
+                              count === 0 ||
+                              chartMetrics.breakdown.N_total === 0
+                            ) {
+                              return null;
+                            }
+                            const pct =
+                              (count / chartMetrics.breakdown.N_total) * 100;
+                            const meta = SPECTRUM_META[color];
+                            return (
+                              <div
+                                key={color}
+                                title={`${meta.label}: ${count} steps (${pct.toFixed(1)}%)`}
+                                style={{
+                                  width: `${pct}%`,
+                                  backgroundColor: meta.hex,
+                                  color: meta.textOnColor,
+                                }}
+                                className="h-full flex items-center justify-center font-mono text-[11px] font-semibold overflow-hidden"
+                              >
+                                {pct >= 7 ? `${pct.toFixed(0)}%` : ''}
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5">
+                          {SPECTRUM_ORDER.map((color) => {
+                            const meta = SPECTRUM_META[color];
+                            const count = chartMetrics.breakdown.byColor[color];
+                            const share =
+                              chartMetrics.breakdown.N_total > 0
+                                ? (count / chartMetrics.breakdown.N_total) * 100
+                                : 0;
+                            return (
+                              <div
+                                key={color}
+                                className="rounded-lg border border-slate-200/80 p-2 bg-slate-50/60 min-w-0"
+                              >
+                                <div className="flex items-center gap-1">
+                                  <span
+                                    className="w-2 h-2 rounded-full shrink-0"
+                                    style={{ backgroundColor: meta.hex }}
+                                  />
+                                  <span className="text-[10px] font-medium text-slate-700 truncate">
+                                    {meta.label}
+                                  </span>
+                                </div>
+                                <div className="font-mono text-base font-bold text-slate-900 tabular-nums mt-1">
+                                  {count}
+                                </div>
+                                <div className="font-mono text-[10px] text-slate-500 tabular-nums">
+                                  {share.toFixed(0)}%
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="lg:col-span-5 rounded-xl border border-slate-200/80 bg-white shadow-sm overflow-hidden flex flex-col min-w-0">
+                      <div className="min-h-10 px-4 py-2 border-b border-slate-100 flex items-center justify-between">
+                        <h3 className="font-display text-sm font-semibold text-slate-900">
+                          Spectrum Donut
+                        </h3>
+                      </div>
+
+                      <div className="relative h-52 w-full p-2 min-w-0">
+                        <ResponsiveContainer width="100%" height="100%">
+                          <PieChart>
+                            <Pie
+                              data={donutData}
+                              dataKey="value"
+                              nameKey="name"
+                              cx="50%"
+                              cy="50%"
+                              innerRadius={54}
+                              outerRadius={82}
+                              paddingAngle={1.5}
+                              stroke="#ffffff"
+                              strokeWidth={2}
+                              isAnimationActive={false}
+                            >
+                              {donutData.map((entry) => (
+                                <Cell key={entry.color} fill={entry.hex} />
+                              ))}
+                            </Pie>
+                            <Tooltip
+                              formatter={(value: unknown, name: unknown) => {
+                                const num = Number(value) || 0;
+                                const pct =
+                                  chartMetrics.breakdown.N_total > 0
+                                    ? (
+                                        (num / chartMetrics.breakdown.N_total) *
+                                        100
+                                      ).toFixed(1)
+                                    : '0.0';
+                                return [`${num} steps (${pct}%)`, String(name)];
+                              }}
+                              contentStyle={{
+                                backgroundColor: '#ffffff',
+                                borderColor: '#e2e8f0',
+                                borderRadius: '8px',
+                                fontSize: '12px',
+                                fontFamily: 'JetBrains Mono, monospace',
+                              }}
+                            />
+                          </PieChart>
+                        </ResponsiveContainer>
+
+                        <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
+                          <span className="font-mono text-2xl font-bold text-slate-900 tabular-nums">
+                            {chartMetrics.breakdown.N_total}
+                          </span>
+                          <span className="text-[11px] text-slate-500">
+                            N_total
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </section>
+
+                  {/* Probe Outcome Distribution (Indigo vs Yellow) */}
+                  <section
+                    aria-label="Probe Outcome Distribution"
+                    className="rounded-xl border border-slate-200/80 bg-white shadow-sm overflow-hidden"
+                  >
+                    <div className="min-h-10 px-4 py-2 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="font-display text-sm font-semibold text-slate-900">
+                        Probe Outcome Distribution (Indigo vs Yellow)
+                      </h3>
+                      <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                        {probeOutcomeTotal}{' '}
+                        {probeOutcomeTotal === 1
+                          ? 'probed question'
+                          : 'probed questions'}
+                      </span>
+                    </div>
+
+                    {probeOutcomeTotal === 0 ? (
+                      <div className="p-6 text-center text-xs text-slate-400">
+                        No Green probe attempts finalized in this scope yet.
+                      </div>
+                    ) : (
+                      <div className="p-4 grid grid-cols-1 md:grid-cols-12 gap-4 items-center">
+                        <div className="md:col-span-7 space-y-3 min-w-0">
+                          <div className="h-7 w-full rounded-lg overflow-hidden flex bg-slate-100 border border-slate-200">
+                            {chartMetrics.probeOutcomeIndigoCount > 0 && (
+                              <div
+                                title={`Indigo (Done): ${chartMetrics.probeOutcomeIndigoCount} (${formatPct(chartMetrics.probeOutcomeIndigoRate)})`}
+                                style={{
+                                  width: `${(chartMetrics.probeOutcomeIndigoRate ?? 0) * 100}%`,
+                                  backgroundColor: SPECTRUM_META.indigo.hex,
+                                  color: SPECTRUM_META.indigo.textOnColor,
+                                }}
+                                className="h-full flex items-center justify-center font-mono text-[11px] font-semibold overflow-hidden"
+                              >
+                                {(chartMetrics.probeOutcomeIndigoRate ?? 0) >=
+                                0.1
+                                  ? `Indigo ${formatPct(chartMetrics.probeOutcomeIndigoRate, 0)}`
+                                  : ''}
+                              </div>
+                            )}
+                            {chartMetrics.probeOutcomeYellowCount > 0 && (
+                              <div
+                                title={`Yellow (Fail): ${chartMetrics.probeOutcomeYellowCount} (${formatPct(chartMetrics.probeOutcomeYellowRate)})`}
+                                style={{
+                                  width: `${(chartMetrics.probeOutcomeYellowRate ?? 0) * 100}%`,
+                                  backgroundColor: SPECTRUM_META.yellow.hex,
+                                  color: SPECTRUM_META.yellow.textOnColor,
+                                }}
+                                className="h-full flex items-center justify-center font-mono text-[11px] font-semibold overflow-hidden"
+                              >
+                                {(chartMetrics.probeOutcomeYellowRate ?? 0) >=
+                                0.1
+                                  ? `Yellow ${formatPct(chartMetrics.probeOutcomeYellowRate, 0)}`
+                                  : ''}
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2.5">
+                            <div className="rounded-lg border border-indigo-200/80 bg-indigo-50/50 p-3">
+                              <div className="flex items-center gap-1.5 text-xs font-semibold text-indigo-800">
+                                <span
+                                  className="w-2.5 h-2.5 rounded-full shrink-0"
+                                  style={{
+                                    backgroundColor: SPECTRUM_META.indigo.hex,
+                                  }}
+                                />
+                                <span>Indigo (Done)</span>
+                              </div>
+                              <div className="mt-1 flex items-baseline justify-between font-mono tabular-nums">
+                                <span className="text-xl font-bold text-slate-900">
+                                  {chartMetrics.probeOutcomeIndigoCount}
+                                </span>
+                                <span className="text-xs font-semibold text-indigo-700">
+                                  {formatPct(
+                                    chartMetrics.probeOutcomeIndigoRate
+                                  )}
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="rounded-lg border border-yellow-300/80 bg-yellow-50/60 p-3">
+                              <div className="flex items-center gap-1.5 text-xs font-semibold text-yellow-800">
+                                <span
+                                  className="w-2.5 h-2.5 rounded-full shrink-0"
+                                  style={{
+                                    backgroundColor: SPECTRUM_META.yellow.hex,
+                                  }}
+                                />
+                                <span>Yellow (Fail)</span>
+                              </div>
+                              <div className="mt-1 flex items-baseline justify-between font-mono tabular-nums">
+                                <span className="text-xl font-bold text-slate-900">
+                                  {chartMetrics.probeOutcomeYellowCount}
+                                </span>
+                                <span className="text-xs font-semibold text-yellow-800">
+                                  {formatPct(
+                                    chartMetrics.probeOutcomeYellowRate
+                                  )}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="md:col-span-5 relative h-44 w-full min-w-0">
+                          <ResponsiveContainer width="100%" height="100%">
+                            <PieChart>
+                              <Pie
+                                data={probeOutcomeData}
+                                dataKey="value"
+                                nameKey="name"
+                                cx="50%"
+                                cy="50%"
+                                innerRadius={44}
+                                outerRadius={70}
+                                paddingAngle={2}
+                                stroke="#ffffff"
+                                strokeWidth={2}
+                                isAnimationActive={false}
+                              >
+                                {probeOutcomeData.map((entry) => (
+                                  <Cell key={entry.color} fill={entry.hex} />
+                                ))}
+                              </Pie>
+                              <Tooltip
+                                formatter={(value: unknown, name: unknown) => {
+                                  const num = Number(value) || 0;
+                                  const pct =
+                                    probeOutcomeTotal > 0
+                                      ? (
+                                          (num / probeOutcomeTotal) *
+                                          100
+                                        ).toFixed(1)
+                                      : '0.0';
+                                  return [`${num} (${pct}%)`, String(name)];
+                                }}
+                                contentStyle={{
+                                  backgroundColor: '#ffffff',
+                                  borderColor: '#e2e8f0',
+                                  borderRadius: '8px',
+                                  fontSize: '12px',
+                                  fontFamily: 'JetBrains Mono, monospace',
+                                }}
+                              />
+                            </PieChart>
+                          </ResponsiveContainer>
+                          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
+                            <span className="font-mono text-xl font-bold text-slate-900 tabular-nums">
+                              {probeOutcomeTotal}
+                            </span>
+                            <span className="text-[10px] text-slate-500">
+                              Probed
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </section>
+
+                  {/* Interactive Analysis Charts Workbench */}
+                  <AnalysisChartsPanel
+                    sessions={chartSessions}
+                    students={students}
+                    selectedStudentId={selectedStudentId}
+                    timeScope={chartScope === 'selected' ? 'single' : 'all'}
+                    selectedSessionId={selectedSession.id}
+                  />
+                </>
+              )}
+            </div>
 
             {/* Saved Test Runs Table */}
             <section className="rounded-xl border border-slate-200/80 bg-white shadow-sm overflow-hidden">
