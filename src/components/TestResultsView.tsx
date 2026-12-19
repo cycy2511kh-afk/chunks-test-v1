@@ -137,13 +137,13 @@ const TEST_RESULTS_METRIC_OPTIONS: Array<{
   {
     key: 'percentN',
     label: '%R1',
-    title: '%R1 — (Green + Purple) / finalized',
+    title: '%R1 — (Green + Purple) / challenges',
   },
   {
     key: 'percentR1Weighted',
     label: '%R1',
     bold: true,
-    title: '%R1 (weighted) — (50%×Green + 100%×Purple) / finalized',
+    title: '%R1 (weighted) — (50%×Green + 100%×Purple) / challenges',
   },
   {
     key: 'percentR2',
@@ -232,6 +232,7 @@ export const TestResultsView: React.FC<TestResultsViewProps> = ({
     () => loadVisibleTestResultsMetrics()
   );
   const [showMetricPicker, setShowMetricPicker] = useState(false);
+  const [showResultMatrix, setShowResultMatrix] = useState(true);
 
   useEffect(() => {
     try {
@@ -757,7 +758,7 @@ export const TestResultsView: React.FC<TestResultsViewProps> = ({
                       </span>
                       <MetricTooltip
                         label="RFC"
-                        detail={`Lower is better\nWarm / N_total: ${selectedMetrics.breakdown.warmSteps} / ${selectedMetrics.breakdown.N_total} steps`}
+                        detail={`Lower is better\nWarm / Bell number: ${selectedMetrics.breakdown.warmSteps} / ${selectedMetrics.breakdown.N_total} steps`}
                       />
                     </div>
                     <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums mt-1.5">
@@ -783,7 +784,7 @@ export const TestResultsView: React.FC<TestResultsViewProps> = ({
                         )}
                         <MetricTooltip
                           label="%c"
-                          detail={`Avg %x — Weighted mean over N_total (${selectedMetrics.breakdown.N_total} steps)`}
+                          detail={`Avg %x — Weighted mean over Bell number (${selectedMetrics.breakdown.N_total} steps)`}
                         />
                       </div>
                     </div>
@@ -833,7 +834,7 @@ export const TestResultsView: React.FC<TestResultsViewProps> = ({
                         </span>
                         <MetricTooltip
                           label="%R1"
-                          detail={`(Green + Purple) / finalized\n(${selectedMetrics.breakdown.byColor.green} G + ${selectedMetrics.breakdown.byColor.purple} P) / ${selectedMetrics.finalizedCount}`}
+                          detail={`(Green + Purple) / challenges\n(${selectedMetrics.breakdown.byColor.green} G + ${selectedMetrics.breakdown.byColor.purple} P) / ${selectedMetrics.finalizedCount}`}
                         />
                       </div>
                     </div>
@@ -863,7 +864,7 @@ export const TestResultsView: React.FC<TestResultsViewProps> = ({
                         </span>
                         <MetricTooltip
                           label="%R1 (weighted)"
-                          detail={`Weighted %R1: (${COLOR_PERCENT_X_VALUES.green}%×G + ${COLOR_PERCENT_X_VALUES.purple}%×P) / finalized\n(${COLOR_PERCENT_X_VALUES.green}×${selectedMetrics.breakdown.byColor.green} + ${COLOR_PERCENT_X_VALUES.purple}×${selectedMetrics.breakdown.byColor.purple}) / ${selectedMetrics.finalizedCount}\nScale: G=${COLOR_PERCENT_X_VALUES.green}%, P=${COLOR_PERCENT_X_VALUES.purple}%`}
+                          detail={`Weighted %R1: (${COLOR_PERCENT_X_VALUES.green}%×G + ${COLOR_PERCENT_X_VALUES.purple}%×P) / challenges\n(${COLOR_PERCENT_X_VALUES.green}×${selectedMetrics.breakdown.byColor.green} + ${COLOR_PERCENT_X_VALUES.purple}×${selectedMetrics.breakdown.byColor.purple}) / ${selectedMetrics.finalizedCount}\nScale: G=${COLOR_PERCENT_X_VALUES.green}%, P=${COLOR_PERCENT_X_VALUES.purple}%`}
                         />
                       </div>
                     </div>
@@ -990,8 +991,11 @@ export const TestResultsView: React.FC<TestResultsViewProps> = ({
                   <p className="font-mono text-[11px] text-slate-400 tabular-nums">
                     {chartSessions.length}{' '}
                     {chartSessions.length === 1 ? 'run' : 'runs'} ·{' '}
-                    {chartMetrics.finalizedCount} finalized · N_total{' '}
-                    {chartMetrics.breakdown.N_total} (Warm{' '}
+                    {chartMetrics.finalizedCount}{' '}
+                    {chartMetrics.finalizedCount === 1
+                      ? 'challenge'
+                      : 'challenges'}{' '}
+                    · Bell number {chartMetrics.breakdown.N_total} (Warm{' '}
                     {chartMetrics.breakdown.warmSteps} / Cool{' '}
                     {chartMetrics.breakdown.coolSteps})
                   </p>
@@ -1173,7 +1177,7 @@ export const TestResultsView: React.FC<TestResultsViewProps> = ({
                             {chartMetrics.breakdown.N_total}
                           </span>
                           <span className="text-[11px] text-slate-400">
-                            N_total
+                            Bell number
                           </span>
                         </div>
                       </div>
@@ -1353,152 +1357,171 @@ export const TestResultsView: React.FC<TestResultsViewProps> = ({
               )}
             </div>
 
-            {/* 0D–7D Dimension & 1–24 Level Result Matrix (placed below Analysis Charts) */}
+            {/* Compact & Collapsible 0D–7D & Level 1–24 Result Matrix */}
             <section
               aria-label="0D–7D Diagnostic Result Matrix"
               className="rounded-xl border border-slate-200/70 bg-white overflow-hidden"
             >
-              <div className="min-h-10 px-4 py-2.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
+              <div
+                className={`min-h-10 px-4 py-2 flex flex-wrap items-center justify-between gap-2 ${
+                  showResultMatrix ? 'border-b border-slate-100' : ''
+                }`}
+              >
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
                   <h2 className="font-display text-sm font-semibold text-slate-900">
                     0D–7D &amp; Level 1–24 Result Matrix
                   </h2>
-                  <span className="font-mono text-[11px] text-slate-400 tabular-nums">
-                    {selectedSession.title}
+                  <span className="font-mono text-[11px] text-slate-400 tabular-nums truncate">
+                    {completedLevelsCount}/24 · Start L
+                    {selectedSession.testLevel ?? 1} ·{' '}
+                    {selectedSession.studentIds
+                      .map((id) => studentNameById.get(id) ?? 'Student')
+                      .join(', ')}
                   </span>
                 </div>
-                <span className="font-mono text-[11px] text-slate-400">
-                  Start L{selectedSession.testLevel ?? 1} ·{' '}
-                  {selectedSession.studentIds
-                    .map((id) => studentNameById.get(id) ?? 'Student')
-                    .join(', ')}
-                </span>
+
+                <button
+                  type="button"
+                  data-testid="results-matrix-toggle"
+                  aria-expanded={showResultMatrix}
+                  onClick={() => setShowResultMatrix((v) => !v)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200/80 bg-slate-50/80 px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors shrink-0"
+                >
+                  {showResultMatrix ? (
+                    <>
+                      <EyeOff className="h-3 w-3" />
+                      <span>Hide matrix</span>
+                    </>
+                  ) : (
+                    <>
+                      <Eye className="h-3 w-3" />
+                      <span>Show matrix</span>
+                    </>
+                  )}
+                </button>
               </div>
 
-              <div className="p-3.5 grid grid-cols-1 md:grid-cols-2 gap-3">
-                {LEVELS_BY_DIMENSION.map((group) => (
-                  <div
-                    key={group.dimension}
-                    data-testid={`results-dim-group-${group.dimension}`}
-                    className="rounded-xl border border-slate-100 bg-slate-50/40 p-3 space-y-2"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span className="inline-flex items-center justify-center rounded-md bg-slate-800 text-white font-mono text-[11px] font-semibold px-2 py-0.5">
-                          {group.dimension}
-                        </span>
-                        <span className="font-mono text-[11px] text-slate-400">
-                          Mode {group.mode} · {group.language.toUpperCase()}
+              {showResultMatrix && (
+                <div className="p-2.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                  {LEVELS_BY_DIMENSION.map((group) => (
+                    <div
+                      key={group.dimension}
+                      data-testid={`results-dim-group-${group.dimension}`}
+                      className="rounded-lg border border-slate-100 bg-slate-50/40 p-2 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-1.5 px-0.5">
+                        <div className="flex items-center gap-1.5">
+                          <span className="inline-flex items-center justify-center rounded bg-slate-800 text-white font-mono text-[10px] font-semibold px-1.5 py-0.5 leading-none">
+                            {group.dimension}
+                          </span>
+                          <span className="font-mono text-[10px] text-slate-400">
+                            M{group.mode} · {group.language.toUpperCase()}
+                          </span>
+                        </div>
+                        <span className="font-mono text-[10px] text-slate-400 tabular-nums">
+                          {
+                            group.levels.filter((lvl) =>
+                              attemptByLevel.has(lvl.level)
+                            ).length
+                          }
+                          /3
                         </span>
                       </div>
-                      <span className="font-mono text-[11px] text-slate-400 tabular-nums">
-                        {
-                          group.levels.filter((lvl) =>
-                            attemptByLevel.has(lvl.level)
-                          ).length
-                        }
-                        /3
-                      </span>
-                    </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                      {group.levels.map((spec) => {
-                        const att = attemptByLevel.get(spec.level);
-                        const meta = att
-                          ? SPECTRUM_META[att.effectiveColor]
-                          : null;
-                        const steps = att
-                          ? getExpandedStepsForAttempt(att)
-                          : [];
-                        const depth = att ? getAttemptChunkDepth(att) : null;
+                      <div className="space-y-1">
+                        {group.levels.map((spec) => {
+                          const att = attemptByLevel.get(spec.level);
+                          const meta = att
+                            ? SPECTRUM_META[att.effectiveColor]
+                            : null;
+                          const steps = att
+                            ? getExpandedStepsForAttempt(att)
+                            : [];
+                          const depth = att ? getAttemptChunkDepth(att) : null;
 
-                        return (
-                          <div
-                            key={spec.level}
-                            data-testid={`results-level-cell-${spec.level}`}
-                            data-attempt-color={att?.effectiveColor ?? 'unscored'}
-                            style={
-                              meta
-                                ? {
-                                    backgroundColor: meta.subtleBg,
-                                    borderColor: meta.borderColor,
-                                  }
-                                : undefined
-                            }
-                            className={`rounded-lg border p-2.5 space-y-1 transition-colors ${
-                              meta
-                                ? ''
-                                : 'bg-white border-slate-200/70 text-slate-400'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-1">
-                              <span className="font-mono text-xs font-semibold text-slate-900 tabular-nums">
-                                L{spec.level}
-                              </span>
-                              {meta ? (
-                                <span
-                                  className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold"
-                                  style={{ color: meta.subtleText }}
-                                >
-                                  <span
-                                    className="w-2 h-2 rounded-full shrink-0"
-                                    style={{ backgroundColor: meta.hex }}
-                                  />
-                                  <span>{meta.label}</span>
-                                </span>
-                              ) : (
-                                <span className="font-mono text-[10px] text-slate-300">
-                                  —
-                                </span>
-                              )}
-                            </div>
-
+                          return (
                             <div
-                              title={spec.handFlowName}
-                              className="text-[11px] text-slate-700 truncate"
+                              key={spec.level}
+                              data-testid={`results-level-cell-${spec.level}`}
+                              data-attempt-color={
+                                att?.effectiveColor ?? 'unscored'
+                              }
+                              style={
+                                meta
+                                  ? {
+                                      backgroundColor: meta.subtleBg,
+                                      borderColor: meta.borderColor,
+                                    }
+                                  : undefined
+                              }
+                              className={`rounded-md border px-2 py-1 flex items-center justify-between gap-1.5 transition-colors ${
+                                meta
+                                  ? ''
+                                  : 'bg-white border-slate-200/70 text-slate-400'
+                              }`}
                             >
-                              {spec.handFlowName}
-                            </div>
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span className="font-mono text-[11px] font-semibold text-slate-900 tabular-nums shrink-0">
+                                  L{spec.level}
+                                </span>
+                                <span
+                                  title={spec.handFlowName}
+                                  className="text-[11px] text-slate-600 truncate"
+                                >
+                                  {spec.handFlowName}
+                                </span>
+                              </div>
 
-                            {(depth !== null || steps.length > 0) && (
-                              <div className="flex items-center justify-between gap-1 pt-0.5">
-                                {steps.length > 0 && (
-                                  <div className="flex flex-wrap items-center gap-1">
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {steps.length > 1 && (
+                                  <span
+                                    className="inline-flex items-center gap-0.5"
+                                    title={steps
+                                      .map((c) => SPECTRUM_META[c].label)
+                                      .join(' → ')}
+                                  >
                                     {steps.map((stepColor, idx) => (
-                                      <React.Fragment
+                                      <span
                                         key={`${spec.level}_step_${idx}`}
-                                      >
-                                        {idx > 0 && (
-                                          <span className="text-slate-300 font-mono text-[9px]">
-                                            →
-                                          </span>
-                                        )}
-                                        <span
-                                          title={SPECTRUM_META[stepColor].label}
-                                          className="w-1.5 h-1.5 rounded-full shrink-0"
-                                          style={{
-                                            backgroundColor:
-                                              SPECTRUM_META[stepColor].hex,
-                                          }}
-                                        />
-                                      </React.Fragment>
+                                        className="w-1.5 h-1.5 rounded-full"
+                                        style={{
+                                          backgroundColor:
+                                            SPECTRUM_META[stepColor].hex,
+                                        }}
+                                      />
                                     ))}
-                                  </div>
+                                  </span>
                                 )}
                                 {depth !== null && (
-                                  <span className="font-mono text-[10px] font-semibold text-slate-600 shrink-0">
+                                  <span className="font-mono text-[10px] font-semibold text-slate-600 tabular-nums">
                                     n={depth}
                                   </span>
                                 )}
+                                {meta ? (
+                                  <span
+                                    className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold"
+                                    style={{ color: meta.subtleText }}
+                                  >
+                                    <span
+                                      className="w-2 h-2 rounded-full shrink-0"
+                                      style={{ backgroundColor: meta.hex }}
+                                    />
+                                    <span>{meta.label}</span>
+                                  </span>
+                                ) : (
+                                  <span className="font-mono text-[10px] text-slate-300">
+                                    —
+                                  </span>
+                                )}
                               </div>
-                            )}
-                          </div>
-                        );
-                      })}
+                            </div>
+                          );
+                        })}
+                      </div>
                     </div>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              )}
             </section>
 
             {/* Saved Test Runs Table */}

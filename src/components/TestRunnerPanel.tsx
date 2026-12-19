@@ -17,6 +17,7 @@ import {
 import {
   NarrationConfigRecord,
   NarrationTargetType,
+  RedHintRevealMode,
   TestItem,
   TestModuleKey,
   TestRunnerOptions,
@@ -174,6 +175,8 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
   const [shareCopied, setShareCopied] = useState(false);
   const [speedMenuOpen, setSpeedMenuOpen] = useState(false);
   const [fontSizeScale, setFontSizeScale] = useState<PromptFontSizeScale>('md');
+  const [redRevealMode, setRedRevealMode] = useState<RedHintRevealMode>('all');
+  const [redRevealedCount, setRedRevealedCount] = useState<number>(4);
   const [narrationLoaded, setNarrationLoaded] = useState(false);
   const [packageConfigs, setPackageConfigs] = useState<NarrationConfigRecord[]>(
     []
@@ -751,7 +754,18 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
     totalItems,
   ]);
 
-  // Red Secondary Screen sync: publish on start, item change, and completion
+  // Reset Red sequential reveal count when switching question or session
+  useEffect(() => {
+    if (moduleKey !== 'red_test') return;
+    const item = items[currentQuestion - 1];
+    const maxHints = Math.max(
+      1,
+      Math.min(4, item?.hintCount ?? item?.hints?.length ?? 1)
+    );
+    setRedRevealedCount(redRevealMode === 'step' ? 1 : maxHints);
+  }, [currentQuestion, items, moduleKey, redRevealMode, session.id]);
+
+  // Red Secondary Screen sync: publish on start, item change, reveal step change, and completion
   useEffect(() => {
     if (moduleKey !== 'red_test' || !session.shareToken || totalItems === 0) {
       return;
@@ -767,6 +781,7 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
         item: lastItem,
         currentItemIndex: totalItems - 1,
         status: 'completed',
+        hintRevealMode: 'all',
       });
       void redScreenSyncBridge.publishState(payload, session.shareToken);
       return;
@@ -779,6 +794,8 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
       item: activeItem,
       currentItemIndex: currentQuestion - 1,
       status: 'active',
+      revealedHintCount: redRevealedCount,
+      hintRevealMode: redRevealMode,
     });
     void redScreenSyncBridge.publishState(payload, session.shareToken);
   }, [
@@ -786,6 +803,8 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
     items,
     moduleKey,
     phase,
+    redRevealMode,
+    redRevealedCount,
     session.id,
     session.shareToken,
     totalItems,
@@ -963,34 +982,113 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
               </div>
             )}
 
-            {/* Red Test 1..4 Hints Display (synchronized 3-zone spatial sentence line) */}
-            {moduleKey === 'red_test' && (
-              <RedSentenceLine
-                variant="teacher"
-                hints={visibleHints}
-                level={currentItem.level}
-                setId={currentItem.setId}
-                lang={currentItem.promptLanguage}
-                hintCount={currentItem.hintCount}
-                fontSizeScale={fontSizeScale}
-                splitLayout={isSplitLayout}
-                headerSlot={
-                  <div className="flex items-center justify-between gap-1.5 text-[10px] font-mono text-slate-400">
-                    <span className="truncate">
-                      Active Hints ({visibleHints.length}/{currentItem.hintCount ?? visibleHints.length})
-                    </span>
-                    {visibleHints.length >= 2 && (
-                      <span
-                        data-testid="red-pause-indicator"
-                        className="rounded border border-rose-400/30 bg-rose-500/10 px-1.5 py-0.5 text-rose-200 whitespace-nowrap shrink-0"
-                      >
-                        1.0s (1000ms) pause between hints
+            {/* Red Test 1..4 Hints Display (synchronized Keyword Timeline Journey) */}
+            {moduleKey === 'red_test' && (() => {
+              const totalVisibleHints = Math.max(1, visibleHints.length);
+              const effectiveRevealed =
+                redRevealMode === 'all'
+                  ? totalVisibleHints
+                  : Math.max(1, Math.min(totalVisibleHints, redRevealedCount));
+
+              return (
+                <RedSentenceLine
+                  variant="teacher"
+                  hints={visibleHints}
+                  level={currentItem.level}
+                  setId={currentItem.setId}
+                  lang={currentItem.promptLanguage}
+                  hintCount={currentItem.hintCount}
+                  fontSizeScale={fontSizeScale}
+                  splitLayout={isSplitLayout}
+                  revealedCount={effectiveRevealed}
+                  revealMode={redRevealMode}
+                  onSelectStep={(stepNumber) => {
+                    setRedRevealMode('step');
+                    setRedRevealedCount(
+                      Math.max(1, Math.min(totalVisibleHints, stepNumber))
+                    );
+                  }}
+                  headerSlot={
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px] font-mono text-slate-400">
+                      <span className="truncate">
+                        Active Hints ({effectiveRevealed}/
+                        {currentItem.hintCount ?? visibleHints.length})
                       </span>
-                    )}
-                  </div>
-                }
-              />
-            )}
+
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        {visibleHints.length >= 2 && (
+                          <div
+                            role="group"
+                            aria-label="Hint reveal mode"
+                            className="inline-flex items-center rounded-lg border border-white/15 bg-slate-900/90 p-0.5"
+                          >
+                            <button
+                              type="button"
+                              data-testid="red-reveal-mode-step"
+                              aria-pressed={redRevealMode === 'step'}
+                              onClick={() => {
+                                setRedRevealMode('step');
+                                setRedRevealedCount(1);
+                              }}
+                              className={`rounded px-1.5 py-0.5 text-[9px] font-semibold transition-colors ${
+                                redRevealMode === 'step'
+                                  ? 'bg-rose-500/30 text-rose-100 border border-rose-400/50'
+                                  : 'text-slate-400 hover:text-white'
+                              }`}
+                            >
+                              Step
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="red-reveal-mode-all"
+                              aria-pressed={redRevealMode === 'all'}
+                              onClick={() => {
+                                setRedRevealMode('all');
+                                setRedRevealedCount(totalVisibleHints);
+                              }}
+                              className={`rounded px-1.5 py-0.5 text-[9px] font-semibold transition-colors ${
+                                redRevealMode === 'all'
+                                  ? 'bg-emerald-500/25 text-emerald-100 border border-emerald-400/40'
+                                  : 'text-slate-400 hover:text-white'
+                              }`}
+                            >
+                              All
+                            </button>
+                          </div>
+                        )}
+
+                        {visibleHints.length >= 2 &&
+                          redRevealMode === 'step' &&
+                          effectiveRevealed < totalVisibleHints && (
+                            <button
+                              type="button"
+                              data-testid="red-next-hint-btn"
+                              onClick={() =>
+                                setRedRevealedCount((prev) =>
+                                  Math.min(totalVisibleHints, prev + 1)
+                                )
+                              }
+                              className="inline-flex items-center gap-1 rounded-lg border border-rose-400/50 bg-rose-500/20 px-2 py-0.5 text-[10px] font-semibold text-rose-100 hover:bg-rose-500/30 transition-colors whitespace-nowrap"
+                            >
+                              <SkipForward className="w-2.5 h-2.5 shrink-0" />
+                              <span>Next Hint</span>
+                            </button>
+                          )}
+
+                        {visibleHints.length >= 2 && (
+                          <span
+                            data-testid="red-pause-indicator"
+                            className="rounded border border-rose-400/30 bg-rose-500/10 px-1.5 py-0.5 text-rose-200 whitespace-nowrap shrink-0"
+                          >
+                            1.0s (1000ms) pause between hints
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  }
+                />
+              );
+            })()}
           </div>
         )}
 

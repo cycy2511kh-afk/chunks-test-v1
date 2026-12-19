@@ -1,5 +1,6 @@
 import {
   RedHintPlacement,
+  RedHintRevealMode,
   RedSecondaryScreenPayload,
   TestItem,
   TestSetId,
@@ -45,8 +46,17 @@ export function buildRedSecondaryPayload(args: {
   item: TestItem;
   currentItemIndex: number;
   status: 'active' | 'completed';
+  revealedHintCount?: number;
+  hintRevealMode?: RedHintRevealMode;
 }): RedSecondaryScreenPayload {
-  const { runId, item, currentItemIndex, status } = args;
+  const {
+    runId,
+    item,
+    currentItemIndex,
+    status,
+    revealedHintCount,
+    hintRevealMode = 'all',
+  } = args;
   const maxHints = Math.max(
     1,
     Math.min(4, item.hintCount ?? item.hints?.length ?? 1)
@@ -78,6 +88,19 @@ export function buildRedSecondaryPayload(args: {
         ? 'en'
         : 'vi';
 
+  const resolvedRevealMode: RedHintRevealMode =
+    status === 'completed' ? 'all' : hintRevealMode === 'step' ? 'step' : 'all';
+  const resolvedRevealedCount =
+    resolvedRevealMode === 'all'
+      ? activeHints.length || maxHints
+      : Math.max(
+          1,
+          Math.min(
+            activeHints.length || maxHints,
+            Math.round(revealedHintCount ?? 1)
+          )
+        );
+
   return {
     runId,
     level: item.level,
@@ -85,6 +108,8 @@ export function buildRedSecondaryPayload(args: {
     promptLanguage,
     currentItemIndex,
     hintCount: maxHints,
+    revealedHintCount: resolvedRevealedCount,
+    hintRevealMode: resolvedRevealMode,
     activeHints,
     status,
     updatedAt: new Date().toISOString(),
@@ -140,6 +165,46 @@ function sanitizeHintsArray(raw: unknown): RedSecondaryScreenPayload['activeHint
   return result;
 }
 
+function extractRevealStateFromHintsJson(
+  raw: unknown,
+  fallbackCount: number
+): { revealedHintCount: number; hintRevealMode: RedHintRevealMode } {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return { revealedHintCount: Math.max(1, fallbackCount), hintRevealMode: 'all' };
+  }
+  let hasExplicitRevealFlags = false;
+  let revealedCount = 0;
+  let sawHidden = false;
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const obj = entry as Record<string, unknown>;
+    if (typeof obj.revealed === 'boolean') {
+      hasExplicitRevealFlags = true;
+      if (obj.revealed && !sawHidden) {
+        revealedCount += 1;
+      } else {
+        sawHidden = true;
+      }
+    }
+  }
+  if (!hasExplicitRevealFlags) {
+    return {
+      revealedHintCount: Math.max(1, raw.length),
+      hintRevealMode: 'all',
+    };
+  }
+  if (!sawHidden) {
+    return {
+      revealedHintCount: Math.max(1, raw.length),
+      hintRevealMode: 'all',
+    };
+  }
+  return {
+    revealedHintCount: Math.max(1, Math.min(raw.length, revealedCount || 1)),
+    hintRevealMode: 'step',
+  };
+}
+
 function normalizePayloadPlacements(
   payload: RedSecondaryScreenPayload,
   setId?: TestSetId
@@ -173,12 +238,32 @@ function normalizePayloadPlacements(
       : fallbackPlacements[idx],
   }));
 
+  const totalVisible = Math.max(1, activeHints.length || hintCount);
+  const hintRevealMode: RedHintRevealMode =
+    payload.status === 'completed'
+      ? 'all'
+      : payload.hintRevealMode === 'step'
+        ? 'step'
+        : 'all';
+  const revealedHintCount =
+    hintRevealMode === 'all'
+      ? totalVisible
+      : Math.max(
+          1,
+          Math.min(
+            totalVisible,
+            Math.round(payload.revealedHintCount ?? totalVisible)
+          )
+        );
+
   return {
     ...payload,
     level,
     mode,
     promptLanguage,
     hintCount,
+    revealedHintCount,
+    hintRevealMode,
     activeHints,
   };
 }
@@ -193,6 +278,11 @@ function mapRpcRowToPayload(row: RpcRedSyncRow): RedSecondaryScreenPayload {
       : mode <= 4
         ? 'en'
         : 'vi';
+  const activeHints = sanitizeHintsArray(row.active_hints_json);
+  const revealState = extractRevealStateFromHintsJson(
+    row.active_hints_json,
+    activeHints.length || hintCount
+  );
   return normalizePayloadPlacements(
     {
       runId: row.run_id,
@@ -201,7 +291,9 @@ function mapRpcRowToPayload(row: RpcRedSyncRow): RedSecondaryScreenPayload {
       promptLanguage,
       currentItemIndex: Number(row.current_item_index),
       hintCount,
-      activeHints: sanitizeHintsArray(row.active_hints_json),
+      revealedHintCount: revealState.revealedHintCount,
+      hintRevealMode: revealState.hintRevealMode,
+      activeHints,
       status: row.status === 'completed' ? 'completed' : 'active',
       updatedAt: row.updated_at,
     },
@@ -230,6 +322,8 @@ export class RedScreenSyncBridge {
       promptLanguage: payload.promptLanguage,
       currentItemIndex: payload.currentItemIndex,
       hintCount: payload.hintCount,
+      revealedHintCount: payload.revealedHintCount,
+      hintRevealMode: payload.hintRevealMode,
       activeHints: payload.activeHints.map((h) => ({
         slot: h.slot,
         category: h.category,
@@ -270,6 +364,12 @@ export class RedScreenSyncBridge {
       const { data: sessionData } = await supabase.auth.getSession();
       const userId = sessionData.session?.user?.id;
       if (userId) {
+        const serializedHints = sanitizedPayload.activeHints.map((h, idx) => ({
+          ...h,
+          ...(sanitizedPayload.hintRevealMode === 'step'
+            ? { revealed: idx < (sanitizedPayload.revealedHintCount ?? 1) }
+            : {}),
+        }));
         const baseRow = {
           run_id: sanitizedPayload.runId,
           teacher_id: userId,
@@ -279,7 +379,7 @@ export class RedScreenSyncBridge {
           mode: sanitizedPayload.mode,
           current_item_index: sanitizedPayload.currentItemIndex,
           hint_count: sanitizedPayload.hintCount,
-          active_hints_json: sanitizedPayload.activeHints,
+          active_hints_json: serializedHints,
           status: sanitizedPayload.status,
           updated_at: sanitizedPayload.updatedAt,
         };
@@ -355,7 +455,7 @@ export class RedScreenSyncBridge {
     const deliver = (rawPayload: RedSecondaryScreenPayload) => {
       if (disposed) return;
       const payload = normalizePayloadPlacements(rawPayload);
-      const sig = `${payload.updatedAt}|${payload.currentItemIndex}|${payload.promptLanguage}|${payload.status}|${JSON.stringify(payload.activeHints)}`;
+      const sig = `${payload.updatedAt}|${payload.currentItemIndex}|${payload.promptLanguage}|${payload.status}|${payload.hintRevealMode}|${payload.revealedHintCount}|${JSON.stringify(payload.activeHints)}`;
       if (sig === lastSignature) return;
       lastSignature = sig;
       onState(payload);

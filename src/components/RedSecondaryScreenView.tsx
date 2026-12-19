@@ -82,17 +82,23 @@ export const RedSecondaryScreenView: React.FC<RedSecondaryScreenViewProps> = ({
     >
       {/* Read-only Student Header */}
       <header className="border-b border-white/10 px-4 py-3 flex flex-wrap items-center justify-between gap-2 bg-slate-950/90">
-        <div className="flex items-center gap-2.5">
-          <div className="h-8 w-8 rounded-xl bg-rose-600 font-display text-xs font-bold text-white flex items-center justify-center shrink-0">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <img
+            src="/logo.png"
+            alt="Chunks"
+            data-testid="student-hint-chunks-logo"
+            className="h-7 sm:h-8 w-auto max-w-[6.5rem] rounded-md object-contain shadow-sm ring-1 ring-white/15 shrink-0 select-none"
+          />
+          <div className="h-7 w-7 sm:h-8 sm:w-8 rounded-xl bg-rose-600 font-display text-xs font-bold text-white flex items-center justify-center shrink-0">
             R
           </div>
-          <div>
-            <h1 className="font-display text-sm sm:text-base font-bold text-white">
+          <div className="min-w-0">
+            <h1 className="font-display text-sm sm:text-base font-bold text-white truncate">
               {lang === 'vi'
                 ? 'Bài kiểm tra Red · Màn hình Gợi ý'
                 : 'Red Test · Student Hint Screen'}
             </h1>
-            <p className="font-mono text-[11px] text-slate-400">
+            <p className="font-mono text-[11px] text-slate-400 truncate">
               {payload
                 ? lang === 'vi'
                   ? `Chế độ ${payload.mode} · Cấp độ ${payload.level} · Câu ${payload.currentItemIndex + 1}`
@@ -125,7 +131,7 @@ export const RedSecondaryScreenView: React.FC<RedSecondaryScreenViewProps> = ({
         </div>
       </header>
 
-      <main className="flex-1 flex items-center justify-center p-4 sm:p-6">
+      <main className="flex-1 flex items-center justify-center p-3 sm:p-5">
         {!isTokenValid ? (
           <div
             role="alert"
@@ -163,7 +169,17 @@ export const RedSecondaryScreenView: React.FC<RedSecondaryScreenViewProps> = ({
             </p>
           </div>
         ) : (
-          <div className="w-full max-w-5xl space-y-5">
+          <div
+            className={`w-full ${
+              payload.activeHints.length <= 1
+                ? 'max-w-md'
+                : payload.activeHints.length === 2
+                  ? 'max-w-xl'
+                  : payload.activeHints.length === 3
+                    ? 'max-w-2xl'
+                    : 'max-w-3xl'
+            } space-y-3`}
+          >
             <div className="flex items-center justify-between text-xs font-mono text-slate-400 px-1">
               <span>
                 {lang === 'vi'
@@ -171,15 +187,21 @@ export const RedSecondaryScreenView: React.FC<RedSecondaryScreenViewProps> = ({
                   : `Mode ${payload.mode} · Level ${payload.level}`}
               </span>
               <span>
-                {lang === 'vi'
-                  ? `${payload.activeHints.length} Gợi ý`
-                  : `${payload.activeHints.length} ${
-                      payload.activeHints.length === 1 ? 'Hint' : 'Hints'
-                    }`}
+                {payload.hintRevealMode === 'step'
+                  ? lang === 'vi'
+                    ? `${payload.revealedHintCount ?? 1}/${payload.activeHints.length} Gợi ý`
+                    : `${payload.revealedHintCount ?? 1}/${payload.activeHints.length} ${
+                        payload.activeHints.length === 1 ? 'Hint' : 'Hints'
+                      }`
+                  : lang === 'vi'
+                    ? `${payload.activeHints.length} Gợi ý`
+                    : `${payload.activeHints.length} ${
+                        payload.activeHints.length === 1 ? 'Hint' : 'Hints'
+                      }`}
               </span>
             </div>
 
-            {/* Visual Sentence Line: Start ── Middle ── End . */}
+            {/* Keyword Timeline Journey: Start · Middle · End + 1 ── 2 ── 3 ── 4 */}
             <RedSentenceLine
               variant="student"
               hints={payload.activeHints}
@@ -187,6 +209,8 @@ export const RedSecondaryScreenView: React.FC<RedSecondaryScreenViewProps> = ({
               setId={setId}
               lang={lang}
               hintCount={payload.hintCount}
+              revealedCount={payload.revealedHintCount}
+              revealMode={payload.hintRevealMode ?? 'all'}
             />
 
             {status === 'completed' && (

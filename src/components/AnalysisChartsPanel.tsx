@@ -1017,7 +1017,7 @@ export const AnalysisChartsPanel: React.FC<AnalysisChartsPanelProps> = ({
                   chartUi.tube.expanded ? 'h-80' : 'h-64'
                 }`}
                 role="img"
-                aria-label="Question record tube chart showing N_total color steps by attempt"
+                aria-label="Question record tube chart showing Bell number color steps by attempt"
               >
                 {recordTubeRows.length > 0 ? (
                   <div className="flex h-full min-w-max items-end gap-2 pb-2 pt-3 px-1">
@@ -1028,7 +1028,7 @@ export const AnalysisChartsPanel: React.FC<AnalysisChartsPanelProps> = ({
                       >
                         <div
                           className="flex min-h-32 flex-col-reverse justify-start gap-1 rounded-full border border-slate-200 bg-slate-50 px-1.5 py-2 shadow-inner"
-                          title={`${row.studentName} · ${row.sessionTitle} (${row.shortSessionLabel}) · Q${row.questionNumber} · N_total ${row.steps.length}`}
+                          title={`${row.studentName} · ${row.sessionTitle} (${row.shortSessionLabel}) · Q${row.questionNumber} · Bell number ${row.steps.length}`}
                         >
                           {row.stepItems.map((step) => (
                             <span
@@ -1138,7 +1138,7 @@ export const AnalysisChartsPanel: React.FC<AnalysisChartsPanelProps> = ({
                               {row.label} ({row.dateText})
                             </div>
                             <div className="mb-1.5 font-mono text-[11px]">
-                              N_total: <strong>{row.nTotal}</strong> · %c:{' '}
+                              Bell number: <strong>{row.nTotal}</strong> · %c:{' '}
                               <strong
                                 style={{
                                   color: SPECTRUM_META[row.avgXColor].hex,

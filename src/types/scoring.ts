@@ -206,6 +206,8 @@ export interface LaunchTestSessionInput {
   runnerOptions: TestRunnerOptions;
 }
 
+export type RedHintRevealMode = 'step' | 'all';
+
 export interface RedSecondaryScreenPayload {
   runId: string;
   level: number;
@@ -213,6 +215,8 @@ export interface RedSecondaryScreenPayload {
   promptLanguage?: 'en' | 'vi';
   currentItemIndex: number;
   hintCount: number;
+  revealedHintCount?: number;
+  hintRevealMode?: RedHintRevealMode;
   activeHints: Array<{
     slot: number;
     category: string;

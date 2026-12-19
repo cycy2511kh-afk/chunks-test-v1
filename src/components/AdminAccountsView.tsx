@@ -2,13 +2,21 @@ import React, { useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  Eye,
+  EyeOff,
   KeyRound,
   Plus,
   Power,
+  RotateCcw,
   Shield,
+  SlidersHorizontal,
   UserCheck,
   X,
 } from 'lucide-react';
+import {
+  OBSERVE_CANVAS_METRIC_ITEMS,
+  useObserveCanvasMetricsConfig,
+} from '../lib/observe-metrics-config';
 import {
   ModulePermissions,
   TestModuleKey,
@@ -93,6 +101,14 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
   const [resetError, setResetError] = useState<string | null>(null);
   const [isResetting, setIsResetting] = useState(false);
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
+  const {
+    config: observeMetricsConfig,
+    setMetricVisible: setObserveMetricVisible,
+    resetAll: resetObserveMetrics,
+  } = useObserveCanvasMetricsConfig();
+  const visibleObserveMetricsCount = OBSERVE_CANVAS_METRIC_ITEMS.filter(
+    (item) => observeMetricsConfig[item.key]
+  ).length;
 
   const activeCount = accounts.filter((a) => a.status === 'active').length;
   const inactiveCount = accounts.length - activeCount;
@@ -576,6 +592,109 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
                 }))}
               </tbody>
             </table>
+          </div>
+        </section>
+
+        {/* Observe Canvas Metrics Visibility Settings */}
+        <section
+          data-testid="admin-observe-metrics-settings"
+          aria-label="Observe Canvas Metrics Settings"
+          className="rounded-xl border border-slate-200/70 bg-white overflow-hidden"
+        >
+          <div className="min-h-10 px-4 py-2.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <SlidersHorizontal className="w-4 h-4 text-red-700 shrink-0" />
+              <div className="min-w-0">
+                <h2 className="font-display text-sm font-semibold text-slate-900">
+                  Observe Canvas Metrics
+                </h2>
+                <p className="text-[11px] text-slate-500">
+                  Control which live metric chips are displayed inside student
+                  cards during Observe &amp; Test sessions.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                {visibleObserveMetricsCount}/{OBSERVE_CANVAS_METRIC_ITEMS.length}{' '}
+                visible
+              </span>
+              {visibleObserveMetricsCount <
+                OBSERVE_CANVAS_METRIC_ITEMS.length && (
+                <button
+                  type="button"
+                  data-testid="admin-observe-metrics-reset"
+                  onClick={resetObserveMetrics}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 transition-colors"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Show all / Reset</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="p-4 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            {OBSERVE_CANVAS_METRIC_ITEMS.map((item) => {
+              const enabled = observeMetricsConfig[item.key];
+              return (
+                <div
+                  key={item.key}
+                  className={`flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 transition-colors ${
+                    enabled
+                      ? 'border-slate-200/80 bg-white'
+                      : 'border-slate-200/60 bg-slate-50/70'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-display text-xs font-semibold text-slate-900">
+                        {item.label}
+                      </span>
+                      <span
+                        className={`font-mono text-[10px] font-semibold px-1.5 py-0.5 rounded ${
+                          enabled
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : 'bg-slate-200/70 text-slate-500'
+                        }`}
+                      >
+                        {enabled ? 'Shown' : 'Hidden'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                      {item.description}
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={enabled}
+                    aria-label={`Toggle ${item.label} in Observe canvas`}
+                    data-testid={`admin-observe-metric-toggle-${item.key}`}
+                    onClick={() => setObserveMetricVisible(item.key, !enabled)}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold shrink-0 transition-colors ${
+                      enabled
+                        ? 'border-red-200 bg-red-50 text-red-800 hover:bg-red-100'
+                        : 'border-slate-200 bg-white text-slate-500 hover:text-slate-800 hover:bg-slate-50'
+                    }`}
+                  >
+                    {enabled ? (
+                      <>
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>Visible</span>
+                      </>
+                    ) : (
+                      <>
+                        <EyeOff className="w-3.5 h-3.5" />
+                        <span>Hidden</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              );
+            })}
           </div>
         </section>
       </div>

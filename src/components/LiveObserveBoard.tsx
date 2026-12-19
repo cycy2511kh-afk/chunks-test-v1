@@ -99,6 +99,7 @@ import {
   StudentCardTestBadge,
   TEST_MODULE_CARD_META,
 } from './StudentCardTestBadge';
+import { useObserveCanvasMetricsConfig } from '../lib/observe-metrics-config';
 
 export interface ActiveLiveSession {
   id: string;
@@ -753,6 +754,8 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
       triggerErrorShake,
     ]
   );
+
+  const { config: observeMetricsConfig } = useObserveCanvasMetricsConfig();
 
   const getAttemptFor = useCallback(
     (studentId: string, qNum: number): Attempt | undefined =>
@@ -1956,15 +1959,18 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                 </div>
               </div>
 
-              <div
-                className={`px-1.5 py-0.5 rounded-lg font-mono text-[10px] font-bold tabular-nums shrink-0 ${
-                  isProbeOpen
-                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
-                    : 'bg-white/5 text-slate-300 border border-white/10'
-                }`}
-              >
-                {liveN !== null ? `n=${liveN}` : 'n=—'}
-              </div>
+              {observeMetricsConfig.liveN && (
+                <div
+                  data-testid="observe-metric-liveN"
+                  className={`px-1.5 py-0.5 rounded-lg font-mono text-[10px] font-bold tabular-nums shrink-0 ${
+                    isProbeOpen
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
+                      : 'bg-white/5 text-slate-300 border border-white/10'
+                  }`}
+                >
+                  {liveN !== null ? `n=${liveN}` : 'n=—'}
+                </div>
+              )}
             </div>
 
             {/* Standard Observe Mode: Dynamic Circular Dot Heatmap (hidden in Test Mode where 1..24 grid IS the question map) */}
@@ -2558,11 +2564,24 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                       variant={confettiState?.variant ?? 'purple'}
                     />
 
-                    {/* 1. Compact Header: Student Info (Left) + Centered Chunks Logo + Save Pill / Test Badge / Heatmap (Right) */}
-                    <div className="relative z-10 grid grid-cols-[minmax(0,1fr)_auto] md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-x-1.5 gap-y-1 sm:gap-x-2 shrink-0">
-                      <div className="order-2 md:order-1 flex items-center gap-2 sm:gap-2.5 min-w-0">
+                    {/* 1. Compact Header: Chunks Logo (Left) + Student Name & Info (Center) + Save Pill / Test Badge / Heatmap (Right) */}
+                    <div className="relative z-10 grid grid-cols-[auto_minmax(0,1fr)] md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-x-2 gap-y-1 shrink-0">
+                      {/* Left: Chunks Brand Logo */}
+                      <div
+                        data-testid="observe-chunks-logo"
+                        className="order-1 flex items-center justify-start shrink-0"
+                      >
+                        <img
+                          src="/logo.png"
+                          alt="Chunks"
+                          className="h-4 sm:h-5 md:h-6 lg:h-7 w-auto max-w-[6.5rem] md:max-w-[7.5rem] rounded object-contain shadow-sm ring-1 ring-white/15 opacity-95 select-none pointer-events-none"
+                        />
+                      </div>
+
+                      {/* Center: Student Name & Compact Info */}
+                      <div className="order-3 col-span-2 md:order-2 md:col-span-1 flex items-center justify-center gap-2 sm:gap-2.5 min-w-0">
                         <div
-                          className={`h-7 w-7 sm:h-9 sm:w-9 rounded-full font-display text-[11px] sm:text-xs font-bold flex items-center justify-center shrink-0 ${
+                          className={`h-7 w-7 sm:h-8 sm:w-8 rounded-full font-display text-[11px] sm:text-xs font-bold flex items-center justify-center shrink-0 ${
                             isActive
                               ? 'bg-indigo-500 text-white'
                               : 'bg-white/10 text-slate-200'
@@ -2570,8 +2589,8 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                         >
                           {initials}
                         </div>
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 min-w-0">
+                        <div className="min-w-0 text-left">
+                          <div className="flex items-center justify-center md:justify-start gap-1.5 min-w-0">
                             {isTestMode && session.moduleKey && (
                               <span
                                 data-testid="test-module-dot"
@@ -2583,47 +2602,47 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                             <h2 className="font-display text-sm sm:text-base font-bold text-white truncate leading-tight">
                               {student.name}
                             </h2>
-                            {!isTestMode && (
-                              <span className="rounded-full border border-white/15 bg-white/5 px-1.5 py-[1px] font-mono text-[10px] text-slate-300 whitespace-nowrap shrink-0">
+                            {!isTestMode && observeMetricsConfig.dayPill && (
+                              <span
+                                data-testid="observe-metric-dayPill"
+                                className="rounded-full border border-white/15 bg-white/5 px-1.5 py-[1px] font-mono text-[10px] text-slate-300 whitespace-nowrap shrink-0"
+                              >
                                 {dayPillText}
                               </span>
                             )}
                           </div>
-                          <div className="flex items-center gap-1 sm:gap-1.5 mt-0.5 font-mono tabular-nums min-w-0">
-                            <span className="rounded-full bg-white/10 px-1.5 py-[1px] text-[10px] text-slate-200 whitespace-nowrap">
-                              {rfcLabel}
-                            </span>
-                            <span className="inline-flex items-center gap-1 rounded-full bg-white/10 px-1.5 py-[1px] text-[10px] text-slate-200 whitespace-nowrap">
-                              {bandMeta && (
+                          {(observeMetricsConfig.rfc ||
+                            observeMetricsConfig.percentC) && (
+                            <div className="flex items-center justify-center md:justify-start gap-1 sm:gap-1.5 mt-0.5 font-mono tabular-nums min-w-0">
+                              {observeMetricsConfig.rfc && (
                                 <span
-                                  className="w-1.5 h-1.5 rounded-full shrink-0"
-                                  style={{ backgroundColor: bandMeta.hex }}
-                                />
+                                  data-testid="observe-metric-rfc"
+                                  className="rounded-full bg-white/10 px-1.5 py-[1px] text-[10px] text-slate-200 whitespace-nowrap"
+                                >
+                                  {rfcLabel}
+                                </span>
                               )}
-                              <span>{percentCLabel}</span>
-                            </span>
-                          </div>
+                              {observeMetricsConfig.percentC && (
+                                <span
+                                  data-testid="observe-metric-percentC"
+                                  className="inline-flex items-center gap-1 rounded-full bg-white/10 px-1.5 py-[1px] text-[10px] text-slate-200 whitespace-nowrap"
+                                >
+                                  {bandMeta && (
+                                    <span
+                                      className="w-1.5 h-1.5 rounded-full shrink-0"
+                                      style={{ backgroundColor: bandMeta.hex }}
+                                    />
+                                  )}
+                                  <span>{percentCLabel}</span>
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </div>
                       </div>
 
-                      {/* Center: Chunks Brand Logo */}
-                      <div
-                        data-testid="observe-chunks-logo"
-                        className={`${
-                          isSplit
-                            ? 'hidden md:flex'
-                            : 'order-1 col-span-2 md:order-2 md:col-span-1 flex'
-                        } items-center justify-center shrink-0`}
-                      >
-                        <img
-                          src="/logo.png"
-                          alt="Chunks"
-                          className="h-4 sm:h-5 md:h-6 lg:h-7 w-auto max-w-[6.5rem] md:max-w-[7.5rem] rounded object-contain shadow-sm ring-1 ring-white/15 opacity-95 select-none pointer-events-none"
-                        />
-                      </div>
-
                       {/* Right: Save-State Feedback Pill + Distinct Colored Test-Mode Badge + Heatmap icon button */}
-                      <div className="order-3 flex items-center justify-end gap-1 sm:gap-1.5 shrink-0">
+                      <div className="order-2 md:order-3 flex items-center justify-end gap-1 sm:gap-1.5 shrink-0">
                         <div
                           data-testid={`save-status-${student.id}`}
                           data-save-state={feedback.phase}
