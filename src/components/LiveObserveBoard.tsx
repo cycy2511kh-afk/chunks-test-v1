@@ -2558,9 +2558,9 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                       variant={confettiState?.variant ?? 'purple'}
                     />
 
-                    {/* 1. Compact Header + Inline Save-State Pill + Top-Right Heatmap Button */}
-                    <div className="relative z-10 flex items-start justify-between gap-1.5 sm:gap-2 shrink-0">
-                      <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
+                    {/* 1. Compact Header: Student Info (Left) + Centered Chunks Logo + Save Pill / Test Badge / Heatmap (Right) */}
+                    <div className="relative z-10 grid grid-cols-[minmax(0,1fr)_auto] md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-x-1.5 gap-y-1 sm:gap-x-2 shrink-0">
+                      <div className="order-2 md:order-1 flex items-center gap-2 sm:gap-2.5 min-w-0">
                         <div
                           className={`h-7 w-7 sm:h-9 sm:w-9 rounded-full font-display text-[11px] sm:text-xs font-bold flex items-center justify-center shrink-0 ${
                             isActive
@@ -2606,8 +2606,24 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                         </div>
                       </div>
 
+                      {/* Center: Chunks Brand Logo */}
+                      <div
+                        data-testid="observe-chunks-logo"
+                        className={`${
+                          isSplit
+                            ? 'hidden md:flex'
+                            : 'order-1 col-span-2 md:order-2 md:col-span-1 flex'
+                        } items-center justify-center shrink-0`}
+                      >
+                        <img
+                          src="/logo.png"
+                          alt="Chunks"
+                          className="h-4 sm:h-5 md:h-6 lg:h-7 w-auto max-w-[6.5rem] md:max-w-[7.5rem] rounded object-contain shadow-sm ring-1 ring-white/15 opacity-95 select-none pointer-events-none"
+                        />
+                      </div>
+
                       {/* Right: Save-State Feedback Pill + Distinct Colored Test-Mode Badge + Heatmap icon button */}
-                      <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+                      <div className="order-3 flex items-center justify-end gap-1 sm:gap-1.5 shrink-0">
                         <div
                           data-testid={`save-status-${student.id}`}
                           data-save-state={feedback.phase}

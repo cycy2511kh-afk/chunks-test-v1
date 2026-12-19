@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Cell,
   Pie,
@@ -7,13 +7,16 @@ import {
   Tooltip,
 } from 'recharts';
 import {
+  ArrowUpRight,
   ClipboardCheck,
   ExternalLink,
+  Eye,
+  EyeOff,
   Gauge,
   Info,
   Layers,
+  SlidersHorizontal,
   Trash2,
-  ArrowUpRight,
 } from 'lucide-react';
 import {
   Attempt,
@@ -105,6 +108,76 @@ const LEVELS_BY_DIMENSION: Array<{
   };
 });
 
+type TestResultsMetricKey =
+  | 'testPackage'
+  | 'completed'
+  | 'rfc'
+  | 'percentC'
+  | 'nDepthMax'
+  | 'percentN'
+  | 'percentR1Weighted'
+  | 'percentR2'
+  | 'percentR2Weighted'
+  | 'percentBigN';
+
+const TEST_RESULTS_METRICS_STORAGE_KEY =
+  'chunks-scoring:test-results-visible-metrics';
+
+const TEST_RESULTS_METRIC_OPTIONS: Array<{
+  key: TestResultsMetricKey;
+  label: string;
+  bold?: boolean;
+  title?: string;
+}> = [
+  { key: 'testPackage', label: 'Test Package' },
+  { key: 'completed', label: 'Completed' },
+  { key: 'rfc', label: 'RFC' },
+  { key: 'percentC', label: '%c' },
+  { key: 'nDepthMax', label: 'Max n' },
+  {
+    key: 'percentN',
+    label: '%R1',
+    title: '%R1 — (Green + Purple) / finalized',
+  },
+  {
+    key: 'percentR1Weighted',
+    label: '%R1',
+    bold: true,
+    title: '%R1 (weighted) — (50%×Green + 100%×Purple) / finalized',
+  },
+  {
+    key: 'percentR2',
+    label: '%R2',
+    title: '%R2 — (Blue + Indigo) / (probed Yellow + Blue + Indigo)',
+  },
+  {
+    key: 'percentR2Weighted',
+    label: '%R2',
+    bold: true,
+    title:
+      '%R2 (weighted) — (67%×Blue + 84%×Indigo) / (probed Yellow + Blue + Indigo)',
+  },
+  { key: 'percentBigN', label: 'n mean' },
+];
+
+const ALL_TEST_RESULTS_METRIC_KEYS: TestResultsMetricKey[] =
+  TEST_RESULTS_METRIC_OPTIONS.map((m) => m.key);
+
+function loadVisibleTestResultsMetrics(): TestResultsMetricKey[] {
+  try {
+    const raw = window.localStorage.getItem(TEST_RESULTS_METRICS_STORAGE_KEY);
+    if (!raw) return ALL_TEST_RESULTS_METRIC_KEYS;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return ALL_TEST_RESULTS_METRIC_KEYS;
+    const validSet = new Set<string>(ALL_TEST_RESULTS_METRIC_KEYS);
+    return parsed.filter((k): k is TestResultsMetricKey =>
+      validSet.has(String(k))
+    );
+  } catch {
+    return ALL_TEST_RESULTS_METRIC_KEYS;
+  }
+}
+
 const MetricTooltip: React.FC<{ label: string; detail: string }> = ({
   label,
   detail,
@@ -155,6 +228,30 @@ export const TestResultsView: React.FC<TestResultsViewProps> = ({
   );
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [chartScope, setChartScope] = useState<'selected' | 'all'>('selected');
+  const [visibleMetrics, setVisibleMetrics] = useState<TestResultsMetricKey[]>(
+    () => loadVisibleTestResultsMetrics()
+  );
+  const [showMetricPicker, setShowMetricPicker] = useState(false);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        TEST_RESULTS_METRICS_STORAGE_KEY,
+        JSON.stringify(visibleMetrics)
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [visibleMetrics]);
+
+  const toggleMetricVisibility = (key: TestResultsMetricKey) => {
+    setVisibleMetrics((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
+    );
+  };
+
+  const isMetricVisible = (key: TestResultsMetricKey) =>
+    visibleMetrics.includes(key);
 
   const studentNameById = useMemo(() => {
     const map = new Map<string, string>();
@@ -348,24 +445,24 @@ export const TestResultsView: React.FC<TestResultsViewProps> = ({
   }, [canAccessModule, onNavigateToTest]);
 
   return (
-    <div className="flex-1 overflow-y-auto bg-slate-50">
-      <div className="max-w-6xl mx-auto space-y-3 px-4 py-4">
-        {/* Filter Header Panel */}
-        <section className="rounded-xl border border-slate-200/80 bg-white shadow-sm p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+    <div className="flex-1 overflow-y-auto bg-slate-50/70">
+      <div className="max-w-6xl mx-auto space-y-4 px-4 sm:px-5 py-5">
+        {/* Minimalist Filter Header */}
+        <section className="rounded-xl border border-slate-200/70 bg-white px-4 py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="min-w-0">
-            <h1 className="font-display text-lg font-bold tracking-tight text-slate-900 truncate">
+            <h1 className="font-display text-lg font-semibold tracking-tight text-slate-900 truncate">
               {headingTitle}
             </h1>
             <p className="font-mono text-[11px] text-slate-500 tabular-nums mt-0.5">
               {filteredSessions.length}{' '}
-              {filteredSessions.length === 1 ? 'test run' : 'test runs'}
+              {filteredSessions.length === 1 ? 'run' : 'runs'}
               {selectedSession
-                ? ` · Selected: ${selectedSession.title} · ${completedLevelsCount}/24 levels`
-                : ' · 0D–7D structured diagnostic results'}
+                ? ` · ${selectedSession.title} · ${completedLevelsCount}/24 levels`
+                : ' · 0D–7D diagnostic results'}
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
             {isAdmin && teachers && onSelectTeacherId && (
               <>
                 <label className="sr-only" htmlFor="results-teacher-select">
@@ -376,7 +473,7 @@ export const TestResultsView: React.FC<TestResultsViewProps> = ({
                   aria-label="Filter by teacher"
                   value={selectedTeacherId}
                   onChange={(e) => onSelectTeacherId(e.target.value)}
-                  className="px-2.5 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:bg-white focus:border-red-700 max-w-[200px]"
+                  className="px-2.5 py-1.5 text-xs font-medium bg-slate-50/80 border border-slate-200/80 rounded-lg text-slate-800 hover:bg-slate-100/70 focus:outline-none focus:bg-white focus:border-red-700 max-w-[200px] transition-colors"
                 >
                   <option value="all">
                     All Teachers ({totalTeacherStudentsCount})
@@ -403,7 +500,7 @@ export const TestResultsView: React.FC<TestResultsViewProps> = ({
               aria-label="Select Student"
               value={selectedStudentId}
               onChange={(e) => onSelectStudentId(e.target.value)}
-              className="px-2.5 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:bg-white focus:border-red-700"
+              className="px-2.5 py-1.5 text-xs font-medium bg-slate-50/80 border border-slate-200/80 rounded-lg text-slate-800 hover:bg-slate-100/70 focus:outline-none focus:bg-white focus:border-red-700 transition-colors"
             >
               <option value="all">
                 {isAdmin
@@ -427,7 +524,7 @@ export const TestResultsView: React.FC<TestResultsViewProps> = ({
               onChange={(e) =>
                 onChangeModuleFilter(e.target.value as 'all' | TestModuleKey)
               }
-              className="px-2.5 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:bg-white focus:border-red-700"
+              className="px-2.5 py-1.5 text-xs font-medium bg-slate-50/80 border border-slate-200/80 rounded-lg text-slate-800 hover:bg-slate-100/70 focus:outline-none focus:bg-white focus:border-red-700 transition-colors"
             >
               <option value="all">All Tests</option>
               <option value="green_test">Green Test</option>
@@ -445,7 +542,7 @@ export const TestResultsView: React.FC<TestResultsViewProps> = ({
               onChange={(e) =>
                 onChangeSetFilter(e.target.value as 'all' | TestSetId)
               }
-              className="px-2.5 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:bg-white focus:border-red-700"
+              className="px-2.5 py-1.5 text-xs font-medium bg-slate-50/80 border border-slate-200/80 rounded-lg text-slate-800 hover:bg-slate-100/70 focus:outline-none focus:bg-white focus:border-red-700 transition-colors"
             >
               <option value="all">All Sets</option>
               <option value="Set 1">Set 1</option>
@@ -461,7 +558,7 @@ export const TestResultsView: React.FC<TestResultsViewProps> = ({
               aria-label="Select test run"
               value={selectedSession?.id ?? ''}
               onChange={(e) => onSelectSessionId(e.target.value)}
-              className="px-2.5 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:bg-white focus:border-red-700 max-w-[220px]"
+              className="px-2.5 py-1.5 text-xs font-medium bg-slate-50/80 border border-slate-200/80 rounded-lg text-slate-800 hover:bg-slate-100/70 focus:outline-none focus:bg-white focus:border-red-700 max-w-[220px] transition-colors"
             >
               {filteredSessions.length === 0 ? (
                 <option value="">No test runs</option>
@@ -514,395 +611,386 @@ export const TestResultsView: React.FC<TestResultsViewProps> = ({
           </section>
         ) : (
           <>
-            {/* Selected Run Summary Cards */}
-            <section
-              aria-label="Selected Test Run Summary"
-              className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3"
-            >
-              {/* 1. Module / Set / Speed Badge Card */}
-              <div className="col-span-2 sm:col-span-1 rounded-xl border border-slate-200/80 bg-white shadow-sm p-3.5 flex flex-col justify-between gap-2">
-                <div className="flex items-center justify-between gap-1.5 text-xs text-slate-500">
-                  <span className="font-semibold text-slate-700">
-                    Test Package
+            {/* Minimalist Metrics Visibility Bar */}
+            <div className="rounded-xl border border-slate-200/70 bg-white px-3.5 py-2 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  aria-expanded={showMetricPicker}
+                  onClick={() => setShowMetricPicker((v) => !v)}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 hover:text-red-800 transition-colors"
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5 text-slate-400" />
+                  <span>Overview Metrics</span>
+                  <span className="font-mono text-[11px] font-medium text-slate-400 tabular-nums">
+                    ({visibleMetrics.length}/{ALL_TEST_RESULTS_METRIC_KEYS.length})
                   </span>
-                  <Layers className="w-3.5 h-3.5 text-slate-400" />
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {selectedModuleMeta && (
-                    <span
-                      className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${selectedModuleMeta.badgeClass}`}
-                    >
-                      <span
-                        className={`w-2 h-2 rounded-full ${selectedModuleMeta.dotClass}`}
-                      />
-                      <span>{selectedModuleMeta.label}</span>
-                    </span>
-                  )}
-                  <span className="inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-700">
-                    {selectedSession.setId ?? 'Set 1'}
-                  </span>
-                  <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] text-slate-600">
-                    <Gauge className="w-3 h-3 text-slate-400" />
-                    <span>{selectedSpeed.toFixed(1)}x</span>
-                  </span>
-                </div>
-              </div>
-
-              {/* 2. Completed X/24 */}
-              <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm p-3.5">
-                <div className="text-xs font-semibold text-slate-700">
-                  Completed
-                </div>
-                <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums mt-1.5">
-                  {completedLevelsCount}
-                  <span className="text-sm font-medium text-slate-400">/24</span>
-                </div>
-              </div>
-
-              {/* 3. RFC */}
-              <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm p-3.5">
-                <div className="text-xs font-semibold text-slate-700">RFC</div>
-                <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums mt-1.5">
-                  {formatPct(selectedMetrics.rfc)}
-                </div>
-              </div>
-
-              {/* 4. %c */}
-              <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm p-3.5">
-                <div className="flex items-center justify-between gap-1.5 text-xs">
-                  <span className="font-semibold text-slate-700">%c</span>
-                  {selectedBandMeta && (
-                    <span className="inline-flex items-center gap-1 font-mono text-[10px] text-slate-700">
-                      <span
-                        className="w-2 h-2 rounded-full"
-                        style={{ backgroundColor: selectedBandMeta.hex }}
-                      />
-                      <span>{selectedBandMeta.label}</span>
-                    </span>
-                  )}
-                </div>
-                <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums mt-1.5">
-                  {selectedMetrics.percentC !== null
-                    ? `${selectedMetrics.percentC.toFixed(1)}%`
-                    : '—'}
-                </div>
-              </div>
-
-              {/* 5. Max n */}
-              <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm p-3.5">
-                <div className="flex items-center justify-between gap-1.5 text-xs text-slate-500">
-                  <span className="font-semibold text-slate-700 truncate">
-                    Max n
-                  </span>
-                  <MetricTooltip
-                    label="Max Chunks (n_depth_max)"
-                    detail={`Peak max(1, probeEvents + 1)\nChunks Count: ${selectedMetrics.nCount ?? '—'} · Avg Chunks: ${formatNum(selectedMetrics.nDepthAvg, 2)}`}
-                  />
-                </div>
-                <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums mt-1.5">
-                  {selectedMetrics.nDepthMax ?? '—'}
-                </div>
-              </div>
-
-              {/* 6. %R1 = (Green + Purple) / finalized */}
-              <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm p-3.5">
-                <div className="flex items-center justify-between gap-1.5 text-xs text-slate-500">
-                  <span className="font-semibold text-slate-700 truncate">
-                    %R1
-                  </span>
-                  <div className="inline-flex items-center gap-1.5 shrink-0">
-                    <span className="inline-flex items-center gap-1">
-                      <span
-                        className="w-2 h-2 rounded-full"
-                        style={{ backgroundColor: SPECTRUM_META.green.hex }}
-                      />
-                      <span
-                        className="w-2 h-2 rounded-full"
-                        style={{ backgroundColor: SPECTRUM_META.purple.hex }}
-                      />
-                    </span>
-                    <MetricTooltip
-                      label="%R1"
-                      detail={`(Green + Purple) / finalized\n(${selectedMetrics.breakdown.byColor.green} G + ${selectedMetrics.breakdown.byColor.purple} P) / ${selectedMetrics.finalizedCount}`}
-                    />
-                  </div>
-                </div>
-                <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums mt-1.5">
-                  {formatPct(selectedMetrics.percentN)}
-                </div>
-              </div>
-
-              {/* 7. Bold %R1 (weighted) = (50%×Green + 100%×Purple) / finalized */}
-              <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm p-3.5">
-                <div className="flex items-center justify-between gap-1.5 text-xs text-slate-500">
-                  <strong className="font-extrabold text-slate-900 truncate">
-                    %R1
-                  </strong>
-                  <div className="inline-flex items-center gap-1.5 shrink-0">
-                    <span className="inline-flex items-center gap-1">
-                      <span
-                        className="w-2 h-2 rounded-full"
-                        style={{ backgroundColor: SPECTRUM_META.green.hex }}
-                      />
-                      <span
-                        className="w-2 h-2 rounded-full"
-                        style={{ backgroundColor: SPECTRUM_META.purple.hex }}
-                      />
-                    </span>
-                    <MetricTooltip
-                      label="%R1 (weighted)"
-                      detail={`Weighted %R1: (${COLOR_PERCENT_X_VALUES.green}%×G + ${COLOR_PERCENT_X_VALUES.purple}%×P) / finalized\n(${COLOR_PERCENT_X_VALUES.green}×${selectedMetrics.breakdown.byColor.green} + ${COLOR_PERCENT_X_VALUES.purple}×${selectedMetrics.breakdown.byColor.purple}) / ${selectedMetrics.finalizedCount}\nScale: G=${COLOR_PERCENT_X_VALUES.green}%, P=${COLOR_PERCENT_X_VALUES.purple}%`}
-                    />
-                  </div>
-                </div>
-                <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums mt-1.5">
-                  {selectedMetrics.percentR1Weighted !== null
-                    ? `${selectedMetrics.percentR1Weighted.toFixed(1)}%`
-                    : '—'}
-                </div>
-              </div>
-
-              {/* 8. %R2 = (Blue + Indigo) / (probed Yellow + Blue + Indigo) */}
-              <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm p-3.5">
-                <div className="flex items-center justify-between gap-1.5 text-xs text-slate-500">
-                  <span className="font-semibold text-slate-700 truncate">
-                    %R2
-                  </span>
-                  <div className="inline-flex items-center gap-1.5 shrink-0">
-                    <span className="inline-flex items-center gap-1">
-                      <span
-                        className="w-2 h-2 rounded-full"
-                        style={{ backgroundColor: SPECTRUM_META.blue.hex }}
-                      />
-                      <span
-                        className="w-2 h-2 rounded-full"
-                        style={{ backgroundColor: SPECTRUM_META.indigo.hex }}
-                      />
-                      <span
-                        className="w-2 h-2 rounded-full"
-                        style={{ backgroundColor: SPECTRUM_META.yellow.hex }}
-                      />
-                    </span>
-                    <MetricTooltip
-                      label="%R2"
-                      detail={`(Blue + Indigo) / (probed Yellow + Blue + Indigo)\n(${selectedMetrics.breakdown.byColor.blue} B + ${selectedMetrics.breakdown.byColor.indigo} I) / (${selectedMetrics.probeOutcomeYellowCount} Y + ${selectedMetrics.breakdown.byColor.blue} B + ${selectedMetrics.breakdown.byColor.indigo} I)`}
-                    />
-                  </div>
-                </div>
-                <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums mt-1.5">
-                  {formatPct(selectedMetrics.percentR2)}
-                </div>
-              </div>
-
-              {/* 9. Bold %R2 (weighted) = (67%×Blue + 84%×Indigo) / (probed Yellow + Blue + Indigo) */}
-              <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm p-3.5">
-                <div className="flex items-center justify-between gap-1.5 text-xs text-slate-500">
-                  <strong className="font-extrabold text-slate-900 truncate">
-                    %R2
-                  </strong>
-                  <div className="inline-flex items-center gap-1.5 shrink-0">
-                    <span className="inline-flex items-center gap-1">
-                      <span
-                        className="w-2 h-2 rounded-full"
-                        style={{ backgroundColor: SPECTRUM_META.blue.hex }}
-                      />
-                      <span
-                        className="w-2 h-2 rounded-full"
-                        style={{ backgroundColor: SPECTRUM_META.indigo.hex }}
-                      />
-                      <span
-                        className="w-2 h-2 rounded-full"
-                        style={{ backgroundColor: SPECTRUM_META.yellow.hex }}
-                      />
-                    </span>
-                    <MetricTooltip
-                      label="%R2 (weighted)"
-                      detail={`Weighted %R2: (${COLOR_PERCENT_X_VALUES.blue}%×B + ${COLOR_PERCENT_X_VALUES.indigo}%×I) / (probed Y + B + I)\n(${COLOR_PERCENT_X_VALUES.blue}×${selectedMetrics.breakdown.byColor.blue} + ${COLOR_PERCENT_X_VALUES.indigo}×${selectedMetrics.breakdown.byColor.indigo}) / (${selectedMetrics.probeOutcomeYellowCount} + ${selectedMetrics.breakdown.byColor.blue} + ${selectedMetrics.breakdown.byColor.indigo})\nScale: B=${COLOR_PERCENT_X_VALUES.blue}%, I=${COLOR_PERCENT_X_VALUES.indigo}%`}
-                    />
-                  </div>
-                </div>
-                <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums mt-1.5">
-                  {selectedMetrics.percentR2Weighted !== null
-                    ? `${selectedMetrics.percentR2Weighted.toFixed(1)}%`
-                    : '—'}
-                </div>
-              </div>
-
-              {/* 10. n mean */}
-              <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm p-3.5">
-                <div className="flex items-center justify-between gap-1.5 text-xs text-slate-500">
-                  <span className="font-semibold text-slate-700 truncate">
-                    n mean
-                  </span>
-                  <MetricTooltip
-                    label="n mean"
-                    detail={`Decimal ratio\nΣn depth / (${selectedMetrics.nCount ?? 0} n + ${selectedMetrics.breakdown.byColor.purple} P)`}
-                  />
-                </div>
-                <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums mt-1.5">
-                  {formatNum(selectedMetrics.percentBigN, 2)}
-                </div>
-              </div>
-            </section>
-
-            {/* 0D–7D Dimension & 1–24 Level Result Matrix */}
-            <section
-              aria-label="0D–7D Diagnostic Result Matrix"
-              className="rounded-xl border border-slate-200/80 bg-white shadow-sm overflow-hidden"
-            >
-              <div className="min-h-10 px-4 py-2.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                </button>
                 <div className="flex items-center gap-2">
-                  <h2 className="font-display text-sm font-semibold text-slate-900">
-                    0D–7D &amp; Level 1–24 Result Matrix
-                  </h2>
-                  <span className="font-mono text-[11px] text-slate-400 tabular-nums">
-                    {selectedSession.title}
-                  </span>
+                  {visibleMetrics.length <
+                    ALL_TEST_RESULTS_METRIC_KEYS.length && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setVisibleMetrics(ALL_TEST_RESULTS_METRIC_KEYS)
+                      }
+                      className="text-[11px] font-semibold text-red-700 hover:text-red-800 transition-colors"
+                    >
+                      Show all
+                    </button>
+                  )}
+                  {visibleMetrics.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setVisibleMetrics([])}
+                      className="text-[11px] font-medium text-slate-400 hover:text-slate-700 transition-colors"
+                    >
+                      Hide all
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="test-results-metrics-toggle"
+                    onClick={() => setShowMetricPicker((v) => !v)}
+                    className="rounded-lg border border-slate-200/80 bg-slate-50/80 px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors"
+                  >
+                    {showMetricPicker ? 'Hide controls' : 'Show / Hide metrics'}
+                  </button>
                 </div>
-                <span className="font-mono text-[11px] text-slate-500">
-                  Start L{selectedSession.testLevel ?? 1} ·{' '}
-                  {selectedSession.studentIds
-                    .map((id) => studentNameById.get(id) ?? 'Student')
-                    .join(', ')}
-                </span>
               </div>
 
-              <div className="p-3.5 grid grid-cols-1 md:grid-cols-2 gap-3">
-                {LEVELS_BY_DIMENSION.map((group) => (
-                  <div
-                    key={group.dimension}
-                    data-testid={`results-dim-group-${group.dimension}`}
-                    className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-3 space-y-2"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span className="inline-flex items-center justify-center rounded-md bg-slate-900 text-white font-mono text-[11px] font-bold px-2 py-0.5">
-                          {group.dimension}
+              {showMetricPicker && (
+                <div
+                  role="group"
+                  aria-label="Toggle test results metrics visibility"
+                  className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100"
+                >
+                  {TEST_RESULTS_METRIC_OPTIONS.map((opt) => {
+                    const active = isMetricVisible(opt.key);
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        aria-pressed={active}
+                        aria-label={opt.title ?? opt.label}
+                        title={opt.title}
+                        onClick={() => toggleMetricVisibility(opt.key)}
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] transition-colors ${
+                          opt.bold ? 'font-extrabold' : 'font-semibold'
+                        } ${
+                          active
+                            ? 'border-red-200 bg-red-50/80 text-red-800'
+                            : 'border-slate-200/80 bg-slate-50/60 text-slate-400 hover:text-slate-700'
+                        }`}
+                      >
+                        {active ? (
+                          <Eye className="h-3 w-3 shrink-0" />
+                        ) : (
+                          <EyeOff className="h-3 w-3 shrink-0" />
+                        )}
+                        <span>{opt.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Selected Run Summary Cards */}
+            {visibleMetrics.length > 0 ? (
+              <section
+                aria-label="Selected Test Run Summary"
+                className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5"
+              >
+                {/* 1. Module / Set / Speed Badge Card */}
+                {isMetricVisible('testPackage') && (
+                  <div className="col-span-2 sm:col-span-1 rounded-xl border border-slate-200/70 bg-white p-3.5 flex flex-col justify-between gap-2">
+                    <div className="flex items-center justify-between gap-1.5 text-xs text-slate-500">
+                      <span className="font-medium text-slate-600">
+                        Test Package
+                      </span>
+                      <Layers className="w-3.5 h-3.5 text-slate-300" />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {selectedModuleMeta && (
+                        <span
+                          className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-semibold ${selectedModuleMeta.badgeClass}`}
+                        >
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full ${selectedModuleMeta.dotClass}`}
+                          />
+                          <span>{selectedModuleMeta.label}</span>
                         </span>
-                        <span className="font-mono text-[11px] text-slate-500">
-                          Mode {group.mode} · {group.language.toUpperCase()}
-                        </span>
-                      </div>
-                      <span className="font-mono text-[11px] text-slate-400 tabular-nums">
-                        {
-                          group.levels.filter((lvl) =>
-                            attemptByLevel.has(lvl.level)
-                          ).length
-                        }
-                        /3 scored
+                      )}
+                      <span className="font-mono text-[11px] font-medium text-slate-600">
+                        {selectedSession.setId ?? 'Set 1'}
+                      </span>
+                      <span className="inline-flex items-center gap-0.5 font-mono text-[11px] text-slate-400">
+                        <Gauge className="w-3 h-3" />
+                        <span>{selectedSpeed.toFixed(1)}x</span>
                       </span>
                     </div>
+                  </div>
+                )}
 
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                      {group.levels.map((spec) => {
-                        const att = attemptByLevel.get(spec.level);
-                        const meta = att
-                          ? SPECTRUM_META[att.effectiveColor]
-                          : null;
-                        const steps = att
-                          ? getExpandedStepsForAttempt(att)
-                          : [];
-                        const depth = att ? getAttemptChunkDepth(att) : null;
-
-                        return (
-                          <div
-                            key={spec.level}
-                            data-testid={`results-level-cell-${spec.level}`}
-                            data-attempt-color={att?.effectiveColor ?? 'unscored'}
-                            style={
-                              meta
-                                ? {
-                                    backgroundColor: meta.subtleBg,
-                                    borderColor: meta.borderColor,
-                                  }
-                                : undefined
-                            }
-                            className={`rounded-lg border p-2.5 space-y-1.5 transition-colors ${
-                              meta
-                                ? ''
-                                : 'bg-white border-slate-200/80 text-slate-400'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-1">
-                              <span className="font-mono text-xs font-bold text-slate-900 tabular-nums">
-                                L{spec.level}
-                              </span>
-                              {meta ? (
-                                <span
-                                  className="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold"
-                                  style={{
-                                    backgroundColor: meta.hex,
-                                    color: meta.textOnColor,
-                                  }}
-                                >
-                                  {meta.label}
-                                </span>
-                              ) : (
-                                <span className="font-mono text-[10px] text-slate-400">
-                                  —
-                                </span>
-                              )}
-                            </div>
-
-                            <div
-                              title={spec.handFlowName}
-                              className="text-[11px] font-medium text-slate-800 truncate"
-                            >
-                              {spec.handFlowName}
-                            </div>
-
-                            {depth !== null && (
-                              <div className="font-mono text-[10px] font-semibold text-slate-700">
-                                n={depth}
-                              </div>
-                            )}
-
-                            {steps.length > 0 && (
-                              <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                                {steps.map((stepColor, idx) => (
-                                  <React.Fragment
-                                    key={`${spec.level}_step_${idx}`}
-                                  >
-                                    {idx > 0 && (
-                                      <span className="text-slate-400 font-mono text-[9px]">
-                                        →
-                                      </span>
-                                    )}
-                                    <span
-                                      title={SPECTRUM_META[stepColor].label}
-                                      className="w-2 h-2 rounded-full shrink-0 border border-white/60"
-                                      style={{
-                                        backgroundColor:
-                                          SPECTRUM_META[stepColor].hex,
-                                      }}
-                                    />
-                                  </React.Fragment>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
+                {/* 2. Completed X/24 */}
+                {isMetricVisible('completed') && (
+                  <div className="rounded-xl border border-slate-200/70 bg-white p-3.5">
+                    <div className="text-xs font-medium text-slate-500">
+                      Completed
+                    </div>
+                    <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums mt-1.5">
+                      {completedLevelsCount}
+                      <span className="text-sm font-medium text-slate-400">
+                        /24
+                      </span>
                     </div>
                   </div>
-                ))}
+                )}
+
+                {/* 3. RFC */}
+                {isMetricVisible('rfc') && (
+                  <div className="rounded-xl border border-slate-200/70 bg-white p-3.5">
+                    <div className="flex items-center justify-between gap-1.5 text-xs text-slate-500">
+                      <span className="font-medium text-slate-500 truncate">
+                        RFC
+                      </span>
+                      <MetricTooltip
+                        label="RFC"
+                        detail={`Lower is better\nWarm / N_total: ${selectedMetrics.breakdown.warmSteps} / ${selectedMetrics.breakdown.N_total} steps`}
+                      />
+                    </div>
+                    <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums mt-1.5">
+                      {formatPct(selectedMetrics.rfc)}
+                    </div>
+                  </div>
+                )}
+
+                {/* 4. %c */}
+                {isMetricVisible('percentC') && (
+                  <div className="rounded-xl border border-slate-200/70 bg-white p-3.5">
+                    <div className="flex items-center justify-between gap-1.5 text-xs">
+                      <span className="font-medium text-slate-500">%c</span>
+                      <div className="inline-flex items-center gap-1.5 shrink-0">
+                        {selectedBandMeta && (
+                          <span className="inline-flex items-center gap-1 font-mono text-[10px] text-slate-600">
+                            <span
+                              className="w-2 h-2 rounded-full"
+                              style={{ backgroundColor: selectedBandMeta.hex }}
+                            />
+                            <span>{selectedBandMeta.label}</span>
+                          </span>
+                        )}
+                        <MetricTooltip
+                          label="%c"
+                          detail={`Avg %x — Weighted mean over N_total (${selectedMetrics.breakdown.N_total} steps)`}
+                        />
+                      </div>
+                    </div>
+                    <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums mt-1.5">
+                      {selectedMetrics.percentC !== null
+                        ? `${selectedMetrics.percentC.toFixed(1)}%`
+                        : '—'}
+                    </div>
+                  </div>
+                )}
+
+                {/* 5. Max n */}
+                {isMetricVisible('nDepthMax') && (
+                  <div className="rounded-xl border border-slate-200/70 bg-white p-3.5">
+                    <div className="flex items-center justify-between gap-1.5 text-xs text-slate-500">
+                      <span className="font-medium text-slate-500 truncate">
+                        Max n
+                      </span>
+                      <MetricTooltip
+                        label="Max Chunks (n_depth_max)"
+                        detail={`Peak max(1, probeEvents + 1)\nChunks Count: ${selectedMetrics.nCount ?? '—'} · Avg Chunks: ${formatNum(selectedMetrics.nDepthAvg, 2)}`}
+                      />
+                    </div>
+                    <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums mt-1.5">
+                      {selectedMetrics.nDepthMax ?? '—'}
+                    </div>
+                  </div>
+                )}
+
+                {/* 6. %R1 = (Green + Purple) / finalized */}
+                {isMetricVisible('percentN') && (
+                  <div className="rounded-xl border border-slate-200/70 bg-white p-3.5">
+                    <div className="flex items-center justify-between gap-1.5 text-xs text-slate-500">
+                      <span className="font-medium text-slate-500 truncate">
+                        %R1
+                      </span>
+                      <div className="inline-flex items-center gap-1.5 shrink-0">
+                        <span className="inline-flex items-center gap-1">
+                          <span
+                            className="w-2 h-2 rounded-full"
+                            style={{ backgroundColor: SPECTRUM_META.green.hex }}
+                          />
+                          <span
+                            className="w-2 h-2 rounded-full"
+                            style={{ backgroundColor: SPECTRUM_META.purple.hex }}
+                          />
+                        </span>
+                        <MetricTooltip
+                          label="%R1"
+                          detail={`(Green + Purple) / finalized\n(${selectedMetrics.breakdown.byColor.green} G + ${selectedMetrics.breakdown.byColor.purple} P) / ${selectedMetrics.finalizedCount}`}
+                        />
+                      </div>
+                    </div>
+                    <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums mt-1.5">
+                      {formatPct(selectedMetrics.percentN)}
+                    </div>
+                  </div>
+                )}
+
+                {/* 7. Bold %R1 (weighted) */}
+                {isMetricVisible('percentR1Weighted') && (
+                  <div className="rounded-xl border border-slate-200/70 bg-white p-3.5">
+                    <div className="flex items-center justify-between gap-1.5 text-xs text-slate-500">
+                      <strong className="font-extrabold text-slate-900 truncate">
+                        %R1
+                      </strong>
+                      <div className="inline-flex items-center gap-1.5 shrink-0">
+                        <span className="inline-flex items-center gap-1">
+                          <span
+                            className="w-2 h-2 rounded-full"
+                            style={{ backgroundColor: SPECTRUM_META.green.hex }}
+                          />
+                          <span
+                            className="w-2 h-2 rounded-full"
+                            style={{ backgroundColor: SPECTRUM_META.purple.hex }}
+                          />
+                        </span>
+                        <MetricTooltip
+                          label="%R1 (weighted)"
+                          detail={`Weighted %R1: (${COLOR_PERCENT_X_VALUES.green}%×G + ${COLOR_PERCENT_X_VALUES.purple}%×P) / finalized\n(${COLOR_PERCENT_X_VALUES.green}×${selectedMetrics.breakdown.byColor.green} + ${COLOR_PERCENT_X_VALUES.purple}×${selectedMetrics.breakdown.byColor.purple}) / ${selectedMetrics.finalizedCount}\nScale: G=${COLOR_PERCENT_X_VALUES.green}%, P=${COLOR_PERCENT_X_VALUES.purple}%`}
+                        />
+                      </div>
+                    </div>
+                    <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums mt-1.5">
+                      {selectedMetrics.percentR1Weighted !== null
+                        ? `${selectedMetrics.percentR1Weighted.toFixed(1)}%`
+                        : '—'}
+                    </div>
+                  </div>
+                )}
+
+                {/* 8. %R2 */}
+                {isMetricVisible('percentR2') && (
+                  <div className="rounded-xl border border-slate-200/70 bg-white p-3.5">
+                    <div className="flex items-center justify-between gap-1.5 text-xs text-slate-500">
+                      <span className="font-medium text-slate-500 truncate">
+                        %R2
+                      </span>
+                      <div className="inline-flex items-center gap-1.5 shrink-0">
+                        <span className="inline-flex items-center gap-1">
+                          <span
+                            className="w-2 h-2 rounded-full"
+                            style={{ backgroundColor: SPECTRUM_META.blue.hex }}
+                          />
+                          <span
+                            className="w-2 h-2 rounded-full"
+                            style={{ backgroundColor: SPECTRUM_META.indigo.hex }}
+                          />
+                          <span
+                            className="w-2 h-2 rounded-full"
+                            style={{ backgroundColor: SPECTRUM_META.yellow.hex }}
+                          />
+                        </span>
+                        <MetricTooltip
+                          label="%R2"
+                          detail={`(Blue + Indigo) / (probed Yellow + Blue + Indigo)\n(${selectedMetrics.breakdown.byColor.blue} B + ${selectedMetrics.breakdown.byColor.indigo} I) / (${selectedMetrics.probeOutcomeYellowCount} Y + ${selectedMetrics.breakdown.byColor.blue} B + ${selectedMetrics.breakdown.byColor.indigo} I)`}
+                        />
+                      </div>
+                    </div>
+                    <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums mt-1.5">
+                      {formatPct(selectedMetrics.percentR2)}
+                    </div>
+                  </div>
+                )}
+
+                {/* 9. Bold %R2 (weighted) */}
+                {isMetricVisible('percentR2Weighted') && (
+                  <div className="rounded-xl border border-slate-200/70 bg-white p-3.5">
+                    <div className="flex items-center justify-between gap-1.5 text-xs text-slate-500">
+                      <strong className="font-extrabold text-slate-900 truncate">
+                        %R2
+                      </strong>
+                      <div className="inline-flex items-center gap-1.5 shrink-0">
+                        <span className="inline-flex items-center gap-1">
+                          <span
+                            className="w-2 h-2 rounded-full"
+                            style={{ backgroundColor: SPECTRUM_META.blue.hex }}
+                          />
+                          <span
+                            className="w-2 h-2 rounded-full"
+                            style={{ backgroundColor: SPECTRUM_META.indigo.hex }}
+                          />
+                          <span
+                            className="w-2 h-2 rounded-full"
+                            style={{ backgroundColor: SPECTRUM_META.yellow.hex }}
+                          />
+                        </span>
+                        <MetricTooltip
+                          label="%R2 (weighted)"
+                          detail={`Weighted %R2: (${COLOR_PERCENT_X_VALUES.blue}%×B + ${COLOR_PERCENT_X_VALUES.indigo}%×I) / (probed Y + B + I)\n(${COLOR_PERCENT_X_VALUES.blue}×${selectedMetrics.breakdown.byColor.blue} + ${COLOR_PERCENT_X_VALUES.indigo}×${selectedMetrics.breakdown.byColor.indigo}) / (${selectedMetrics.probeOutcomeYellowCount} + ${selectedMetrics.breakdown.byColor.blue} + ${selectedMetrics.breakdown.byColor.indigo})\nScale: B=${COLOR_PERCENT_X_VALUES.blue}%, I=${COLOR_PERCENT_X_VALUES.indigo}%`}
+                        />
+                      </div>
+                    </div>
+                    <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums mt-1.5">
+                      {selectedMetrics.percentR2Weighted !== null
+                        ? `${selectedMetrics.percentR2Weighted.toFixed(1)}%`
+                        : '—'}
+                    </div>
+                  </div>
+                )}
+
+                {/* 10. n mean */}
+                {isMetricVisible('percentBigN') && (
+                  <div className="rounded-xl border border-slate-200/70 bg-white p-3.5">
+                    <div className="flex items-center justify-between gap-1.5 text-xs text-slate-500">
+                      <span className="font-medium text-slate-500 truncate">
+                        n mean
+                      </span>
+                      <MetricTooltip
+                        label="n mean"
+                        detail={`Decimal ratio\nΣn depth / (${selectedMetrics.nCount ?? 0} n + ${selectedMetrics.breakdown.byColor.purple} P)`}
+                      />
+                    </div>
+                    <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums mt-1.5">
+                      {formatNum(selectedMetrics.percentBigN, 2)}
+                    </div>
+                  </div>
+                )}
+              </section>
+            ) : (
+              <div className="rounded-xl border border-dashed border-slate-200 bg-white/70 px-4 py-4 text-center text-xs text-slate-500">
+                All KPI metrics are hidden. Click{' '}
+                <button
+                  type="button"
+                  onClick={() => setVisibleMetrics(ALL_TEST_RESULTS_METRIC_KEYS)}
+                  className="font-semibold text-red-700 underline hover:text-red-800"
+                >
+                  Show all
+                </button>{' '}
+                to restore metrics.
               </div>
-            </section>
+            )}
 
             {/* Analysis Charts & Spectrum Breakdown */}
             <div
               data-testid="test-results-analysis-charts"
               className="space-y-3"
             >
-              <div className="rounded-xl border border-slate-200/80 bg-white px-4 py-2.5 shadow-sm flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
                 <div className="min-w-0">
                   <h2 className="font-display text-sm font-semibold text-slate-900">
                     Analysis Charts &amp; Spectrum Breakdown
                   </h2>
-                  <p className="font-mono text-[11px] text-slate-500 tabular-nums">
+                  <p className="font-mono text-[11px] text-slate-400 tabular-nums">
                     {chartSessions.length}{' '}
-                    {chartSessions.length === 1 ? 'test run' : 'test runs'} ·{' '}
-                    {chartMetrics.finalizedCount} finalized · N_total ={' '}
+                    {chartSessions.length === 1 ? 'run' : 'runs'} ·{' '}
+                    {chartMetrics.finalizedCount} finalized · N_total{' '}
                     {chartMetrics.breakdown.N_total} (Warm{' '}
                     {chartMetrics.breakdown.warmSteps} / Cool{' '}
                     {chartMetrics.breakdown.coolSteps})
@@ -913,16 +1001,16 @@ export const TestResultsView: React.FC<TestResultsViewProps> = ({
                   <div
                     role="group"
                     aria-label="Test results chart scope"
-                    className="inline-flex items-center p-0.5 bg-slate-100 rounded-xl border border-slate-200/80 shrink-0"
+                    className="inline-flex items-center p-0.5 bg-slate-100/90 rounded-lg border border-slate-200/70 shrink-0"
                   >
                     <button
                       type="button"
                       aria-pressed={chartScope === 'selected'}
                       onClick={() => setChartScope('selected')}
-                      className={`px-2.5 py-1 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                      className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
                         chartScope === 'selected'
-                          ? 'bg-red-50 text-red-800'
-                          : 'text-slate-500 hover:text-slate-900'
+                          ? 'bg-white text-slate-900 shadow-2xs'
+                          : 'text-slate-500 hover:text-slate-800'
                       }`}
                     >
                       Selected Run
@@ -931,13 +1019,13 @@ export const TestResultsView: React.FC<TestResultsViewProps> = ({
                       type="button"
                       aria-pressed={chartScope === 'all'}
                       onClick={() => setChartScope('all')}
-                      className={`px-2.5 py-1 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                      className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
                         chartScope === 'all'
-                          ? 'bg-red-50 text-red-800'
-                          : 'text-slate-500 hover:text-slate-900'
+                          ? 'bg-white text-slate-900 shadow-2xs'
+                          : 'text-slate-500 hover:text-slate-800'
                       }`}
                     >
-                      All Filtered Runs ({filteredSessions.length})
+                      All Filtered ({filteredSessions.length})
                     </button>
                   </div>
                 )}
@@ -953,12 +1041,12 @@ export const TestResultsView: React.FC<TestResultsViewProps> = ({
                 <>
                   {/* 7-Color Spectrum Distribution + Spectrum Donut */}
                   <section className="grid grid-cols-1 lg:grid-cols-12 gap-3">
-                    <div className="lg:col-span-7 rounded-xl border border-slate-200/80 bg-white shadow-sm overflow-hidden flex flex-col min-w-0">
+                    <div className="lg:col-span-7 rounded-xl border border-slate-200/70 bg-white overflow-hidden flex flex-col min-w-0">
                       <div className="min-h-10 px-4 py-2 border-b border-slate-100 flex items-center justify-between gap-2">
                         <h3 className="font-display text-sm font-semibold text-slate-900">
                           7-Color Spectrum Distribution
                         </h3>
-                        <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                        <span className="font-mono text-[11px] text-slate-400 tabular-nums">
                           Primary {chartMetrics.breakdown.primaryRecords} +
                           Probe {chartMetrics.breakdown.probeRecords} ={' '}
                           {chartMetrics.breakdown.N_total}
@@ -966,7 +1054,7 @@ export const TestResultsView: React.FC<TestResultsViewProps> = ({
                       </div>
 
                       <div className="p-4 flex-1 flex flex-col justify-between gap-4">
-                        <div className="h-7 w-full rounded-lg overflow-hidden flex bg-slate-100 border border-slate-200">
+                        <div className="h-6 w-full rounded-lg overflow-hidden flex bg-slate-100">
                           {SPECTRUM_ORDER.map((color) => {
                             const count = chartMetrics.breakdown.byColor[color];
                             if (
@@ -1006,21 +1094,21 @@ export const TestResultsView: React.FC<TestResultsViewProps> = ({
                             return (
                               <div
                                 key={color}
-                                className="rounded-lg border border-slate-200/80 p-2 bg-slate-50/60 min-w-0"
+                                className="rounded-lg border border-slate-100 p-2 bg-slate-50/50 min-w-0"
                               >
                                 <div className="flex items-center gap-1">
                                   <span
                                     className="w-2 h-2 rounded-full shrink-0"
                                     style={{ backgroundColor: meta.hex }}
                                   />
-                                  <span className="text-[10px] font-medium text-slate-700 truncate">
+                                  <span className="text-[10px] font-medium text-slate-600 truncate">
                                     {meta.label}
                                   </span>
                                 </div>
                                 <div className="font-mono text-base font-bold text-slate-900 tabular-nums mt-1">
                                   {count}
                                 </div>
-                                <div className="font-mono text-[10px] text-slate-500 tabular-nums">
+                                <div className="font-mono text-[10px] text-slate-400 tabular-nums">
                                   {share.toFixed(0)}%
                                 </div>
                               </div>
@@ -1030,7 +1118,7 @@ export const TestResultsView: React.FC<TestResultsViewProps> = ({
                       </div>
                     </div>
 
-                    <div className="lg:col-span-5 rounded-xl border border-slate-200/80 bg-white shadow-sm overflow-hidden flex flex-col min-w-0">
+                    <div className="lg:col-span-5 rounded-xl border border-slate-200/70 bg-white overflow-hidden flex flex-col min-w-0">
                       <div className="min-h-10 px-4 py-2 border-b border-slate-100 flex items-center justify-between">
                         <h3 className="font-display text-sm font-semibold text-slate-900">
                           Spectrum Donut
@@ -1084,7 +1172,7 @@ export const TestResultsView: React.FC<TestResultsViewProps> = ({
                           <span className="font-mono text-2xl font-bold text-slate-900 tabular-nums">
                             {chartMetrics.breakdown.N_total}
                           </span>
-                          <span className="text-[11px] text-slate-500">
+                          <span className="text-[11px] text-slate-400">
                             N_total
                           </span>
                         </div>
@@ -1095,13 +1183,13 @@ export const TestResultsView: React.FC<TestResultsViewProps> = ({
                   {/* Probe Outcome Distribution (Indigo vs Yellow) */}
                   <section
                     aria-label="Probe Outcome Distribution"
-                    className="rounded-xl border border-slate-200/80 bg-white shadow-sm overflow-hidden"
+                    className="rounded-xl border border-slate-200/70 bg-white overflow-hidden"
                   >
                     <div className="min-h-10 px-4 py-2 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
                       <h3 className="font-display text-sm font-semibold text-slate-900">
                         Probe Outcome Distribution (Indigo vs Yellow)
                       </h3>
-                      <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                      <span className="font-mono text-[11px] text-slate-400 tabular-nums">
                         {probeOutcomeTotal}{' '}
                         {probeOutcomeTotal === 1
                           ? 'probed question'
@@ -1116,7 +1204,7 @@ export const TestResultsView: React.FC<TestResultsViewProps> = ({
                     ) : (
                       <div className="p-4 grid grid-cols-1 md:grid-cols-12 gap-4 items-center">
                         <div className="md:col-span-7 space-y-3 min-w-0">
-                          <div className="h-7 w-full rounded-lg overflow-hidden flex bg-slate-100 border border-slate-200">
+                          <div className="h-6 w-full rounded-lg overflow-hidden flex bg-slate-100">
                             {chartMetrics.probeOutcomeIndigoCount > 0 && (
                               <div
                                 title={`Indigo (Done): ${chartMetrics.probeOutcomeIndigoCount} (${formatPct(chartMetrics.probeOutcomeIndigoRate)})`}
@@ -1152,10 +1240,10 @@ export const TestResultsView: React.FC<TestResultsViewProps> = ({
                           </div>
 
                           <div className="grid grid-cols-2 gap-2.5">
-                            <div className="rounded-lg border border-indigo-200/80 bg-indigo-50/50 p-3">
-                              <div className="flex items-center gap-1.5 text-xs font-semibold text-indigo-800">
+                            <div className="rounded-lg border border-indigo-100 bg-indigo-50/40 p-3">
+                              <div className="flex items-center gap-1.5 text-xs font-medium text-indigo-800">
                                 <span
-                                  className="w-2.5 h-2.5 rounded-full shrink-0"
+                                  className="w-2 h-2 rounded-full shrink-0"
                                   style={{
                                     backgroundColor: SPECTRUM_META.indigo.hex,
                                   }}
@@ -1174,10 +1262,10 @@ export const TestResultsView: React.FC<TestResultsViewProps> = ({
                               </div>
                             </div>
 
-                            <div className="rounded-lg border border-yellow-300/80 bg-yellow-50/60 p-3">
-                              <div className="flex items-center gap-1.5 text-xs font-semibold text-yellow-800">
+                            <div className="rounded-lg border border-yellow-200/80 bg-yellow-50/40 p-3">
+                              <div className="flex items-center gap-1.5 text-xs font-medium text-yellow-800">
                                 <span
-                                  className="w-2.5 h-2.5 rounded-full shrink-0"
+                                  className="w-2 h-2 rounded-full shrink-0"
                                   style={{
                                     backgroundColor: SPECTRUM_META.yellow.hex,
                                   }}
@@ -1244,7 +1332,7 @@ export const TestResultsView: React.FC<TestResultsViewProps> = ({
                             <span className="font-mono text-xl font-bold text-slate-900 tabular-nums">
                               {probeOutcomeTotal}
                             </span>
-                            <span className="text-[10px] text-slate-500">
+                            <span className="text-[10px] text-slate-400">
                               Probed
                             </span>
                           </div>
@@ -1265,8 +1353,156 @@ export const TestResultsView: React.FC<TestResultsViewProps> = ({
               )}
             </div>
 
+            {/* 0D–7D Dimension & 1–24 Level Result Matrix (placed below Analysis Charts) */}
+            <section
+              aria-label="0D–7D Diagnostic Result Matrix"
+              className="rounded-xl border border-slate-200/70 bg-white overflow-hidden"
+            >
+              <div className="min-h-10 px-4 py-2.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <h2 className="font-display text-sm font-semibold text-slate-900">
+                    0D–7D &amp; Level 1–24 Result Matrix
+                  </h2>
+                  <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                    {selectedSession.title}
+                  </span>
+                </div>
+                <span className="font-mono text-[11px] text-slate-400">
+                  Start L{selectedSession.testLevel ?? 1} ·{' '}
+                  {selectedSession.studentIds
+                    .map((id) => studentNameById.get(id) ?? 'Student')
+                    .join(', ')}
+                </span>
+              </div>
+
+              <div className="p-3.5 grid grid-cols-1 md:grid-cols-2 gap-3">
+                {LEVELS_BY_DIMENSION.map((group) => (
+                  <div
+                    key={group.dimension}
+                    data-testid={`results-dim-group-${group.dimension}`}
+                    className="rounded-xl border border-slate-100 bg-slate-50/40 p-3 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="inline-flex items-center justify-center rounded-md bg-slate-800 text-white font-mono text-[11px] font-semibold px-2 py-0.5">
+                          {group.dimension}
+                        </span>
+                        <span className="font-mono text-[11px] text-slate-400">
+                          Mode {group.mode} · {group.language.toUpperCase()}
+                        </span>
+                      </div>
+                      <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                        {
+                          group.levels.filter((lvl) =>
+                            attemptByLevel.has(lvl.level)
+                          ).length
+                        }
+                        /3
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      {group.levels.map((spec) => {
+                        const att = attemptByLevel.get(spec.level);
+                        const meta = att
+                          ? SPECTRUM_META[att.effectiveColor]
+                          : null;
+                        const steps = att
+                          ? getExpandedStepsForAttempt(att)
+                          : [];
+                        const depth = att ? getAttemptChunkDepth(att) : null;
+
+                        return (
+                          <div
+                            key={spec.level}
+                            data-testid={`results-level-cell-${spec.level}`}
+                            data-attempt-color={att?.effectiveColor ?? 'unscored'}
+                            style={
+                              meta
+                                ? {
+                                    backgroundColor: meta.subtleBg,
+                                    borderColor: meta.borderColor,
+                                  }
+                                : undefined
+                            }
+                            className={`rounded-lg border p-2.5 space-y-1 transition-colors ${
+                              meta
+                                ? ''
+                                : 'bg-white border-slate-200/70 text-slate-400'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="font-mono text-xs font-semibold text-slate-900 tabular-nums">
+                                L{spec.level}
+                              </span>
+                              {meta ? (
+                                <span
+                                  className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold"
+                                  style={{ color: meta.subtleText }}
+                                >
+                                  <span
+                                    className="w-2 h-2 rounded-full shrink-0"
+                                    style={{ backgroundColor: meta.hex }}
+                                  />
+                                  <span>{meta.label}</span>
+                                </span>
+                              ) : (
+                                <span className="font-mono text-[10px] text-slate-300">
+                                  —
+                                </span>
+                              )}
+                            </div>
+
+                            <div
+                              title={spec.handFlowName}
+                              className="text-[11px] text-slate-700 truncate"
+                            >
+                              {spec.handFlowName}
+                            </div>
+
+                            {(depth !== null || steps.length > 0) && (
+                              <div className="flex items-center justify-between gap-1 pt-0.5">
+                                {steps.length > 0 && (
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    {steps.map((stepColor, idx) => (
+                                      <React.Fragment
+                                        key={`${spec.level}_step_${idx}`}
+                                      >
+                                        {idx > 0 && (
+                                          <span className="text-slate-300 font-mono text-[9px]">
+                                            →
+                                          </span>
+                                        )}
+                                        <span
+                                          title={SPECTRUM_META[stepColor].label}
+                                          className="w-1.5 h-1.5 rounded-full shrink-0"
+                                          style={{
+                                            backgroundColor:
+                                              SPECTRUM_META[stepColor].hex,
+                                          }}
+                                        />
+                                      </React.Fragment>
+                                    ))}
+                                  </div>
+                                )}
+                                {depth !== null && (
+                                  <span className="font-mono text-[10px] font-semibold text-slate-600 shrink-0">
+                                    n={depth}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+
             {/* Saved Test Runs Table */}
-            <section className="rounded-xl border border-slate-200/80 bg-white shadow-sm overflow-hidden">
+            <section className="rounded-xl border border-slate-200/70 bg-white overflow-hidden">
               <div className="min-h-10 px-4 py-2 border-b border-slate-100 flex items-center justify-between">
                 <h2 className="font-display text-sm font-semibold text-slate-900">
                   Saved Test Runs
