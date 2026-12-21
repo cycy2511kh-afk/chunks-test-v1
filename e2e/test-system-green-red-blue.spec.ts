@@ -1705,19 +1705,22 @@ test.describe('Chunks Test System (Green / Red / Blue), Permissions & Narration 
     await switchMobileNavSection(page, 'Green Test');
     await expect(page.getByRole('heading', { name: 'Green Test Launcher' })).toBeVisible();
 
-    // R3 Launcher: Set 1 unlocked, Set 2 & Set 3 locked by default
+    // R3 Launcher: Set 1, Set 2, and Set 3 are all selectable before entering the session
     const launcherSetGroup = page.getByRole('group', { name: 'Test Set' });
     const launcherSet1 = launcherSetGroup.getByRole('button', { name: 'Set 1' });
     const launcherSet2 = launcherSetGroup.getByRole('button', { name: 'Set 2' });
     const launcherSet3 = launcherSetGroup.getByRole('button', { name: 'Set 3' });
     await expect(launcherSet1).toBeEnabled();
     await expect(launcherSet1).toHaveAttribute('data-set-locked', 'false');
-    await expect(launcherSet2).toBeDisabled();
-    await expect(launcherSet2).toHaveAttribute('aria-disabled', 'true');
-    await expect(launcherSet2).toHaveAttribute('data-set-locked', 'true');
-    await expect(launcherSet3).toBeDisabled();
-    await expect(launcherSet3).toHaveAttribute('aria-disabled', 'true');
-    await expect(launcherSet3).toHaveAttribute('data-set-locked', 'true');
+    await expect(launcherSet2).toBeEnabled();
+    await expect(launcherSet2).toHaveAttribute('data-set-locked', 'false');
+    await expect(launcherSet3).toBeEnabled();
+    await expect(launcherSet3).toHaveAttribute('data-set-locked', 'false');
+
+    // Select Set 2 in the launcher and verify it carries into the live session
+    await launcherSet2.click();
+    await expect(launcherSet2).toHaveAttribute('aria-pressed', 'true');
+    await expect(launcherSet1).toHaveAttribute('aria-pressed', 'false');
 
     await page.getByRole('button', { name: 'Start Green Test' }).click();
     await expect(page.locator('.observe-root')).toBeVisible({ timeout: 15_000 });
@@ -1773,10 +1776,14 @@ test.describe('Chunks Test System (Green / Red / Blue), Permissions & Narration 
     await drawer.getByTestId('dim-intro-mode-manual').click();
     await expect(drawer.getByTestId('dim-intro-speaker-0D')).toBeEnabled();
 
-    // R3 Rail: Set 2 & Set 3 locked before and after Start Test, while 1..24 level jump works
+    // R3 Rail: Once inside the live session, chosen Set 2 is active and Set 1 & Set 3 are locked before and after Start Test
     const railSetGroup = dimList.getByRole('group', { name: 'Switch test set' });
-    await expect(railSetGroup.getByRole('button', { name: 'Set 2' })).toBeDisabled();
+    await expect(railSetGroup.getByRole('button', { name: 'Set 2' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(railSetGroup.getByRole('button', { name: 'Set 2' })).toHaveAttribute('data-set-locked', 'false');
+    await expect(railSetGroup.getByRole('button', { name: 'Set 1' })).toBeDisabled();
+    await expect(railSetGroup.getByRole('button', { name: 'Set 1' })).toHaveAttribute('data-set-locked', 'true');
     await expect(railSetGroup.getByRole('button', { name: 'Set 3' })).toBeDisabled();
+    await expect(railSetGroup.getByRole('button', { name: 'Set 3' })).toHaveAttribute('data-set-locked', 'true');
 
     await page.getByRole('button', { name: 'Close learner rail' }).click();
     const runnerPanel = page.getByTestId('test-runner-panel');
@@ -1784,11 +1791,11 @@ test.describe('Chunks Test System (Green / Red / Blue), Permissions & Narration 
     await expect(runnerPanel).toHaveAttribute('data-test-phase', 'active', { timeout: 10_000 });
 
     await page.getByRole('button', { name: 'Toggle learner map drawer' }).click();
-    await expect(railSetGroup.getByRole('button', { name: 'Set 1' })).toHaveAttribute('aria-pressed', 'true');
-    await expect(railSetGroup.getByRole('button', { name: 'Set 2' })).toBeDisabled();
+    await expect(railSetGroup.getByRole('button', { name: 'Set 2' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(railSetGroup.getByRole('button', { name: 'Set 1' })).toBeDisabled();
     await expect(railSetGroup.getByRole('button', { name: 'Set 3' })).toBeDisabled();
 
-    // Jumping levels within Set 1 still works cleanly
+    // Jumping levels within Set 2 still works cleanly
     await dimList.getByTestId('rail-level-btn-15').click();
     await expect(page.getByTestId('footer-question-counter')).toHaveText('Q15/24');
     await expect(page.getByTestId('footer-level-pill')).toContainText('M5 · 4D');

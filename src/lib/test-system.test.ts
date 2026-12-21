@@ -1485,18 +1485,30 @@ describe('R3 & R4: Set locking rules & Green/Red playback speed defaults', () =>
     });
   });
 
-  it('locks Set 2 and Set 3 by default and locks any non-active Set while running', () => {
-    expect([...DEFAULT_UNLOCKED_SETS]).toEqual(['Set 1']);
+  it('allows selecting Set 1, Set 2, and Set 3 in the launcher and locks any non-active Set inside an active session', () => {
+    expect([...DEFAULT_UNLOCKED_SETS]).toEqual(['Set 1', 'Set 2', 'Set 3']);
 
-    // Default / Set 1 selected, idle
+    // Pre-session launcher (idle): Set 1, Set 2, and Set 3 are all unlocked by default
     expect(isTestSetLocked('Set 1')).toBe(false);
-    expect(isTestSetLocked('Set 2')).toBe(true);
-    expect(isTestSetLocked('Set 3')).toBe(true);
+    expect(isTestSetLocked('Set 2')).toBe(false);
+    expect(isTestSetLocked('Set 3')).toBe(false);
     expect(
       isTestSetLocked('Set 2', { activeSetId: 'Set 1', isTestRunning: false })
+    ).toBe(false);
+    expect(
+      isTestSetLocked('Set 3', { activeSetId: 'Set 1', isTestRunning: false })
+    ).toBe(false);
+
+    // Explicit unlockedSets override still restricts sets when configured
+    expect(
+      isTestSetLocked('Set 2', {
+        activeSetId: 'Set 1',
+        isTestRunning: false,
+        unlockedSets: ['Set 1'],
+      })
     ).toBe(true);
 
-    // Running on Set 1 locks Set 2 & Set 3
+    // Active session on Set 1 locks Set 2 & Set 3
     expect(
       isTestSetLocked('Set 1', { activeSetId: 'Set 1', isTestRunning: true })
     ).toBe(false);
@@ -1507,28 +1519,36 @@ describe('R3 & R4: Set locking rules & Green/Red playback speed defaults', () =>
       isTestSetLocked('Set 3', { activeSetId: 'Set 1', isTestRunning: true })
     ).toBe(true);
 
-    // Running on Set 2 (even with all sets unlocked) locks Set 1 & Set 3
+    // Active session on Set 2 locks Set 1 & Set 3
     expect(
       isTestSetLocked('Set 1', {
         activeSetId: 'Set 2',
         isTestRunning: true,
-        unlockedSets: ['Set 1', 'Set 2', 'Set 3'],
       })
     ).toBe(true);
     expect(
       isTestSetLocked('Set 2', {
         activeSetId: 'Set 2',
         isTestRunning: true,
-        unlockedSets: ['Set 1', 'Set 2', 'Set 3'],
       })
     ).toBe(false);
     expect(
       isTestSetLocked('Set 3', {
         activeSetId: 'Set 2',
         isTestRunning: true,
-        unlockedSets: ['Set 1', 'Set 2', 'Set 3'],
       })
     ).toBe(true);
+
+    // Active session on Set 3 locks Set 1 & Set 2
+    expect(
+      isTestSetLocked('Set 1', { activeSetId: 'Set 3', isTestRunning: true })
+    ).toBe(true);
+    expect(
+      isTestSetLocked('Set 2', { activeSetId: 'Set 3', isTestRunning: true })
+    ).toBe(true);
+    expect(
+      isTestSetLocked('Set 3', { activeSetId: 'Set 3', isTestRunning: true })
+    ).toBe(false);
   });
 
   it('defaults Green & Red playback speed to 1.0x, Blue to 1.5x, and applies options.playbackSpeed to Green & Red items', async () => {

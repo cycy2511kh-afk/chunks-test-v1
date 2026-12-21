@@ -16,7 +16,11 @@ export const GREEN_RED_SPEED_DEFAULT = 1.0;
 export const GREEN_RED_SPEED_PRESETS = [0.75, 1.0, 1.25, 1.5, 2.0] as const;
 export const AUDIO_RATE_MIN = 0.5;
 
-export const DEFAULT_UNLOCKED_SETS: readonly TestSetId[] = ['Set 1'];
+export const DEFAULT_UNLOCKED_SETS: readonly TestSetId[] = [
+  'Set 1',
+  'Set 2',
+  'Set 3',
+];
 
 export function isTestSetLocked(
   targetSetId: TestSetId,

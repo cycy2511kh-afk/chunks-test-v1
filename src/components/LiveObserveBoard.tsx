@@ -927,15 +927,12 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
 
       const activeSetId = current.setId ?? 'Set 1';
       const sameSet = activeSetId === nextSetId;
-      const running =
-        testPhaseRef.current !== 'ready' || current.attempts.length > 0;
       if (
         !sameSet &&
-        (running ||
-          isTestSetLocked(nextSetId, {
-            activeSetId,
-            isTestRunning: running,
-          }))
+        isTestSetLocked(nextSetId, {
+          activeSetId,
+          isTestRunning: true,
+        })
       ) {
         return;
       }
@@ -2046,7 +2043,7 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                         const selected = activeSetId === setOption;
                         const locked = isTestSetLocked(setOption, {
                           activeSetId,
-                          isTestRunning: hasTestStarted,
+                          isTestRunning: true,
                         });
                         return (
                           <button
