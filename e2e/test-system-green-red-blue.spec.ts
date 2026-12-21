@@ -1588,6 +1588,16 @@ test.describe('Chunks Test System (Green / Red / Blue), Permissions & Narration 
       await expect(studentPage.getByTestId('secondary-hint-3')).toContainText('although', { timeout: 10_000 });
       await expect(studentPage.getByTestId('secondary-hint-4')).toContainText('breakthrough');
 
+      // Teacher switches to After Audio -> all 4 hints hide (0/4) with listening banner until audio finishes or Reveal Now
+      await page.getByTestId('red-reveal-mode-after-audio').click();
+      await expect(studentPage.getByTestId('red-after-audio-waiting')).toBeVisible({ timeout: 10_000 });
+      await expect(studentPage.getByTestId('secondary-hint-1')).toHaveAttribute('data-hint-state', 'locked');
+      await expect(studentPage.getByTestId('secondary-hint-1')).not.toContainText('Experience');
+      await page.getByTestId('red-reveal-now-btn').click();
+      await expect(studentPage.getByTestId('secondary-hint-1')).toContainText('Experience', { timeout: 10_000 });
+      await expect(studentPage.getByTestId('secondary-hint-4')).toContainText('breakthrough');
+      await page.getByTestId('red-reveal-mode-all').click();
+
       // Verify zero answers, zero translations, and zero teacher color dots/scores exposed
       await expect(secondaryRoot).not.toContainText('Trải nghiệm');
       await expect(secondaryRoot).not.toContainText('Purple');
@@ -1925,9 +1935,9 @@ test.describe('Chunks Test System (Green / Red / Blue), Permissions & Narration 
         timeout: 15_000,
       });
 
-      // Q10 (EN): strictly English, zero Vietnamese leaks
+      // Q10 (EN): strictly English, zero Vietnamese leaks, Student name in header
       await expect(secondaryRoot).toHaveAttribute('data-prompt-language', 'en');
-      await expect(secondaryRoot).toContainText('Red Test · Student Hint Screen');
+      await expect(secondaryRoot).toContainText('Red Test · Alice Chen');
       await expect(secondaryRoot).toContainText('4 Hints');
       await expect(studentPage.getByTestId('secondary-hint-placement-1')).toHaveText('Start of sentence');
       await expect(studentPage.getByTestId('secondary-hint-placement-2')).toHaveText('Middle of sentence');
@@ -1949,7 +1959,7 @@ test.describe('Chunks Test System (Green / Red / Blue), Permissions & Narration 
       await expect(secondaryRoot).toHaveAttribute('data-prompt-language', 'vi', {
         timeout: 10_000,
       });
-      await expect(secondaryRoot).toContainText('Red Test · Student Hint Screen');
+      await expect(secondaryRoot).toContainText('Red Test · Alice Chen');
       await expect(secondaryRoot).toContainText('Mode 8 · Level 22 · Item 22');
       await expect(studentPage.getByTestId('red-sync-status-pill')).toHaveText('active');
       await expect(secondaryRoot).toContainText('4 Hints');

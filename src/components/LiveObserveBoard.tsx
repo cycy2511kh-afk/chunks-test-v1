@@ -2959,6 +2959,7 @@ export const LiveObserveBoard: React.FC<LiveObserveBoardProps> = ({
                             manualCueTrigger={manualCueTrigger}
                             onManualCueStatusChange={handleManualCueStatusChange}
                             layoutMode={isRedTeacherSplit ? 'split' : 'stacked'}
+                            studentName={student.name}
                           />
                         ) : null;
 

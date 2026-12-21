@@ -41,8 +41,13 @@ export function generateRedShareToken(): string {
   );
 }
 
+function isValidRevealMode(val: unknown): val is RedHintRevealMode {
+  return val === 'step' || val === 'all' || val === 'after_audio';
+}
+
 export function buildRedSecondaryPayload(args: {
   runId: string;
+  studentName?: string;
   item: TestItem;
   currentItemIndex: number;
   status: 'active' | 'completed';
@@ -51,6 +56,7 @@ export function buildRedSecondaryPayload(args: {
 }): RedSecondaryScreenPayload {
   const {
     runId,
+    studentName,
     item,
     currentItemIndex,
     status,
@@ -88,21 +94,28 @@ export function buildRedSecondaryPayload(args: {
         ? 'en'
         : 'vi';
 
+  const totalVisible = activeHints.length || maxHints;
   const resolvedRevealMode: RedHintRevealMode =
-    status === 'completed' ? 'all' : hintRevealMode === 'step' ? 'step' : 'all';
+    status === 'completed'
+      ? 'all'
+      : isValidRevealMode(hintRevealMode)
+        ? hintRevealMode
+        : 'step';
   const resolvedRevealedCount =
     resolvedRevealMode === 'all'
-      ? activeHints.length || maxHints
-      : Math.max(
-          1,
-          Math.min(
-            activeHints.length || maxHints,
-            Math.round(revealedHintCount ?? 1)
-          )
-        );
+      ? totalVisible
+      : resolvedRevealMode === 'after_audio'
+        ? Math.max(0, Math.min(totalVisible, Math.round(revealedHintCount ?? 0)))
+        : Math.max(1, Math.min(totalVisible, Math.round(revealedHintCount ?? 1)));
+
+  const cleanStudentName =
+    typeof studentName === 'string' && studentName.trim()
+      ? studentName.trim()
+      : undefined;
 
   return {
     runId,
+    ...(cleanStudentName ? { studentName: cleanStudentName } : {}),
     level: item.level,
     mode: item.mode,
     promptLanguage,
@@ -168,16 +181,35 @@ function sanitizeHintsArray(raw: unknown): RedSecondaryScreenPayload['activeHint
 function extractRevealStateFromHintsJson(
   raw: unknown,
   fallbackCount: number
-): { revealedHintCount: number; hintRevealMode: RedHintRevealMode } {
+): {
+  revealedHintCount: number;
+  hintRevealMode: RedHintRevealMode;
+  studentName?: string;
+} {
   if (!Array.isArray(raw) || raw.length === 0) {
-    return { revealedHintCount: Math.max(1, fallbackCount), hintRevealMode: 'all' };
+    return {
+      revealedHintCount: Math.max(1, fallbackCount),
+      hintRevealMode: 'all',
+    };
   }
   let hasExplicitRevealFlags = false;
+  let explicitRevealMode: RedHintRevealMode | undefined;
+  let studentName: string | undefined;
   let revealedCount = 0;
   let sawHidden = false;
   for (const entry of raw) {
     if (!entry || typeof entry !== 'object') continue;
     const obj = entry as Record<string, unknown>;
+    if (!explicitRevealMode && isValidRevealMode(obj.revealMode)) {
+      explicitRevealMode = obj.revealMode;
+    }
+    if (
+      !studentName &&
+      typeof obj.studentName === 'string' &&
+      obj.studentName.trim()
+    ) {
+      studentName = obj.studentName.trim();
+    }
     if (typeof obj.revealed === 'boolean') {
       hasExplicitRevealFlags = true;
       if (obj.revealed && !sawHidden) {
@@ -187,21 +219,39 @@ function extractRevealStateFromHintsJson(
       }
     }
   }
+
+  if (explicitRevealMode === 'after_audio') {
+    const count = hasExplicitRevealFlags
+      ? Math.max(0, Math.min(raw.length, revealedCount))
+      : 0;
+    return {
+      revealedHintCount: count,
+      hintRevealMode: 'after_audio',
+      ...(studentName ? { studentName } : {}),
+    };
+  }
+
   if (!hasExplicitRevealFlags) {
     return {
       revealedHintCount: Math.max(1, raw.length),
-      hintRevealMode: 'all',
+      hintRevealMode: explicitRevealMode ?? 'all',
+      ...(studentName ? { studentName } : {}),
     };
   }
   if (!sawHidden) {
     return {
       revealedHintCount: Math.max(1, raw.length),
-      hintRevealMode: 'all',
+      hintRevealMode: explicitRevealMode ?? 'all',
+      ...(studentName ? { studentName } : {}),
     };
   }
   return {
-    revealedHintCount: Math.max(1, Math.min(raw.length, revealedCount || 1)),
-    hintRevealMode: 'step',
+    revealedHintCount: Math.max(
+      0,
+      Math.min(raw.length, revealedCount)
+    ),
+    hintRevealMode: explicitRevealMode ?? 'step',
+    ...(studentName ? { studentName } : {}),
   };
 }
 
@@ -242,22 +292,33 @@ function normalizePayloadPlacements(
   const hintRevealMode: RedHintRevealMode =
     payload.status === 'completed'
       ? 'all'
-      : payload.hintRevealMode === 'step'
-        ? 'step'
+      : isValidRevealMode(payload.hintRevealMode)
+        ? payload.hintRevealMode
         : 'all';
   const revealedHintCount =
     hintRevealMode === 'all'
       ? totalVisible
-      : Math.max(
-          1,
-          Math.min(
-            totalVisible,
-            Math.round(payload.revealedHintCount ?? totalVisible)
+      : hintRevealMode === 'after_audio'
+        ? Math.max(
+            0,
+            Math.min(totalVisible, Math.round(payload.revealedHintCount ?? 0))
           )
-        );
+        : Math.max(
+            1,
+            Math.min(
+              totalVisible,
+              Math.round(payload.revealedHintCount ?? totalVisible)
+            )
+          );
+
+  const cleanStudentName =
+    typeof payload.studentName === 'string' && payload.studentName.trim()
+      ? payload.studentName.trim()
+      : undefined;
 
   return {
     ...payload,
+    ...(cleanStudentName ? { studentName: cleanStudentName } : {}),
     level,
     mode,
     promptLanguage,
@@ -286,6 +347,7 @@ function mapRpcRowToPayload(row: RpcRedSyncRow): RedSecondaryScreenPayload {
   return normalizePayloadPlacements(
     {
       runId: row.run_id,
+      ...(revealState.studentName ? { studentName: revealState.studentName } : {}),
       level,
       mode,
       promptLanguage,
@@ -317,6 +379,7 @@ export class RedScreenSyncBridge {
 
     const sanitizedPayload = normalizePayloadPlacements({
       runId: payload.runId,
+      ...(payload.studentName ? { studentName: payload.studentName } : {}),
       level: payload.level,
       mode: payload.mode,
       promptLanguage: payload.promptLanguage,
@@ -366,8 +429,22 @@ export class RedScreenSyncBridge {
       if (userId) {
         const serializedHints = sanitizedPayload.activeHints.map((h, idx) => ({
           ...h,
-          ...(sanitizedPayload.hintRevealMode === 'step'
-            ? { revealed: idx < (sanitizedPayload.revealedHintCount ?? 1) }
+          ...(sanitizedPayload.hintRevealMode === 'step' ||
+          sanitizedPayload.hintRevealMode === 'after_audio'
+            ? {
+                revealed:
+                  idx <
+                  (sanitizedPayload.revealedHintCount ??
+                    (sanitizedPayload.hintRevealMode === 'after_audio' ? 0 : 1)),
+              }
+            : {}),
+          ...(idx === 0
+            ? {
+                revealMode: sanitizedPayload.hintRevealMode,
+                ...(sanitizedPayload.studentName
+                  ? { studentName: sanitizedPayload.studentName }
+                  : {}),
+              }
             : {}),
         }));
         const baseRow = {
@@ -455,7 +532,7 @@ export class RedScreenSyncBridge {
     const deliver = (rawPayload: RedSecondaryScreenPayload) => {
       if (disposed) return;
       const payload = normalizePayloadPlacements(rawPayload);
-      const sig = `${payload.updatedAt}|${payload.currentItemIndex}|${payload.promptLanguage}|${payload.status}|${payload.hintRevealMode}|${payload.revealedHintCount}|${JSON.stringify(payload.activeHints)}`;
+      const sig = `${payload.updatedAt}|${payload.studentName ?? ''}|${payload.currentItemIndex}|${payload.promptLanguage}|${payload.status}|${payload.hintRevealMode}|${payload.revealedHintCount}|${JSON.stringify(payload.activeHints)}`;
       if (sig === lastSignature) return;
       lastSignature = sig;
       onState(payload);

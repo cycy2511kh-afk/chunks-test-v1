@@ -87,7 +87,9 @@ export const RedSecondaryScreenView: React.FC<RedSecondaryScreenViewProps> = ({
           </div>
           <div className="min-w-0">
             <h1 className="font-display text-sm sm:text-base font-bold text-white truncate">
-              Red Test · Student Hint Screen
+              {payload?.studentName?.trim()
+                ? `Red Test · ${payload.studentName.trim()}`
+                : 'Red Test'}
             </h1>
             <p className="font-mono text-[11px] text-slate-400 truncate">
               {payload
@@ -172,8 +174,9 @@ export const RedSecondaryScreenView: React.FC<RedSecondaryScreenViewProps> = ({
                 {`Mode ${payload.mode} · Level ${payload.level}`}
               </span>
               <span>
-                {payload.hintRevealMode === 'step'
-                  ? `${payload.revealedHintCount ?? 1}/${payload.activeHints.length} ${
+                {payload.hintRevealMode === 'step' ||
+                payload.hintRevealMode === 'after_audio'
+                  ? `${payload.revealedHintCount ?? (payload.hintRevealMode === 'after_audio' ? 0 : 1)}/${payload.activeHints.length} ${
                       payload.activeHints.length === 1 ? 'Hint' : 'Hints'
                     }`
                   : `${payload.activeHints.length} ${

@@ -87,6 +87,7 @@ export interface TestRunnerPanelProps {
     text: string | null;
   }) => void;
   layoutMode?: 'stacked' | 'split';
+  studentName?: string;
 }
 
 const DEFAULT_RUNNER_OPTIONS: TestRunnerOptions = {
@@ -128,6 +129,7 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
   manualCueTrigger = null,
   onManualCueStatusChange,
   layoutMode = 'stacked',
+  studentName,
 }) => {
   const isSplitLayout = layoutMode === 'split';
   const moduleKey: TestModuleKey = session.moduleKey ?? 'green_test';
@@ -177,6 +179,8 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
   const [fontSizeScale, setFontSizeScale] = useState<PromptFontSizeScale>('md');
   const [redRevealMode, setRedRevealMode] = useState<RedHintRevealMode>('step');
   const [redRevealedCount, setRedRevealedCount] = useState<number>(1);
+  const redRevealModeRef = useRef<RedHintRevealMode>(redRevealMode);
+  redRevealModeRef.current = redRevealMode;
   const [narrationLoaded, setNarrationLoaded] = useState(false);
   const [packageConfigs, setPackageConfigs] = useState<NarrationConfigRecord[]>(
     []
@@ -380,6 +384,9 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
     async (item: TestItem, itemOrder: number) => {
       stopDimensionIntroMockup();
       const signal = createAbortSignal();
+      if (moduleKey === 'red_test' && redRevealModeRef.current === 'after_audio') {
+        setRedRevealedCount(0);
+      }
       if (!item.audioUrl?.trim()) {
         setAudioStatus('manual-read-direct');
         return;
@@ -402,9 +409,19 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
         setAudioStatus('manual-read-direct');
       } else if (result.mode === 'audio') {
         setAudioStatus('idle');
+        if (
+          moduleKey === 'red_test' &&
+          redRevealModeRef.current === 'after_audio'
+        ) {
+          const maxHints = Math.max(
+            1,
+            Math.min(4, item.hintCount ?? item.hints?.length ?? 1)
+          );
+          setRedRevealedCount(maxHints);
+        }
       }
     },
-    [audioMuted, createAbortSignal, runnerOptions]
+    [audioMuted, createAbortSignal, moduleKey, runnerOptions]
   );
 
   const handleStartTest = useCallback(async () => {
@@ -762,7 +779,13 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
       1,
       Math.min(4, item?.hintCount ?? item?.hints?.length ?? 1)
     );
-    setRedRevealedCount(redRevealMode === 'step' ? 1 : maxHints);
+    setRedRevealedCount(
+      redRevealMode === 'after_audio'
+        ? 0
+        : redRevealMode === 'step'
+          ? 1
+          : maxHints
+    );
   }, [currentQuestion, items, moduleKey, redRevealMode, session.id]);
 
   // Red Secondary Screen sync: publish on start, item change, reveal step change, and completion
@@ -778,6 +801,7 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
       if (!lastItem) return;
       const payload = buildRedSecondaryPayload({
         runId: session.id,
+        studentName,
         item: lastItem,
         currentItemIndex: totalItems - 1,
         status: 'completed',
@@ -791,6 +815,7 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
     if (!activeItem) return;
     const payload = buildRedSecondaryPayload({
       runId: session.id,
+      studentName,
       item: activeItem,
       currentItemIndex: currentQuestion - 1,
       status: 'active',
@@ -807,6 +832,7 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
     redRevealedCount,
     session.id,
     session.shareToken,
+    studentName,
     totalItems,
   ]);
 
@@ -988,7 +1014,9 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
               const effectiveRevealed =
                 redRevealMode === 'all'
                   ? totalVisibleHints
-                  : Math.max(1, Math.min(totalVisibleHints, redRevealedCount));
+                  : redRevealMode === 'after_audio'
+                    ? Math.max(0, Math.min(totalVisibleHints, redRevealedCount))
+                    : Math.max(1, Math.min(totalVisibleHints, redRevealedCount));
 
               return (
                 <RedSentenceLine
@@ -1016,12 +1044,12 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
                       </span>
 
                       <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                        {visibleHints.length >= 2 && (
-                          <div
-                            role="group"
-                            aria-label="Hint reveal mode"
-                            className="inline-flex items-center rounded-lg border border-white/15 bg-slate-900/90 p-0.5"
-                          >
+                        <div
+                          role="group"
+                          aria-label="Hint reveal mode"
+                          className="inline-flex items-center rounded-lg border border-white/15 bg-slate-900/90 p-0.5"
+                        >
+                          {visibleHints.length >= 2 && (
                             <button
                               type="button"
                               data-testid="red-reveal-mode-step"
@@ -1038,24 +1066,41 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
                             >
                               Step
                             </button>
-                            <button
-                              type="button"
-                              data-testid="red-reveal-mode-all"
-                              aria-pressed={redRevealMode === 'all'}
-                              onClick={() => {
-                                setRedRevealMode('all');
-                                setRedRevealedCount(totalVisibleHints);
-                              }}
-                              className={`rounded px-1.5 py-0.5 text-[9px] font-semibold transition-colors ${
-                                redRevealMode === 'all'
-                                  ? 'bg-emerald-500/25 text-emerald-100 border border-emerald-400/40'
-                                  : 'text-slate-400 hover:text-white'
-                              }`}
-                            >
-                              All
-                            </button>
-                          </div>
-                        )}
+                          )}
+                          <button
+                            type="button"
+                            data-testid="red-reveal-mode-after-audio"
+                            aria-pressed={redRevealMode === 'after_audio'}
+                            title="Hide all hints until item audio finishes, then auto-reveal"
+                            onClick={() => {
+                              setRedRevealMode('after_audio');
+                              setRedRevealedCount(0);
+                            }}
+                            className={`rounded px-1.5 py-0.5 text-[9px] font-semibold transition-colors whitespace-nowrap ${
+                              redRevealMode === 'after_audio'
+                                ? 'bg-indigo-500/30 text-indigo-100 border border-indigo-400/50'
+                                : 'text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            After Audio
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="red-reveal-mode-all"
+                            aria-pressed={redRevealMode === 'all'}
+                            onClick={() => {
+                              setRedRevealMode('all');
+                              setRedRevealedCount(totalVisibleHints);
+                            }}
+                            className={`rounded px-1.5 py-0.5 text-[9px] font-semibold transition-colors ${
+                              redRevealMode === 'all'
+                                ? 'bg-emerald-500/25 text-emerald-100 border border-emerald-400/40'
+                                : 'text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            All
+                          </button>
+                        </div>
 
                         {visibleHints.length >= 2 &&
                           redRevealMode === 'step' &&
@@ -1072,6 +1117,20 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
                             >
                               <SkipForward className="w-2.5 h-2.5 shrink-0" />
                               <span>Next Hint</span>
+                            </button>
+                          )}
+
+                        {redRevealMode === 'after_audio' &&
+                          effectiveRevealed < totalVisibleHints && (
+                            <button
+                              type="button"
+                              data-testid="red-reveal-now-btn"
+                              onClick={() =>
+                                setRedRevealedCount(totalVisibleHints)
+                              }
+                              className="inline-flex items-center gap-1 rounded-lg border border-indigo-400/50 bg-indigo-500/20 px-2 py-0.5 text-[10px] font-semibold text-indigo-100 hover:bg-indigo-500/30 transition-colors whitespace-nowrap"
+                            >
+                              <span>Reveal Now</span>
                             </button>
                           )}
 

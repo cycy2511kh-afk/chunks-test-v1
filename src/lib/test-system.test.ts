@@ -1749,6 +1749,73 @@ describe('R5: Red 24Q placement matrix, single-language payloads & RPC fallback'
     }
   });
 
+  it('supports after_audio mode with revealedHintCount=0 and preserves studentName across publishState/RPC sync', async () => {
+    vi.useFakeTimers();
+    const upserts: Array<Record<string, unknown>> = [];
+    mockGetSession.mockResolvedValue({
+      data: { session: { user: { id: 'teacher-1' } } },
+    });
+    mockSupabaseFrom.mockImplementation(() => ({
+      upsert: vi.fn(async (row: Record<string, unknown>) => {
+        upserts.push(row);
+        return { error: null };
+      }),
+    }));
+
+    const item = getPreviewTestItems('red_test', 'Set 1', 10)[0];
+    const hiddenPayload = buildRedSecondaryPayload({
+      runId: 'run-after-audio',
+      studentName: '  Alice Chen  ',
+      item,
+      currentItemIndex: 9,
+      status: 'active',
+      hintRevealMode: 'after_audio',
+      revealedHintCount: 0,
+    });
+
+    expect(hiddenPayload.hintRevealMode).toBe('after_audio');
+    expect(hiddenPayload.revealedHintCount).toBe(0);
+    expect(hiddenPayload.studentName).toBe('Alice Chen');
+
+    const bridge = new RedScreenSyncBridge();
+    const shareToken = 'a'.repeat(32);
+    await bridge.publishState(hiddenPayload, shareToken);
+    expect(upserts.length).toBeGreaterThan(0);
+
+    const savedRow = upserts[upserts.length - 1];
+    mockSupabaseRpc.mockResolvedValue({
+      data: [
+        {
+          run_id: savedRow.run_id,
+          level: savedRow.level,
+          mode: savedRow.mode,
+          prompt_language: savedRow.prompt_language,
+          current_item_index: savedRow.current_item_index,
+          hint_count: savedRow.hint_count,
+          active_hints_json: savedRow.active_hints_json,
+          status: savedRow.status,
+          updated_at: savedRow.updated_at,
+        },
+      ],
+      error: null,
+    });
+
+    const received: Array<ReturnType<typeof buildRedSecondaryPayload>> = [];
+    const unsubscribe = bridge.subscribe('run-after-audio', shareToken, (p) => {
+      received.push(p);
+    });
+    await vi.advanceTimersByTimeAsync(50);
+    unsubscribe();
+    vi.useRealTimers();
+
+    expect(received.length).toBeGreaterThan(0);
+    const hydrated = received[received.length - 1];
+    expect(hydrated.hintRevealMode).toBe('after_audio');
+    expect(hydrated.revealedHintCount).toBe(0);
+    expect(hydrated.studentName).toBe('Alice Chen');
+    expect(hydrated.activeHints).toHaveLength(4);
+  });
+
   it('falls back gracefully on missing prompt_language column during publishState and hydrates legacy RPC rows on subscribe', async () => {
     vi.useFakeTimers();
     const upserts: Array<Record<string, unknown>> = [];

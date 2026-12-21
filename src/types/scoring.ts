@@ -206,10 +206,11 @@ export interface LaunchTestSessionInput {
   runnerOptions: TestRunnerOptions;
 }
 
-export type RedHintRevealMode = 'step' | 'all';
+export type RedHintRevealMode = 'step' | 'all' | 'after_audio';
 
 export interface RedSecondaryScreenPayload {
   runId: string;
+  studentName?: string;
   level: number;
   mode: number;
   promptLanguage?: 'en' | 'vi';

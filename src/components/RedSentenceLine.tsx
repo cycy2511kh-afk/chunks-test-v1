@@ -201,7 +201,15 @@ export const RedSentenceLine: React.FC<RedSentenceLineProps> = ({
   const effectiveRevealedCount =
     revealMode === 'all'
       ? totalSteps
-      : Math.max(1, Math.min(totalSteps, Math.round(revealedCount ?? 1)));
+      : Math.max(
+          0,
+          Math.min(
+            totalSteps,
+            Math.round(revealedCount ?? (revealMode === 'after_audio' ? 0 : 1))
+          )
+        );
+  const isWaitingForAudio =
+    revealMode === 'after_audio' && effectiveRevealedCount === 0;
 
   const hasStartHint = enrichedHints.some((h) => h.placement === 'start');
   const hasEndHint = enrichedHints.some((h) => h.placement === 'end');
@@ -266,6 +274,15 @@ export const RedSentenceLine: React.FC<RedSentenceLineProps> = ({
       }
     >
       {headerSlot && <div className="min-w-0">{headerSlot}</div>}
+
+      {!isTeacher && isWaitingForAudio && (
+        <div
+          data-testid="red-after-audio-waiting"
+          className="rounded-xl border border-indigo-400/30 bg-indigo-500/10 px-3 py-1.5 text-center font-mono text-[11px] font-medium text-indigo-200"
+        >
+          Listening · Hints appear after audio
+        </div>
+      )}
 
       {/* 1. Top Subtle Dashed Zone Ruler: START · MIDDLE · END . */}
       <div className={isTeacher ? 'relative px-1.5 py-0.5' : 'relative px-2 py-0.5'}>
