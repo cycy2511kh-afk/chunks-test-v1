@@ -33,3 +33,6 @@ verify_jwt = false
 
 [functions.admin-accounts]
 verify_jwt = false
+
+[functions.admin-narration]
+verify_jwt = false

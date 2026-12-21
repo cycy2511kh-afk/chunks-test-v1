@@ -2,15 +2,48 @@ import React from 'react';
 import {
   Activity,
   BarChart3,
+  ClipboardCheck,
   Shield,
   Users,
+  Volume2,
 } from 'lucide-react';
 import {
   AdminNavView,
   TeacherNavView,
+  TestModuleKey,
   UserAccount,
   WorkspaceRole,
 } from '../types/scoring';
+import {
+  hasAnyTestModuleAccess,
+  hasModuleAccess,
+} from '../lib/test-catalog-preview';
+
+const TEACHER_TEST_NAV_ITEMS: Array<{
+  view: Extract<TeacherNavView, 'test_green' | 'test_red' | 'test_blue'>;
+  moduleKey: TestModuleKey;
+  label: string;
+  dotClass: string;
+}> = [
+  {
+    view: 'test_green',
+    moduleKey: 'green_test',
+    label: 'Green Test',
+    dotClass: 'bg-emerald-500',
+  },
+  {
+    view: 'test_red',
+    moduleKey: 'red_test',
+    label: 'Red Test',
+    dotClass: 'bg-red-500',
+  },
+  {
+    view: 'test_blue',
+    moduleKey: 'blue_test',
+    label: 'Blue Test',
+    dotClass: 'bg-sky-500',
+  },
+];
 
 interface SidebarProps {
   currentUser: UserAccount;
@@ -22,6 +55,7 @@ interface SidebarProps {
   accountCount: number;
   studentCount: number;
   sessionCount: number;
+  resultSessionCount?: number;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -34,6 +68,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   accountCount,
   studentCount,
   sessionCount,
+  resultSessionCount = 0,
 }) => {
   const initials = currentUser.name
     .split(' ')
@@ -87,6 +122,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
               {accountCount}
             </span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => onSelectAdminView('narration')}
+            className={`w-full flex items-center justify-between rounded-xl px-3 py-2.5 text-sm transition-colors whitespace-nowrap ${
+              adminView === 'narration'
+                ? 'bg-red-50 font-semibold text-red-800'
+                : 'font-medium text-slate-500 hover:bg-slate-50 hover:text-slate-900'
+            }`}
+          >
+            <span className="flex items-center gap-2.5">
+              <Volume2
+                className={`w-4 h-4 shrink-0 ${
+                  adminView === 'narration' ? 'text-red-700' : 'text-slate-400'
+                }`}
+              />
+              <span>Narration &amp; Tests</span>
+            </span>
+          </button>
         </nav>
       ) : (
         <nav aria-label="Teacher navigation" className="space-y-1">
@@ -135,6 +189,34 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </span>
           </button>
 
+          {hasAnyTestModuleAccess(currentUser) && (
+            <button
+              type="button"
+              onClick={() => onSelectTeacherView('results')}
+              className={`w-full flex items-center justify-between rounded-xl px-3 py-2.5 text-sm transition-colors whitespace-nowrap ${
+                teacherView === 'results'
+                  ? 'bg-red-50 font-semibold text-red-800'
+                  : 'font-medium text-slate-500 hover:bg-slate-50 hover:text-slate-900'
+              }`}
+            >
+              <span className="flex items-center gap-2.5">
+                <ClipboardCheck
+                  className={`w-4 h-4 shrink-0 ${
+                    teacherView === 'results' ? 'text-red-700' : 'text-slate-400'
+                  }`}
+                />
+                <span>Test Results</span>
+              </span>
+              <span
+                className={`font-mono text-xs tabular-nums ${
+                  teacherView === 'results' ? 'text-red-700' : 'text-slate-400'
+                }`}
+              >
+                {resultSessionCount}
+              </span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => onSelectTeacherView('analysis')}
@@ -160,6 +242,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
               {sessionCount}
             </span>
           </button>
+
+          {TEACHER_TEST_NAV_ITEMS.filter((item) =>
+            hasModuleAccess(currentUser, item.moduleKey)
+          ).map((item) => (
+            <button
+              key={item.view}
+              type="button"
+              onClick={() => onSelectTeacherView(item.view)}
+              className={`w-full flex items-center justify-between rounded-xl px-3 py-2.5 text-sm transition-colors whitespace-nowrap ${
+                teacherView === item.view
+                  ? 'bg-red-50 font-semibold text-red-800'
+                  : 'font-medium text-slate-500 hover:bg-slate-50 hover:text-slate-900'
+              }`}
+            >
+              <span className="flex items-center gap-2.5">
+                <span
+                  aria-hidden="true"
+                  className={`w-2.5 h-2.5 rounded-full shrink-0 ml-0.5 mr-1 ${item.dotClass}`}
+                />
+                <span>{item.label}</span>
+              </span>
+            </button>
+          ))}
         </nav>
       )}
     </aside>

@@ -47,7 +47,12 @@ import {
   SPECTRUM_ORDER,
 } from '../lib/metrics';
 
-export type ChartKey = 'tube' | 'mix' | 'sessionPercentC' | 'distribution';
+export type ChartKey =
+  | 'tube'
+  | 'mix'
+  | 'sessionPercentC'
+  | 'r1r2'
+  | 'distribution';
 export type SessionChartType = 'bar' | 'line' | 'list';
 export type ChartUiState = Record<
   ChartKey,
@@ -66,6 +71,7 @@ const DEFAULT_CHART_UI: ChartUiState = {
   tube: { showLabels: true, expanded: false, hidden: false },
   mix: { showLabels: true, expanded: false, hidden: false },
   sessionPercentC: { showLabels: true, expanded: false, hidden: false },
+  r1r2: { showLabels: true, expanded: false, hidden: false },
   distribution: { showLabels: true, expanded: false, hidden: false },
 };
 
@@ -73,6 +79,7 @@ const DEFAULT_CHART_ORDER: ChartKey[] = [
   'tube',
   'mix',
   'sessionPercentC',
+  'r1r2',
   'distribution',
 ];
 
@@ -80,6 +87,7 @@ const CHART_NAMES: Record<ChartKey, string> = {
   tube: 'Question Record Tube Chart',
   mix: '7-Color Record Mix by Session',
   sessionPercentC: '%c by Session',
+  r1r2: 'R1 & R2 Metrics by Session',
   distribution: 'Result Color Distribution',
 };
 
@@ -434,6 +442,10 @@ export const AnalysisChartsPanel: React.FC<AnalysisChartsPanelProps> = ({
         rfc: number;
         chunks: number;
         probeDepth: number;
+        percentR1: number | null;
+        percentR1Weighted: number | null;
+        percentR2: number | null;
+        percentR2Weighted: number | null;
       }> = [];
 
       const totalAttempts = chartAttempts.length;
@@ -453,6 +465,18 @@ export const AnalysisChartsPanel: React.FC<AnalysisChartsPanelProps> = ({
         const chunks = m.nCount ?? 0;
         const probeDepth =
           m.nDepthAvg !== null ? Number(m.nDepthAvg.toFixed(1)) : 0;
+        const percentR1 =
+          m.percentN !== null ? Number((m.percentN * 100).toFixed(1)) : null;
+        const percentR1Weighted =
+          m.percentR1Weighted !== null
+            ? Number(m.percentR1Weighted.toFixed(1))
+            : null;
+        const percentR2 =
+          m.percentR2 !== null ? Number((m.percentR2 * 100).toFixed(1)) : null;
+        const percentR2Weighted =
+          m.percentR2Weighted !== null
+            ? Number(m.percentR2Weighted.toFixed(1))
+            : null;
 
         const rangeLabel =
           first.sessionNumber === last.sessionNumber
@@ -472,6 +496,10 @@ export const AnalysisChartsPanel: React.FC<AnalysisChartsPanelProps> = ({
           rfc,
           chunks,
           probeDepth,
+          percentR1,
+          percentR1Weighted,
+          percentR2,
+          percentR2Weighted,
         });
       }
       return buckets;
@@ -501,6 +529,18 @@ export const AnalysisChartsPanel: React.FC<AnalysisChartsPanelProps> = ({
         const chunks = m.nCount ?? 0;
         const probeDepth =
           m.nDepthAvg !== null ? Number(m.nDepthAvg.toFixed(1)) : 0;
+        const percentR1 =
+          m.percentN !== null ? Number((m.percentN * 100).toFixed(1)) : null;
+        const percentR1Weighted =
+          m.percentR1Weighted !== null
+            ? Number(m.percentR1Weighted.toFixed(1))
+            : null;
+        const percentR2 =
+          m.percentR2 !== null ? Number((m.percentR2 * 100).toFixed(1)) : null;
+        const percentR2Weighted =
+          m.percentR2Weighted !== null
+            ? Number(m.percentR2Weighted.toFixed(1))
+            : null;
 
         return {
           id: `session-${opt.sessionNumber}`,
@@ -512,6 +552,10 @@ export const AnalysisChartsPanel: React.FC<AnalysisChartsPanelProps> = ({
           rfc,
           chunks,
           probeDepth,
+          percentR1,
+          percentR1Weighted,
+          percentR2,
+          percentR2Weighted,
         };
       })
       .filter((b) => b.questionCount > 0);
@@ -962,9 +1006,6 @@ export const AnalysisChartsPanel: React.FC<AnalysisChartsPanelProps> = ({
                   <h2 className="font-display text-sm font-semibold text-slate-900 truncate">
                     Question Record Tube Chart
                   </h2>
-                  <p className="text-[11px] text-slate-500 truncate">
-                    Primary step at bottom, probe steps stacked upwards
-                  </p>
                 </div>
               </div>
               {renderChartActions('tube')}
@@ -976,7 +1017,7 @@ export const AnalysisChartsPanel: React.FC<AnalysisChartsPanelProps> = ({
                   chartUi.tube.expanded ? 'h-80' : 'h-64'
                 }`}
                 role="img"
-                aria-label="Question record tube chart showing N_total color steps by attempt"
+                aria-label="Question record tube chart showing Bell number color steps by attempt"
               >
                 {recordTubeRows.length > 0 ? (
                   <div className="flex h-full min-w-max items-end gap-2 pb-2 pt-3 px-1">
@@ -987,7 +1028,7 @@ export const AnalysisChartsPanel: React.FC<AnalysisChartsPanelProps> = ({
                       >
                         <div
                           className="flex min-h-32 flex-col-reverse justify-start gap-1 rounded-full border border-slate-200 bg-slate-50 px-1.5 py-2 shadow-inner"
-                          title={`${row.studentName} · ${row.sessionTitle} (${row.shortSessionLabel}) · Q${row.questionNumber} · N_total ${row.steps.length}`}
+                          title={`${row.studentName} · ${row.sessionTitle} (${row.shortSessionLabel}) · Q${row.questionNumber} · Bell number ${row.steps.length}`}
                         >
                           {row.stepItems.map((step) => (
                             <span
@@ -1049,9 +1090,6 @@ export const AnalysisChartsPanel: React.FC<AnalysisChartsPanelProps> = ({
                   <h2 className="font-display text-sm font-semibold text-slate-900 truncate">
                     7-Color Record Mix by Session
                   </h2>
-                  <p className="text-[11px] text-slate-500 truncate">
-                    Stacked N_total steps across the 7 spectrum colors
-                  </p>
                 </div>
               </div>
               {renderChartActions('mix')}
@@ -1100,7 +1138,7 @@ export const AnalysisChartsPanel: React.FC<AnalysisChartsPanelProps> = ({
                               {row.label} ({row.dateText})
                             </div>
                             <div className="mb-1.5 font-mono text-[11px]">
-                              N_total: <strong>{row.nTotal}</strong> · %c:{' '}
+                              Bell number: <strong>{row.nTotal}</strong> · %c:{' '}
                               <strong
                                 style={{
                                   color: SPECTRUM_META[row.avgXColor].hex,
@@ -1169,9 +1207,6 @@ export const AnalysisChartsPanel: React.FC<AnalysisChartsPanelProps> = ({
                   <h2 className="font-display text-sm font-semibold text-slate-900 truncate">
                     %c by Session
                   </h2>
-                  <p className="text-[11px] text-slate-500 truncate">
-                    Track %c (Avg %x), RFC (%), Chunks &amp; Probe Depth across sessions or question groups
-                  </p>
                 </div>
               </div>
               {renderChartActions('sessionPercentC')}
@@ -1642,7 +1677,211 @@ export const AnalysisChartsPanel: React.FC<AnalysisChartsPanelProps> = ({
           </div>
         )}
 
-        {/* 4. Result Color Distribution */}
+        {/* 4. R1 & R2 Metrics by Session */}
+        {!chartUi.r1r2.hidden && (
+          <div
+            data-testid="analysis-chart-r1r2"
+            style={{ order: chartOrder.indexOf('r1r2') }}
+            className={`min-w-0 rounded-xl border border-slate-200/80 bg-white shadow-sm overflow-hidden flex flex-col ${
+              chartUi.r1r2.expanded ? 'lg:col-span-2' : ''
+            }`}
+          >
+            <div className="min-h-10 px-4 py-2.5 border-b border-slate-100 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-slate-200/80 bg-slate-50 text-slate-600">
+                  <BarChart3 className="h-3.5 w-3.5" />
+                </span>
+                <div className="min-w-0">
+                  <h2 className="font-display text-sm font-semibold text-slate-900 truncate">
+                    R1 &amp; R2 Metrics by Session
+                  </h2>
+                </div>
+              </div>
+              {renderChartActions('r1r2')}
+            </div>
+
+            <div className="p-3 min-w-0 space-y-2">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-600">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-sm bg-[#22c55e]" />
+                  <span>%R1</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5 font-extrabold text-slate-900">
+                  <span className="h-2.5 w-2.5 rounded-sm bg-[#15803d]" />
+                  <span>%R1 (weighted)</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-sm bg-[#38bdf8]" />
+                  <span>%R2</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5 font-extrabold text-slate-900">
+                  <span className="h-2.5 w-2.5 rounded-sm bg-[#6366f1]" />
+                  <span>%R2 (weighted)</span>
+                </span>
+              </div>
+
+              <div
+                className={`w-full min-w-0 ${
+                  chartUi.r1r2.expanded ? 'h-80' : 'h-64'
+                }`}
+              >
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart
+                    data={sessionPercentCBuckets}
+                    margin={{ top: 20, right: 16, bottom: 4, left: -12 }}
+                  >
+                    <CartesianGrid
+                      strokeDasharray="3 3"
+                      stroke="#cbd5e1"
+                      opacity={0.6}
+                    />
+                    <XAxis
+                      dataKey="shortLabel"
+                      stroke="#64748b"
+                      fontSize={11}
+                      tickLine={false}
+                      interval={0}
+                    />
+                    <YAxis
+                      domain={[0, 100]}
+                      tickFormatter={(value) => `${value}%`}
+                      stroke="#64748b"
+                      fontSize={11}
+                      tickLine={false}
+                    />
+                    <Tooltip
+                      cursor={{ fill: 'rgba(15, 23, 42, 0.04)' }}
+                      content={({ active, payload }) => {
+                        if (!active || !payload?.length) return null;
+                        const row = payload[0]?.payload as
+                          | (typeof sessionPercentCBuckets)[number]
+                          | undefined;
+                        if (!row) return null;
+                        const fmt = (v: number | null) =>
+                          v !== null ? `${v.toFixed(1)}%` : '—';
+                        return (
+                          <div className="rounded-xl border border-slate-200 bg-white p-3 text-xs text-slate-700 shadow-xl space-y-0.5">
+                            <div className="mb-1 font-bold text-slate-900">
+                              {row.label}
+                            </div>
+                            <div className="font-mono">
+                              %R1:{' '}
+                              <strong className="text-emerald-600">
+                                {fmt(row.percentR1)}
+                              </strong>
+                            </div>
+                            <div className="font-mono">
+                              <strong className="text-slate-900">%R1</strong>{' '}
+                              (weighted):{' '}
+                              <strong className="text-emerald-800">
+                                {fmt(row.percentR1Weighted)}
+                              </strong>
+                            </div>
+                            <div className="font-mono">
+                              %R2:{' '}
+                              <strong className="text-sky-600">
+                                {fmt(row.percentR2)}
+                              </strong>
+                            </div>
+                            <div className="font-mono">
+                              <strong className="text-slate-900">%R2</strong>{' '}
+                              (weighted):{' '}
+                              <strong className="text-indigo-600">
+                                {fmt(row.percentR2Weighted)}
+                              </strong>
+                            </div>
+                          </div>
+                        );
+                      }}
+                    />
+                    <Bar
+                      dataKey="percentR1"
+                      name="%R1"
+                      fill="#22c55e"
+                      radius={[4, 4, 0, 0]}
+                      isAnimationActive={false}
+                    >
+                      {chartUi.r1r2.showLabels && (
+                        <LabelList
+                          dataKey="percentR1"
+                          position="top"
+                          formatter={(v: unknown) =>
+                            v != null && v !== '' ? `${Number(v).toFixed(0)}%` : ''
+                          }
+                          fill="#15803d"
+                          fontSize={10}
+                          fontWeight={600}
+                        />
+                      )}
+                    </Bar>
+                    <Bar
+                      dataKey="percentR1Weighted"
+                      name="%R1 (weighted)"
+                      fill="#15803d"
+                      radius={[4, 4, 0, 0]}
+                      isAnimationActive={false}
+                    >
+                      {chartUi.r1r2.showLabels && (
+                        <LabelList
+                          dataKey="percentR1Weighted"
+                          position="top"
+                          formatter={(v: unknown) =>
+                            v != null && v !== '' ? `${Number(v).toFixed(0)}%` : ''
+                          }
+                          fill="#14532d"
+                          fontSize={10}
+                          fontWeight={700}
+                        />
+                      )}
+                    </Bar>
+                    <Bar
+                      dataKey="percentR2"
+                      name="%R2"
+                      fill="#38bdf8"
+                      radius={[4, 4, 0, 0]}
+                      isAnimationActive={false}
+                    >
+                      {chartUi.r1r2.showLabels && (
+                        <LabelList
+                          dataKey="percentR2"
+                          position="top"
+                          formatter={(v: unknown) =>
+                            v != null && v !== '' ? `${Number(v).toFixed(0)}%` : ''
+                          }
+                          fill="#0369a1"
+                          fontSize={10}
+                          fontWeight={600}
+                        />
+                      )}
+                    </Bar>
+                    <Bar
+                      dataKey="percentR2Weighted"
+                      name="%R2 (weighted)"
+                      fill="#6366f1"
+                      radius={[4, 4, 0, 0]}
+                      isAnimationActive={false}
+                    >
+                      {chartUi.r1r2.showLabels && (
+                        <LabelList
+                          dataKey="percentR2Weighted"
+                          position="top"
+                          formatter={(v: unknown) =>
+                            v != null && v !== '' ? `${Number(v).toFixed(0)}%` : ''
+                          }
+                          fill="#4338ca"
+                          fontSize={10}
+                          fontWeight={700}
+                        />
+                      )}
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 5. Result Color Distribution */}
         {!chartUi.distribution.hidden && (
           <div
             style={{ order: chartOrder.indexOf('distribution') }}
@@ -1659,9 +1898,6 @@ export const AnalysisChartsPanel: React.FC<AnalysisChartsPanelProps> = ({
                   <h2 className="font-display text-sm font-semibold text-slate-900 truncate">
                     Result Color Distribution
                   </h2>
-                  <p className="text-[11px] text-slate-500 truncate">
-                    Distribution of filtered steps across the 7-color spectrum
-                  </p>
                 </div>
               </div>
               {renderChartActions('distribution')}

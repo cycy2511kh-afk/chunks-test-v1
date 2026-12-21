@@ -34,6 +34,25 @@
   font-variant-numeric: tabular-nums;
 }
 
+.rail-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+
+.rail-scrollbar::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.rail-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.rail-scrollbar::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 9999px;
+}
+
 @keyframes confetti-fall {
   0% {
     opacity: 1;

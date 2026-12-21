@@ -2,19 +2,59 @@ import React, { useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  Eye,
+  EyeOff,
   KeyRound,
   Plus,
   Power,
+  RotateCcw,
   Shield,
+  SlidersHorizontal,
   UserCheck,
   X,
 } from 'lucide-react';
-import { UserAccount, UserRole } from '../types/scoring';
+import {
+  OBSERVE_CANVAS_METRIC_ITEMS,
+  useObserveCanvasMetricsConfig,
+} from '../lib/observe-metrics-config';
+import {
+  ModulePermissions,
+  TestModuleKey,
+  UserAccount,
+  UserRole,
+} from '../types/scoring';
 import {
   CreateAccountInput,
   normalizeUsername,
   USERNAME_REGEX,
 } from '../lib/data-store';
+
+const MODULE_TOGGLES: Array<{
+  key: TestModuleKey;
+  label: string;
+  activeClass: string;
+  dotClass: string;
+}> = [
+  {
+    key: 'green_test',
+    label: 'Green',
+    activeClass:
+      'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100',
+    dotClass: 'bg-emerald-500',
+  },
+  {
+    key: 'red_test',
+    label: 'Red',
+    activeClass: 'border-red-300 bg-red-50 text-red-800 hover:bg-red-100',
+    dotClass: 'bg-red-500',
+  },
+  {
+    key: 'blue_test',
+    label: 'Blue',
+    activeClass: 'border-sky-300 bg-sky-50 text-sky-800 hover:bg-sky-100',
+    dotClass: 'bg-sky-500',
+  },
+];
 
 interface AdminAccountsViewProps {
   currentUser: UserAccount;
@@ -26,6 +66,10 @@ interface AdminAccountsViewProps {
   onToggleAccountStatus: (
     accountId: string
   ) => Promise<{ ok: true } | { ok: false; error: string }>;
+  onUpdateModulePermissions: (
+    accountId: string,
+    permissions: Partial<ModulePermissions>
+  ) => Promise<{ ok: true; account: UserAccount } | { ok: false; error: string }>;
   onResetPassword: (
     accountId: string,
     newPassword: string
@@ -38,6 +82,7 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
   accountStudentCounts,
   onCreateAccount,
   onToggleAccountStatus,
+  onUpdateModulePermissions,
   onResetPassword,
 }) => {
   const [name, setName] = useState('');
@@ -48,6 +93,7 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
   const [formSuccess, setFormSuccess] = useState<string | null>(null);
   const [isCreating, setIsCreating] = useState(false);
   const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [savingPermIds, setSavingPermIds] = useState<Record<string, boolean>>({});
 
   // Reset Password modal state
   const [resetTarget, setResetTarget] = useState<UserAccount | null>(null);
@@ -55,6 +101,14 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
   const [resetError, setResetError] = useState<string | null>(null);
   const [isResetting, setIsResetting] = useState(false);
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
+  const {
+    config: observeMetricsConfig,
+    setMetricVisible: setObserveMetricVisible,
+    resetAll: resetObserveMetrics,
+  } = useObserveCanvasMetricsConfig();
+  const visibleObserveMetricsCount = OBSERVE_CANVAS_METRIC_ITEMS.filter(
+    (item) => observeMetricsConfig[item.key]
+  ).length;
 
   const activeCount = accounts.filter((a) => a.status === 'active').length;
   const inactiveCount = accounts.length - activeCount;
@@ -130,6 +184,36 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
     }
   };
 
+  const handleToggleModulePermission = async (
+    acc: UserAccount,
+    key: TestModuleKey,
+    label: string
+  ) => {
+    if (acc.role === 'admin' || savingPermIds[acc.id]) return;
+    setFormError(null);
+    setFormSuccess(null);
+    setSavingPermIds((prev) => ({ ...prev, [acc.id]: true }));
+    const nextEnabled = !(acc.modulePermissions?.[key] === true);
+    try {
+      const res = await onUpdateModulePermissions(acc.id, {
+        [key]: nextEnabled,
+      });
+      if (!res.ok) {
+        setFormError(res.error);
+        return;
+      }
+      setFormSuccess(
+        `${nextEnabled ? 'Enabled' : 'Disabled'} ${label} Test for ${acc.name}.`
+      );
+    } finally {
+      setSavingPermIds((prev) => {
+        const next = { ...prev };
+        delete next[acc.id];
+        return next;
+      });
+    }
+  };
+
   const openResetModal = (acc: UserAccount) => {
     setResetTarget(acc);
     setNewPassword('');
@@ -197,9 +281,6 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
             <h2 className="font-display text-sm font-semibold text-slate-900">
               Create Account
             </h2>
-            <span className="text-[11px] text-slate-400">
-              New accounts start active immediately
-            </span>
           </div>
 
           <form onSubmit={handleSubmit} noValidate className="p-4 space-y-3">
@@ -358,8 +439,8 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
                 <tr className="border-b border-slate-100 bg-slate-50/70 text-[11px] font-semibold text-slate-500">
                   <th className="py-2.5 px-4">Name</th>
                   <th className="py-2.5 px-3">Username</th>
-                  <th className="py-2.5 px-3">Role</th>
-                  <th className="py-2.5 px-3">Status</th>
+                  <th className="py-2.5 px-3">Role &amp; Status</th>
+                  <th className="py-2.5 px-3">Test Access (G / R / B)</th>
                   <th className="py-2.5 px-3 text-right">Students</th>
                   <th className="py-2.5 px-4 text-right">Actions</th>
                 </tr>
@@ -379,6 +460,7 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
                   const isSelf = acc.id === currentUser.id;
                   const studentCount = accountStudentCounts[acc.id] ?? 0;
                   const isToggling = togglingId === acc.id;
+                  const isSavingPerm = savingPermIds[acc.id] === true;
 
                   return (
                     <tr
@@ -399,33 +481,73 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
                         {acc.username}
                       </td>
                       <td className="py-3 px-3 whitespace-nowrap">
-                        <span
-                          className={`inline-flex items-center gap-1 font-mono text-[11px] font-semibold ${
-                            acc.role === 'admin'
-                              ? 'text-red-800'
-                              : 'text-slate-700'
-                          }`}
-                        >
-                          {acc.role === 'admin' ? (
-                            <Shield className="w-3 h-3 text-red-700" />
-                          ) : (
-                            <UserCheck className="w-3 h-3 text-slate-400" />
-                          )}
-                          <span>{acc.role}</span>
-                        </span>
-                      </td>
-                      <td className="py-3 px-3 whitespace-nowrap">
-                        <span
-                          className={`inline-flex items-center gap-1.5 font-mono text-[11px] font-semibold ${
-                            acc.status === 'active'
-                              ? 'text-emerald-700'
-                              : 'text-slate-400'
-                          }`}
-                        >
-                          <span>
+                        <div className="inline-flex items-center gap-2">
+                          <span
+                            className={`inline-flex items-center gap-1 font-mono text-[11px] font-semibold ${
+                              acc.role === 'admin'
+                                ? 'text-red-800'
+                                : 'text-slate-700'
+                            }`}
+                          >
+                            {acc.role === 'admin' ? (
+                              <Shield className="w-3 h-3 text-red-700" />
+                            ) : (
+                              <UserCheck className="w-3 h-3 text-slate-400" />
+                            )}
+                            <span>{acc.role}</span>
+                          </span>
+                          <span
+                            className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                              acc.status === 'active'
+                                ? 'bg-emerald-50 text-emerald-700'
+                                : 'bg-slate-100 text-slate-500'
+                            }`}
+                          >
                             {acc.status === 'active' ? 'Active' : 'Inactive'}
                           </span>
-                        </span>
+                        </div>
+                      </td>
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        {acc.role === 'admin' ? (
+                          <span className="inline-flex items-center rounded-md border border-red-200 bg-red-50 px-2 py-0.5 text-[11px] font-semibold text-red-800">
+                            Full Access (Admin)
+                          </span>
+                        ) : (
+                          <div className="inline-flex items-center gap-1">
+                            {MODULE_TOGGLES.map((mod) => {
+                              const enabled =
+                                acc.modulePermissions?.[mod.key] === true;
+                              return (
+                                <button
+                                  key={mod.key}
+                                  type="button"
+                                  aria-pressed={enabled}
+                                  aria-label={`Toggle ${mod.label} for ${acc.username}`}
+                                  disabled={isSavingPerm}
+                                  onClick={() =>
+                                    void handleToggleModulePermission(
+                                      acc,
+                                      mod.key,
+                                      mod.label
+                                    )
+                                  }
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
+                                    enabled
+                                      ? mod.activeClass
+                                      : 'border-slate-200 bg-slate-50 text-slate-500 hover:bg-slate-100 hover:text-slate-700'
+                                  }`}
+                                >
+                                  <span
+                                    className={`w-1.5 h-1.5 rounded-full ${
+                                      enabled ? mod.dotClass : 'bg-slate-300'
+                                    }`}
+                                  />
+                                  <span>{mod.label}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700">
                         {studentCount}
@@ -470,6 +592,109 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
                 }))}
               </tbody>
             </table>
+          </div>
+        </section>
+
+        {/* Observe Canvas Metrics Visibility Settings */}
+        <section
+          data-testid="admin-observe-metrics-settings"
+          aria-label="Observe Canvas Metrics Settings"
+          className="rounded-xl border border-slate-200/70 bg-white overflow-hidden"
+        >
+          <div className="min-h-10 px-4 py-2.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <SlidersHorizontal className="w-4 h-4 text-red-700 shrink-0" />
+              <div className="min-w-0">
+                <h2 className="font-display text-sm font-semibold text-slate-900">
+                  Observe Canvas Metrics
+                </h2>
+                <p className="text-[11px] text-slate-500">
+                  Control which live metric chips are displayed inside student
+                  cards during Observe &amp; Test sessions.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                {visibleObserveMetricsCount}/{OBSERVE_CANVAS_METRIC_ITEMS.length}{' '}
+                visible
+              </span>
+              {visibleObserveMetricsCount <
+                OBSERVE_CANVAS_METRIC_ITEMS.length && (
+                <button
+                  type="button"
+                  data-testid="admin-observe-metrics-reset"
+                  onClick={resetObserveMetrics}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 transition-colors"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Show all / Reset</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="p-4 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            {OBSERVE_CANVAS_METRIC_ITEMS.map((item) => {
+              const enabled = observeMetricsConfig[item.key];
+              return (
+                <div
+                  key={item.key}
+                  className={`flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 transition-colors ${
+                    enabled
+                      ? 'border-slate-200/80 bg-white'
+                      : 'border-slate-200/60 bg-slate-50/70'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-display text-xs font-semibold text-slate-900">
+                        {item.label}
+                      </span>
+                      <span
+                        className={`font-mono text-[10px] font-semibold px-1.5 py-0.5 rounded ${
+                          enabled
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : 'bg-slate-200/70 text-slate-500'
+                        }`}
+                      >
+                        {enabled ? 'Shown' : 'Hidden'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                      {item.description}
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={enabled}
+                    aria-label={`Toggle ${item.label} in Observe canvas`}
+                    data-testid={`admin-observe-metric-toggle-${item.key}`}
+                    onClick={() => setObserveMetricVisible(item.key, !enabled)}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold shrink-0 transition-colors ${
+                      enabled
+                        ? 'border-red-200 bg-red-50 text-red-800 hover:bg-red-100'
+                        : 'border-slate-200 bg-white text-slate-500 hover:text-slate-800 hover:bg-slate-50'
+                    }`}
+                  >
+                    {enabled ? (
+                      <>
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>Visible</span>
+                      </>
+                    ) : (
+                      <>
+                        <EyeOff className="w-3.5 h-3.5" />
+                        <span>Hidden</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              );
+            })}
           </div>
         </section>
       </div>

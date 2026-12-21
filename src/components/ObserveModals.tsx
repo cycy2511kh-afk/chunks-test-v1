@@ -531,13 +531,13 @@ export const SessionSummaryModal: React.FC<SessionSummaryModalProps> = ({
 
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           <div className="p-3.5 rounded-xl bg-white/[0.04] border border-white/10">
-            <div className="text-[11px] text-slate-400">Finalized</div>
+            <div className="text-[11px] text-slate-400">Challenges</div>
             <div className="font-mono text-2xl font-bold text-white tabular-nums mt-1">
               {overall.finalizedCount}
             </div>
           </div>
           <div className="p-3.5 rounded-xl bg-white/[0.04] border border-white/10">
-            <div className="text-[11px] text-slate-400">N_total Steps</div>
+            <div className="text-[11px] text-slate-400">Bell number</div>
             <div className="font-mono text-2xl font-bold text-white tabular-nums mt-1">
               {overall.breakdown.N_total}
             </div>

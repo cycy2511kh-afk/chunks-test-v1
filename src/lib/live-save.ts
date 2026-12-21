@@ -235,7 +235,7 @@ export function applyPrimaryScoreTransition(
   session: ActiveLiveSession,
   studentId: string,
   color: PrimaryColor,
-  options?: { nowIso?: string; generateId?: () => string }
+  options?: { nowIso?: string; generateId?: () => string; testItemId?: string }
 ): PrimaryScoreTransitionResult {
   const idx = session.studentIds.indexOf(studentId);
   const qNum = session.currentQuestionByStudent[studentId] ?? 1;
@@ -247,6 +247,9 @@ export function applyPrimaryScoreTransition(
     existingIdx >= 0
       ? session.attempts[existingIdx].id
       : options?.generateId?.() ?? crypto.randomUUID();
+  const resolvedTestItemId =
+    options?.testItemId ??
+    (existingIdx >= 0 ? session.attempts[existingIdx].testItemId : undefined);
 
   const nextAttempt: Attempt =
     color === 'green'
@@ -260,6 +263,7 @@ export function applyPrimaryScoreTransition(
           probeEventCount: 0,
           effectiveColor: 'green',
           timestamp,
+          ...(resolvedTestItemId ? { testItemId: resolvedTestItemId } : {}),
         }
       : {
           id: attemptId,
@@ -271,6 +275,7 @@ export function applyPrimaryScoreTransition(
           probeEventCount: 0,
           effectiveColor: color,
           timestamp,
+          ...(resolvedTestItemId ? { testItemId: resolvedTestItemId } : {}),
         };
 
   const nextAttempts = [...session.attempts];

@@ -37,6 +37,7 @@ import {
   SPECTRUM_META,
   SPECTRUM_ORDER,
 } from '../lib/metrics';
+import { isObserveAnalysisSession } from '../lib/session-scope';
 import { AnalysisChartsPanel } from './AnalysisChartsPanel';
 
 interface AnalysisViewProps {
@@ -280,10 +281,12 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
 
   const sortedSessionsDesc = useMemo(
     () =>
-      [...sessions].sort(
-        (a, b) =>
-          new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime()
-      ),
+      [...sessions]
+        .filter(isObserveAnalysisSession)
+        .sort(
+          (a, b) =>
+            new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime()
+        ),
     [sessions]
   );
 
@@ -1070,9 +1073,6 @@ export const AnalysisView: React.FC<AnalysisViewProps> = ({
                       <h2 className="font-display text-sm font-semibold text-slate-900">
                         Spectrum Donut
                       </h2>
-                      <span className="text-[11px] text-slate-400">
-                        Step share
-                      </span>
                     </div>
 
                     <div className="relative h-52 w-full p-2 min-w-0">

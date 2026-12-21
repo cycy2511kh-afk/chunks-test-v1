@@ -1,75 +1,21 @@
-import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
+import { createClient } from "npm:@supabase/supabase-js@2";
 import {
   corsHeaders,
+  DEFAULT_TEACHER_MODULE_PERMISSIONS,
+  fetchTeacherModulePermissions,
   getEnv,
   jsonResponse,
   normalizeUsername,
+  parseModulePermissionsPatch,
+  requireActiveAdmin,
+  TEST_MODULE_KEYS,
   toSyntheticEmail,
   toUserAccount,
   USERNAME_REGEX,
   UUID_REGEX,
+  type ModulePermissions,
   type ProfileRow,
 } from "../_shared/auth.ts";
-
-async function requireActiveAdmin(
-  req: Request,
-  admin: SupabaseClient,
-): Promise<{ caller: ProfileRow } | { error: Response }> {
-  const authHeader = req.headers.get("authorization") ?? "";
-  const match = authHeader.match(/^Bearer\s+(.+)$/i);
-  const token = match?.[1]?.trim();
-
-  if (!token) {
-    return {
-      error: jsonResponse(
-        { ok: false, error: "Missing Authorization bearer token." },
-        401,
-      ),
-    };
-  }
-
-  const { data: authData, error: authError } = await admin.auth.getUser(token);
-  if (authError || !authData.user) {
-    return {
-      error: jsonResponse(
-        { ok: false, error: "Invalid or expired session." },
-        401,
-      ),
-    };
-  }
-
-  if (
-    authData.user.banned_until &&
-    new Date(authData.user.banned_until).getTime() > Date.now()
-  ) {
-    return {
-      error: jsonResponse({ ok: false, error: "Account is inactive." }, 403),
-    };
-  }
-
-  const { data: caller, error: callerError } = await admin
-    .from("profiles")
-    .select("id, username, display_name, role, status, created_at")
-    .eq("id", authData.user.id)
-    .maybeSingle<ProfileRow>();
-
-  if (callerError || !caller || caller.status !== "active") {
-    return {
-      error: jsonResponse({ ok: false, error: "Account is inactive." }, 403),
-    };
-  }
-
-  if (caller.role !== "admin") {
-    return {
-      error: jsonResponse(
-        { ok: false, error: "Admin privileges required." },
-        403,
-      ),
-    };
-  }
-
-  return { caller };
-}
 
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
@@ -146,6 +92,21 @@ Deno.serve(async (req: Request) => {
       );
     }
 
+    let initialTeacherPermissions: ModulePermissions = {
+      ...DEFAULT_TEACHER_MODULE_PERMISSIONS,
+    };
+
+    if (role === "teacher" && body.modulePermissions !== undefined) {
+      const parsed = parseModulePermissionsPatch(body.modulePermissions, false);
+      if (!parsed.ok) {
+        return jsonResponse({ ok: false, error: parsed.error }, 400);
+      }
+      initialTeacherPermissions = {
+        ...DEFAULT_TEACHER_MODULE_PERMISSIONS,
+        ...parsed.patch,
+      };
+    }
+
     const { data: existing } = await admin
       .from("profiles")
       .select("id")
@@ -202,6 +163,37 @@ Deno.serve(async (req: Request) => {
         },
         isConflict ? 409 : 400,
       );
+    }
+
+    if (role === "teacher") {
+      const seedRows = TEST_MODULE_KEYS.map((moduleKey) => ({
+        teacher_id: insertedProfile.id,
+        module_key: moduleKey,
+        enabled: initialTeacherPermissions[moduleKey],
+        updated_by: caller.id,
+      }));
+
+      const { error: seedError } = await admin
+        .from("teacher_module_permissions")
+        .upsert(seedRows, { onConflict: "teacher_id,module_key" });
+
+      if (seedError) {
+        await admin.auth.admin.deleteUser(createdAuth.user.id);
+        return jsonResponse(
+          {
+            ok: false,
+            error:
+              seedError.message ??
+              "Failed to initialize teacher module permissions.",
+          },
+          500,
+        );
+      }
+
+      return jsonResponse({
+        ok: true,
+        account: toUserAccount(insertedProfile, initialTeacherPermissions),
+      });
     }
 
     return jsonResponse({
@@ -273,9 +265,74 @@ Deno.serve(async (req: Request) => {
       );
     }
 
+    const modulePermissions =
+      updatedProfile.role === "teacher"
+        ? await fetchTeacherModulePermissions(admin, userId)
+        : undefined;
+
     return jsonResponse({
       ok: true,
-      account: toUserAccount(updatedProfile),
+      account: toUserAccount(updatedProfile, modulePermissions),
+    });
+  }
+
+  if (action === "updateModulePermissions") {
+    const userId = typeof body.userId === "string" ? body.userId.trim() : "";
+    if (!UUID_REGEX.test(userId)) {
+      return jsonResponse(
+        { ok: false, error: "Valid userId is required." },
+        400,
+      );
+    }
+
+    const parsed = parseModulePermissionsPatch(body.modulePermissions, true);
+    if (!parsed.ok) {
+      return jsonResponse({ ok: false, error: parsed.error }, 400);
+    }
+
+    const { data: target, error: targetError } = await admin
+      .from("profiles")
+      .select("id, username, display_name, role, status, created_at")
+      .eq("id", userId)
+      .maybeSingle<ProfileRow>();
+
+    if (targetError || !target) {
+      return jsonResponse({ ok: false, error: "Account not found." }, 404);
+    }
+
+    if (target.role === "admin") {
+      return jsonResponse(
+        { ok: false, error: "Admin accounts always have full access." },
+        400,
+      );
+    }
+
+    const upsertRows = Object.entries(parsed.patch).map(([moduleKey, enabled]) => ({
+      teacher_id: userId,
+      module_key: moduleKey,
+      enabled,
+      updated_by: caller.id,
+    }));
+
+    const { error: upsertError } = await admin
+      .from("teacher_module_permissions")
+      .upsert(upsertRows, { onConflict: "teacher_id,module_key" });
+
+    if (upsertError) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: upsertError.message ?? "Failed to update module permissions.",
+        },
+        400,
+      );
+    }
+
+    const permissions = await fetchTeacherModulePermissions(admin, userId);
+
+    return jsonResponse({
+      ok: true,
+      account: toUserAccount(target, permissions),
     });
   }
 
